@@ -531,6 +531,7 @@ func TestExportAndDeleteProcess(t *testing.T) {
 	// 标题里带竖线:Markdown 表格里必须转义
 	e.must(pm, "POST", "/api/projects/"+pid+"/items", map[string]any{"title": "梳理接口清单（OA | 财务）", "assigneeId": h1ID, "stageSeq": 2})
 	e.must(pm, "POST", "/api/projects/"+pid+"/comments", map[string]any{"body": "先对齐口径"})
+	// 旧的四栏字段仍接受:报告里拼进「备注」展示
 	e.must(pm, "POST", "/api/projects/"+pid+"/updates", map[string]any{"progress": "立项材料已备齐", "next": "提交评审", "health": "at_risk", "risks": "合同系统排期紧"})
 	e.completeRequired(pm, pid, 1)
 	e.fillIntake(pm, pid)

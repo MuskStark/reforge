@@ -225,6 +225,107 @@ export function ItemDialog({
   const linkable = items.filter((i) => item && i.id !== item.id && !(item.links ?? []).some((l) => l.toId === i.id && l.direction === "out"));
   const children = item?.children ?? [];
 
+  // 负责人与可选字段的渲染片段:新建态只露类型、标题与负责人,其余收进「更多选项」折叠区;编辑态按原布局展开。
+  // 表单与默认值逻辑两种形态共用(新建默认任务、优先级中、当前阶段)
+  const ownerField = (
+    <Field label="负责人" hint={canManage ? undefined : "由 PM 指派"}>
+      <select
+        aria-label="负责人"
+        value={form.assigneeId}
+        disabled={!canManage}
+        onChange={(e) => setForm({ ...form, assigneeId: e.target.value })}
+        className="field !h-11 !text-[13px]"
+      >
+        <option value="">未指派</option>
+        {candidates.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.name}
+            {c.note ? ` · ${c.note}` : ""}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+  const stageField = (
+    <Field label="所属阶段">
+      <select aria-label="所属阶段" value={form.stageSeq} disabled={!canManage} onChange={(e) => setForm({ ...form, stageSeq: Number(e.target.value) })} className="field !h-11 !text-[13px]">
+        {project.stages.map((s) => (
+          <option key={s.seq} value={s.seq}>
+            {s.seq} · {s.name}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+  const dueField = (
+    <Field label="截止日">
+      <input type="date" aria-label="截止日" value={form.dueDate} disabled={!touchable} onChange={(e) => setForm({ ...form, dueDate: e.target.value })} className="field !h-11 !text-[13px]" />
+    </Field>
+  );
+  const priorityField = (
+    <Field label="优先级">
+      <select aria-label="优先级" value={form.priority} disabled={!touchable} onChange={(e) => setForm({ ...form, priority: e.target.value as Priority })} className="field !h-11 !text-[13px]">
+        {(["high", "medium", "low"] as const).map((p) => (
+          <option key={p} value={p}>
+            {PRIORITY_LABEL[p]}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+  const requiredField = canManage && (
+    <label className="flex cursor-pointer items-center gap-2.5 rounded-2xl bg-[color:var(--amber-soft)] px-3.5 py-2.5 text-[13px] text-[color:var(--amber-deep)]">
+      <input type="checkbox" checked={form.required} onChange={(e) => setForm({ ...form, required: e.target.checked })} className="size-4 accent-[color:var(--amber)]" />
+      <span className="font-semibold">必交付物</span>
+      <span className="text-[color:var(--ink-2)]">未完成时，PM 不能提交本阶段的评审</span>
+    </label>
+  );
+  const bodyField = (
+    <Field label="说明">
+      <Textarea aria-label="说明" value={form.body} readOnly={!touchable} onChange={(e) => setForm({ ...form, body: e.target.value })} className="min-h-[84px] !text-[13px]" placeholder="验收标准、参考资料、相关链接" />
+    </Field>
+  );
+  const checklistField = (
+    <div>
+      <span className="text-[13px] font-medium text-neutral-800">清单</span>
+      <ul className="mt-1.5 grid gap-1">
+        {form.checklist.map((c) => (
+          <li key={c.id} className="flex items-center gap-2.5 rounded-xl px-2 py-1.5 hover:bg-white/50">
+            <input
+              type="checkbox"
+              checked={c.done}
+              disabled={!touchable}
+              onChange={(e) => setForm({ ...form, checklist: form.checklist.map((x) => (x.id === c.id ? { ...x, done: e.target.checked } : x)) })}
+              className="size-4 accent-[color:var(--tint)]"
+              aria-label={c.text}
+            />
+            <span className={cn("min-w-0 flex-1 text-[13px]", c.done ? "text-[color:var(--ink-3)] line-through" : "text-neutral-900")}>{c.text}</span>
+            {touchable && (
+              <button type="button" aria-label={`删除清单项 ${c.text}`} onClick={() => setForm({ ...form, checklist: form.checklist.filter((x) => x.id !== c.id) })} className="icon-btn icon-danger !h-7 !w-7">
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {touchable && (
+        <div className="mt-1.5 flex gap-2">
+          <Input value={checkDraft} placeholder="加一项，回车确认" onChange={(e) => setCheckDraft(e.target.value)} className="!h-10 !text-[13px]" aria-label="新增清单项" onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              const t = checkDraft.trim();
+              if (t) setForm({ ...form, checklist: [...form.checklist, newCheck(t)] });
+              setCheckDraft("");
+            }
+          }} />
+          <button type="button" onClick={() => { const t = checkDraft.trim(); if (t) setForm({ ...form, checklist: [...form.checklist, newCheck(t)] }); setCheckDraft(""); }} className="btn btn-glass !h-10 !px-3.5 text-[13px]">
+            添加
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <Dialog onClose={onClose} labelledBy="item-title" className="max-w-[680px]">
       <DialogHeader
@@ -293,99 +394,41 @@ export function ItemDialog({
           </Field>
         )}
 
-        {/* 归属 */}
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="负责人" hint={canManage ? undefined : "由 PM 指派"}>
-            <select
-              aria-label="负责人"
-              value={form.assigneeId}
-              disabled={!canManage}
-              onChange={(e) => setForm({ ...form, assigneeId: e.target.value })}
-              className="field !h-11 !text-[13px]"
-            >
-              <option value="">未指派</option>
-              {candidates.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                  {c.note ? ` · ${c.note}` : ""}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="所属阶段">
-            <select aria-label="所属阶段" value={form.stageSeq} disabled={!canManage} onChange={(e) => setForm({ ...form, stageSeq: Number(e.target.value) })} className="field !h-11 !text-[13px]">
-              {project.stages.map((s) => (
-                <option key={s.seq} value={s.seq}>
-                  {s.seq} · {s.name}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="截止日">
-            <input type="date" aria-label="截止日" value={form.dueDate} disabled={!touchable} onChange={(e) => setForm({ ...form, dueDate: e.target.value })} className="field !h-11 !text-[13px]" />
-          </Field>
-          <Field label="优先级">
-            <select aria-label="优先级" value={form.priority} disabled={!touchable} onChange={(e) => setForm({ ...form, priority: e.target.value as Priority })} className="field !h-11 !text-[13px]">
-              {(["high", "medium", "low"] as const).map((p) => (
-                <option key={p} value={p}>
-                  {PRIORITY_LABEL[p]}
-                </option>
-              ))}
-            </select>
-          </Field>
-        </div>
-
-        {canManage && (
-          <label className="flex cursor-pointer items-center gap-2.5 rounded-2xl bg-[color:var(--amber-soft)] px-3.5 py-2.5 text-[13px] text-[color:var(--amber-deep)]">
-            <input type="checkbox" checked={form.required} onChange={(e) => setForm({ ...form, required: e.target.checked })} className="size-4 accent-[color:var(--amber)]" />
-            <span className="font-semibold">必交付物</span>
-            <span className="text-[color:var(--ink-2)]">未完成时，PM 不能提交本阶段的评审</span>
-          </label>
-        )}
-
-        <Field label="说明">
-          <Textarea aria-label="说明" value={form.body} readOnly={!touchable} onChange={(e) => setForm({ ...form, body: e.target.value })} className="min-h-[84px] !text-[13px]" placeholder="验收标准、参考资料、相关链接" />
-        </Field>
-
-        {/* 清单 */}
-        <div>
-          <span className="text-[13px] font-medium text-neutral-800">清单</span>
-          <ul className="mt-1.5 grid gap-1">
-            {form.checklist.map((c) => (
-              <li key={c.id} className="flex items-center gap-2.5 rounded-xl px-2 py-1.5 hover:bg-white/50">
-                <input
-                  type="checkbox"
-                  checked={c.done}
-                  disabled={!touchable}
-                  onChange={(e) => setForm({ ...form, checklist: form.checklist.map((x) => (x.id === c.id ? { ...x, done: e.target.checked } : x)) })}
-                  className="size-4 accent-[color:var(--tint)]"
-                  aria-label={c.text}
-                />
-                <span className={cn("min-w-0 flex-1 text-[13px]", c.done ? "text-[color:var(--ink-3)] line-through" : "text-neutral-900")}>{c.text}</span>
-                {touchable && (
-                  <button type="button" aria-label={`删除清单项 ${c.text}`} onClick={() => setForm({ ...form, checklist: form.checklist.filter((x) => x.id !== c.id) })} className="icon-btn icon-danger !h-7 !w-7">
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-          {touchable && (
-            <div className="mt-1.5 flex gap-2">
-              <Input value={checkDraft} placeholder="加一项，回车确认" onChange={(e) => setCheckDraft(e.target.value)} className="!h-10 !text-[13px]" aria-label="新增清单项" onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  const t = checkDraft.trim();
-                  if (t) setForm({ ...form, checklist: [...form.checklist, newCheck(t)] });
-                  setCheckDraft("");
-                }
-              }} />
-              <button type="button" onClick={() => { const t = checkDraft.trim(); if (t) setForm({ ...form, checklist: [...form.checklist, newCheck(t)] }); setCheckDraft(""); }} className="btn btn-glass !h-10 !px-3.5 text-[13px]">
-                添加
-              </button>
+        {/* 负责人与可选字段:新建态只露负责人,其余收进「更多选项」;编辑态保持原布局 */}
+        {isNew ? (
+          <>
+            {ownerField}
+            <details className="rounded-2xl bg-white/45 px-3.5 py-2.5 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
+              <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-[13px] font-medium text-neutral-800">
+                更多选项
+                <span className="text-xs font-normal text-[color:var(--ink-2)]">所属阶段、截止日、优先级、说明、清单、必交付物</span>
+              </summary>
+              <div className="mt-3 grid gap-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {stageField}
+                  {dueField}
+                  {priorityField}
+                </div>
+                {requiredField}
+                {bodyField}
+                {checklistField}
+              </div>
+            </details>
+          </>
+        ) : (
+          <>
+            {/* 归属 */}
+            <div className="grid gap-3 sm:grid-cols-2">
+              {ownerField}
+              {stageField}
+              {dueField}
+              {priorityField}
             </div>
-          )}
-        </div>
+            {requiredField}
+            {bodyField}
+            {checklistField}
+          </>
+        )}
 
         {/* 子任务 */}
         {!isNew && children.length > 0 && (

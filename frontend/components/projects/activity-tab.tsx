@@ -26,6 +26,19 @@ const statusName = (code: string): string => (ITEM_STATUS_LABEL as Record<string
 const humanizeChange = (c: string): string => (c.includes("→") ? c.split("→").map(statusName).join(" → ") : c);
 const n = (v: unknown): number => (typeof v === "number" ? v : Number(v) || 0);
 
+/** 简报的「备注」:新简报取 note;存量四栏简报没有 note,把旧的下期计划 / 风险与阻塞 / 需要的支持带标签拼在一起 */
+export function updateNoteText(st: ProjectComment["structured"]): string {
+  if (!st) return "";
+  if (st.note?.trim()) return st.note;
+  return [
+    st.next?.trim() && `下期计划：${st.next.trim()}`,
+    st.risks?.trim() && `风险与阻塞：${st.risks.trim()}`,
+    st.help?.trim() && `需要的支持：${st.help.trim()}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 /** 把一条事件翻译成一句话 */
 export function eventLine(e: ProjectEvent): { title: string; body?: string; tone?: "ok" | "warn" | "info" | "amber" } {
   const d = e.detail ?? {};
@@ -321,20 +334,17 @@ export function ActivityTab({ ctx }: { ctx: DetailCtx }) {
               共 {updates.length} 期 · 当前健康度 <b>{HEALTH_LABEL[project.health]}</b>
             </p>
             <dl className="mt-3 space-y-2.5 text-[13px]">
-              {(
-                [
-                  ["progress", "本期进展"],
-                  ["next", "下期计划"],
-                  ["risks", "风险与阻塞"],
-                  ["help", "需要的支持"],
-                ] as const
-              ).map(([k, label]) =>
-                latestUpdate.structured?.[k] ? (
-                  <div key={k}>
-                    <dt className="text-xs text-[color:var(--ink-2)]">{label}</dt>
-                    <dd className="mt-0.5 whitespace-pre-wrap leading-relaxed text-neutral-900">{latestUpdate.structured[k]}</dd>
-                  </div>
-                ) : null,
+              {latestUpdate.structured?.progress && (
+                <div>
+                  <dt className="text-xs text-[color:var(--ink-2)]">本期进展</dt>
+                  <dd className="mt-0.5 whitespace-pre-wrap leading-relaxed text-neutral-900">{latestUpdate.structured.progress}</dd>
+                </div>
+              )}
+              {updateNoteText(latestUpdate.structured) && (
+                <div>
+                  <dt className="text-xs text-[color:var(--ink-2)]">备注</dt>
+                  <dd className="mt-0.5 whitespace-pre-wrap leading-relaxed text-neutral-900">{updateNoteText(latestUpdate.structured)}</dd>
+                </div>
               )}
             </dl>
             {project.can.manage && project.status === "active" && (

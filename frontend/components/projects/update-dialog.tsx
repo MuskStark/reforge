@@ -10,22 +10,16 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { DetailCtx } from "@/components/projects/project-detail";
 
-const FIELDS = [
-  { key: "progress", label: "本期进展", hint: "完成了什么", required: true },
-  { key: "next", label: "下期计划", hint: "接下来做什么" },
-  { key: "risks", label: "风险与阻塞", hint: "卡在哪里" },
-  { key: "help", label: "需要的支持", hint: "需要谁出面" },
-] as const;
-
-type Form = { progress: string; next: string; risks: string; help: string; health: Health };
+type Form = { progress: string; note: string; health: Health };
 
 /**
- * 项目简报:四栏进展 + 健康度。健康度随每次简报更新(不是独立字段),
+ * 项目简报:本期进展(必填)+ 备注(选填)+ 健康度。2026-11-29 精简:原来的固定四栏并进备注——
+ * 下期计划、风险与阻塞、需要的支持写在备注里即可。健康度随每次简报更新(不是独立字段),
  * 标为「有风险 / 已偏离」时通知全部 CTO。
  */
 export function UpdateDialog({ ctx, onClose }: { ctx: DetailCtx; onClose: () => void }) {
   const project: ProjectView = ctx.project;
-  const [form, setForm] = useState<Form>({ progress: "", next: "", risks: "", help: "", health: project.health });
+  const [form, setForm] = useState<Form>({ progress: "", note: "", health: project.health });
   const [busy, setBusy] = useState(false);
 
   const submit = async () => {
@@ -53,22 +47,30 @@ export function UpdateDialog({ ctx, onClose }: { ctx: DetailCtx; onClose: () => 
       <DialogHeader
         id="update-title"
         title="写简报"
-        subtitle={`「${project.name}」· 阶段 ${project.currentStage} ${project.stages[project.currentStage - 1]?.name ?? ""}。用四栏说清进展，让 CTO 不用开会也知道项目怎么样。`}
+        subtitle={`「${project.name}」· 阶段 ${project.currentStage} ${project.stages[project.currentStage - 1]?.name ?? ""}。说清这期做了什么，让 CTO 不用开会也知道项目怎么样。`}
         onClose={onClose}
       />
 
       <div className="mt-5 grid gap-4">
-        {FIELDS.map((f) => (
-          <Field key={f.key} label={f.label} hint={f.hint} required={"required" in f && f.required}>
-            <Textarea
-              aria-label={f.label}
-              value={form[f.key]}
-              onChange={(e) => setForm((x) => ({ ...x, [f.key]: e.target.value }))}
-              className="min-h-[64px] !text-[13px]"
-              placeholder={f.key === "progress" ? "如：接口清单已梳理完，To-Be 流程初稿完成" : ""}
-            />
-          </Field>
-        ))}
+        <Field label="本期进展" hint="完成了什么" required>
+          <Textarea
+            aria-label="本期进展"
+            value={form.progress}
+            onChange={(e) => setForm((x) => ({ ...x, progress: e.target.value }))}
+            className="min-h-[64px] !text-[13px]"
+            placeholder="如：接口清单已梳理完，To-Be 流程初稿完成"
+          />
+        </Field>
+
+        <Field label="备注" hint="选填">
+          <Textarea
+            aria-label="备注"
+            value={form.note}
+            onChange={(e) => setForm((x) => ({ ...x, note: e.target.value }))}
+            className="min-h-[84px] !text-[13px]"
+            placeholder="可写下期计划、风险与阻塞、需要的支持等"
+          />
+        </Field>
 
         <Field label="健康度" hint="随简报更新；非「正常」时通知 CTO">
           <div className="grid grid-cols-3 gap-2">

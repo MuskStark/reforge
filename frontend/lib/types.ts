@@ -615,8 +615,8 @@ export interface ProjectComment {
   reviewId: string;
   kind: "comment" | "update";
   body: string;
-  /** 简报的四栏 */
-  structured: { progress?: string; next?: string; risks?: string; help?: string } | null;
+  /** 简报:本期进展 + 备注;旧简报是固定四栏(progress + next/risks/help),展示与导出时拼进「备注」 */
+  structured: { progress?: string; note?: string; next?: string; risks?: string; help?: string } | null;
   mentions: string[];
   authorId: string;
   authorName: string;

@@ -571,12 +571,24 @@ func renderProjectMarkdown(ex *projectExport) string {
 		for i := len(updates) - 1; i >= 0; i-- {
 			c := updates[i]
 			var st struct {
-				Progress, Next, Risks, Help string
+				Progress, Note, Next, Risks, Help string
 			}
 			_ = json.Unmarshal(c.Structured, &st)
 			fmt.Fprintf(&b, "### %s · %s · 健康度：%s\n\n", c.CreatedAt.Local().Format("2006-01-02"), mdCell(c.AuthorDisplay), orDash(healthAt[c.ID]))
+			// 两段呈现:进展 + 备注。存量简报没有 note,把旧的下期计划 / 风险与阻塞 / 需要的支持拼进备注
+			note := st.Note
 			for _, x := range []struct{ name, text string }{
-				{"进展", st.Progress}, {"下一步", st.Next}, {"风险与问题", st.Risks}, {"需要的支持", st.Help},
+				{"下期计划", st.Next}, {"风险与阻塞", st.Risks}, {"需要的支持", st.Help},
+			} {
+				if s := mdText(x.text, 2000); s != "" {
+					if note != "" {
+						note += "\n"
+					}
+					note += x.name + "：" + s
+				}
+			}
+			for _, x := range []struct{ name, text string }{
+				{"进展", st.Progress}, {"备注", note},
 			} {
 				if s := mdText(x.text, 2000); s != "" {
 					fmt.Fprintf(&b, "- **%s**：%s\n", x.name, strings.ReplaceAll(s, "\n", " "))

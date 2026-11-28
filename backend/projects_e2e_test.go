@@ -594,16 +594,22 @@ func TestProjectLifecycle(t *testing.T) {
 	}
 	e.fail(h1, "POST", "/api/projects/"+pid+"/updates", map[string]any{"progress": "x", "health": "on_track"}, 403, "权限")
 	e.fail(pm, "POST", "/api/projects/"+pid+"/updates", map[string]any{"progress": "有内容", "health": "bogus"}, 400, "健康度")
-	e.fail(pm, "POST", "/api/projects/"+pid+"/updates", map[string]any{"health": "on_track"}, 400, "不能为空")
+	e.fail(pm, "POST", "/api/projects/"+pid+"/updates", map[string]any{"note": "只有备注", "health": "on_track"}, 400, "本期进展")
+	// 新表单口径:本期进展(必填)+ 备注(选填),备注里写下期计划、风险与支持
 	proj = e.must(pm, "POST", "/api/projects/"+pid+"/updates", map[string]any{
-		"progress": "接口清单已梳理完", "next": "出 To-Be 流程", "risks": "合同系统排期紧", "help": "需要法务配合", "health": "at_risk",
+		"progress": "接口清单已梳理完", "note": "下期计划：出 To-Be 流程\n风险与阻塞：合同系统排期紧", "health": "at_risk",
 	})
 	got(t, proj, "health", "at_risk")
 	if nc := e.must(cto, "GET", "/api/notifications", nil); !strings.Contains(fmt.Sprint(nc["list"]), "有风险") {
 		t.Fatalf("健康度转为有风险时 CTO 应收到通知: %+v", nc["list"])
 	}
+	// 旧的四栏字段仍接受(向后兼容,新表单不再提交)
+	e.must(pm, "POST", "/api/projects/"+pid+"/updates", map[string]any{
+		"progress": "To-Be 初稿完成", "next": "提交方案评审", "risks": "排期紧", "help": "需要法务配合", "health": "on_track",
+	})
 	_, comments := e.list(pm, "/api/projects/"+pid+"/comments")
-	if len(comments) != 2 || dig(comments[0], "kind") != "update" || dig(comments[0], "structured", "risks") != "合同系统排期紧" {
+	if len(comments) != 3 || dig(comments[0], "kind") != "update" || dig(comments[0], "structured", "note") != "" ||
+		dig(comments[0], "structured", "risks") != "排期紧" || dig(comments[1], "structured", "note") == "" {
 		t.Fatalf("评论与简报列表不符: %+v", comments)
 	}
 

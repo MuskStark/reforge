@@ -167,10 +167,13 @@ func excerpt(s string, n int) string {
 	return string(rs[:n]) + "…"
 }
 
-// handleProjectUpdate 项目简报:四栏进展 + 健康度。健康度随简报更新(同 Linear / Plane 的做法)。
+// handleProjectUpdate 项目简报:本期进展(必填)+ 备注(选填)+ 健康度。健康度随简报更新(同 Linear / Plane 的做法)。
+// 2026-11-29 精简:原来的固定四栏(下期计划、风险与阻塞、需要的支持)并进备注,不再单独提交;
+// 接口仍接受旧字段向后兼容,存量的四栏简报在展示与导出时拼进「备注」。
 func (s *postgresStore) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Progress string `json:"progress"`
+		Note     string `json:"note"`
 		Next     string `json:"next"`
 		Risks    string `json:"risks"`
 		Help     string `json:"help"`
@@ -180,9 +183,9 @@ func (s *postgresStore) handleProjectUpdate(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "请求数据格式不正确")
 		return
 	}
-	body.Progress, body.Next, body.Risks, body.Help = trimRunes(body.Progress, 2000), trimRunes(body.Next, 2000), trimRunes(body.Risks, 2000), trimRunes(body.Help, 2000)
-	if body.Progress == "" && body.Next == "" && body.Risks == "" && body.Help == "" {
-		writeError(w, http.StatusBadRequest, "简报内容不能为空")
+	body.Progress, body.Note, body.Next, body.Risks, body.Help = trimRunes(body.Progress, 2000), trimRunes(body.Note, 2000), trimRunes(body.Next, 2000), trimRunes(body.Risks, 2000), trimRunes(body.Help, 2000)
+	if body.Progress == "" {
+		writeError(w, http.StatusBadRequest, "请填写本期进展")
 		return
 	}
 	if !validHealths[body.Health] {
@@ -190,13 +193,17 @@ func (s *postgresStore) handleProjectUpdate(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	structured, _ := json.Marshal(map[string]string{
-		"progress": body.Progress, "next": body.Next, "risks": body.Risks, "help": body.Help,
+		"progress": body.Progress, "note": body.Note, "next": body.Next, "risks": body.Risks, "help": body.Help,
 	})
 	a, ok := currentActor(w, r, s)
 	if !ok {
 		return
 	}
 	text := body.Progress
+	if body.Note != "" {
+		text += "\n备注：" + body.Note
+	}
+	// 旧字段:新表单不再提交,旧客户端仍在发;拼在文本里,时间线上照常可读
 	if body.Next != "" {
 		text += "\n下期计划：" + body.Next
 	}
