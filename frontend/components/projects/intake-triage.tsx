@@ -10,13 +10,23 @@ import { useState } from "react";
 import { UserPlus } from "lucide-react";
 import { authFetch, type SessionUser } from "@/lib/auth";
 import type { IntakeView, ProjectView, UserDir } from "@/lib/types";
-import { JOB_ROLE_LABEL, OVERALL, PRIORITY_LABEL } from "@/lib/labels";
+import { INTAKE_LINES, JOB_ROLE_LABEL, OVERALL, PRIORITY_LABEL } from "@/lib/labels";
 import { completenessText } from "@/lib/intake";
 import { useAction } from "@/components/projects/intake-action";
 import { MemberChip } from "@/components/projects/stage-rail";
 import { Field } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+
+/** 分析结论的预填草稿:按自动诊断的数字与解决顺序拼一句,形如「共 N 个节点:线下 X、系统不互通 Y、无法移动端 Z。
+ *  按优先级推进:①线下节点转线上 ②系统不互通 ③线上节点移动化」。只提到有节点的线,三类都为空时返回空串 */
+export function diagnosisDraft(v: IntakeView): string {
+  const SHORT: Record<string, string> = { offline: "线下", interop: "系统不互通", mobile: "无法移动端" };
+  const parts = INTAKE_LINES.map(({ key }) => ({ short: SHORT[key], n: v.lines.find((l) => l.key === key)?.nodes.length ?? 0 })).filter((x) => x.n > 0);
+  if (parts.length === 0) return "";
+  const total = parts.reduce((a, x) => a + x.n, 0);
+  return `共 ${total} 个节点：${parts.map((x) => `${x.short} ${x.n}`).join("、")}。按优先级推进：${INTAKE_LINES.map((l) => `${l.mark}${l.title}`).join(" ")}`;
+}
 
 export function IntakeTriage({ v, project, me, onSaved }: { v: IntakeView; project: ProjectView; me: SessionUser; onSaved: () => Promise<void> }) {
   const triaged = !!v.triageDoneAt;
@@ -180,7 +190,8 @@ function TriageForm({ project, v, triaged, onSaved }: { project: ProjectView; v:
   const [complexity, setComplexity] = useState(project.complexity);
   const [priority, setPriority] = useState(project.priority);
   const [dueDate, setDueDate] = useState(project.dueDate);
-  const [conclusion, setConclusion] = useState(String(project.analysis?.conclusion ?? ""));
+  // 分析结论为空时按自动诊断预填一句草稿,可改可清空;已写过的不覆盖
+  const [conclusion, setConclusion] = useState(() => String(project.analysis?.conclusion ?? "") || diagnosisDraft(v));
   const [completeness, setCompleteness] = useState(v.completeness);
   const [completenessNote, setCompletenessNote] = useState(v.completenessNote);
   const { busy, run } = useAction(onSaved);

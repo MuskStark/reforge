@@ -414,6 +414,46 @@ func TestIntakeLoop(t *testing.T) {
 	}
 }
 
+// 技术点允许 0 个:方案不列任何技术点也能提交评估;CTO 不逐项评估、直接表决,总体结论按全部可行算。
+func TestIntakeZeroPoints(t *testing.T) {
+	e := newTestEnv(t)
+	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+	cto, _ := e.createUser(admin, "张技术", RoleCTO)
+	pmo, _ := e.createUser(admin, "周琳", RoleViewer)
+	pm, pmID := e.createUser(admin, "陈昊", RolePM)
+	pid := e.readyForIntake(admin, pmo, pm, pmID, "零技术点的流程")
+	base := "/api/projects/" + pid
+
+	// 三条线写齐原因与方案、总述就绪,技术点一个不列:缺项为空,可以直接提交评估
+	e.must(pm, "PUT", base+"/intake/solution", map[string]any{
+		"completeness": Complete,
+		"summary":      "全部节点线上办理并支持移动端",
+		"lines": []map[string]any{
+			{"key": LineOffline, "reason": "财务要求核对原件", "solution": "发票影像上传"},
+			{"key": LineInterop, "reason": "两套系统从未对接", "solution": "单点登录与结果回写"},
+			{"key": LineMobile, "reason": "商旅平台没有移动端", "solution": "移动待办页承接"},
+		},
+	})
+	if missing := e.intake(pm, pid)["missing"].([]any); len(missing) != 0 {
+		t.Fatalf("技术点为 0 时方案应齐备: %v", missing)
+	}
+	rv := e.must(pm, "POST", base+"/reviews", map[string]any{"summary": "没有需要逐项评估的技术点"})
+	rid := rv["id"].(string)
+
+	// CTO 不给任何技术点结论、直接表决通过:进入等终审,总体结论是「通过」
+	got(t, e.must(cto, "POST", "/api/reviews/"+rid+"/decide", map[string]any{"decision": DecisionApprove}), "status", ReviewApproved)
+	proj := e.project(pm, pid)
+	got(t, proj, "intake", "phase", PhaseFinal)
+	got(t, proj, "intake", "finalPending", true)
+	_, events := e.list(admin, base+"/events")
+	for _, raw := range events {
+		if ev := raw.(map[string]any); ev["kind"] == "review_approved" && dig(ev, "detail", "awaitingFinal") == true &&
+			dig(ev, "detail", "conclusion") != "pass" {
+			t.Fatalf("没有技术点时总体结论应为通过: %+v", ev["detail"])
+		}
+	}
+}
+
 // 主负责 PM 的更替,以及最后一名 PM 被移除后项目回到待指派。
 func TestIntakeLeadAndReassignment(t *testing.T) {
 	e := newTestEnv(t)

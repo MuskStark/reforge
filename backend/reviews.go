@@ -231,7 +231,7 @@ func submitReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []Proje
 	if cur.Status != StageInProgress {
 		return nil, conflict("当前阶段不在进行中（已在评审或已通过）")
 	}
-	// 需求承接阶段:准入条件是承接方案齐备(流程完整性、三条推进线的原因与方案、总述、技术点),
+	// 需求承接阶段:准入条件是承接方案齐备(流程完整性、三条推进线的原因与方案、总述;技术点允许 0 个),
 	// 代替模板里的必交付物——它们已由结构化的承接方案满足,提交时一并记为完成(见 satisfyRequiredTx)
 	intake := false
 	if st, ok := pr.intakeStage(); ok && st.Seq == cur.Seq {

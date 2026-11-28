@@ -95,16 +95,17 @@ export function IntakeAssessment({ v, project, me, onSaved }: { v: IntakeView; p
             {reviewerName}
             {MODE_LABEL[v.mode]}
           </span>
-          {canAssess && <span className="badge badge-blue ml-auto !h-[20px] font-data text-[11px]">我已评 {v.points.length - counts.none}/{v.points.length}</span>}
+          {canAssess && v.points.length > 0 && <span className="badge badge-blue ml-auto !h-[20px] font-data text-[11px]">我已评 {v.points.length - counts.none}/{v.points.length}</span>}
         </h2>
         <p className="mt-1.5 text-xs leading-relaxed text-[color:var(--ink-2)]">
           只看技术可行性：每个技术点给出可行、有条件可行或不可行。附条件的要写明条件；不可行的必须给出替代方案。业务取舍由 PM 负责，最终由 PMO 终审。
         </p>
         {project.review?.summary && <p className="mt-2 whitespace-pre-wrap text-[13px] leading-relaxed text-neutral-900">{project.review.summary}</p>}
 
-        {/* 每个技术点:别人的结论(只读) + 我的结论 */}
+        {/* 每个技术点:别人的结论(只读) + 我的结论;没有技术点时直接请评审人给总体结论 */}
         <PointList
           points={v.points}
+          emptyHint="这个方案没有需要逐项评估的技术点，请给总体结论（通过或退回）。"
           renderExtra={(p) => {
             const d = drafts[p.id] ?? { verdict: "", note: "" };
             const others = p.assessments.filter((a) => a.userId !== me.id);
@@ -163,7 +164,7 @@ export function IntakeAssessment({ v, project, me, onSaved }: { v: IntakeView; p
             </ul>
           ) : (
             <p className="mt-2.5 text-xs leading-relaxed text-[color:var(--ink-2)]">
-              {counts.feasible === v.points.length ? "每个技术点都可行。" : "存在附条件或不可行(已给替代方案)的技术点，通过后总体为「有条件通过」，条件与替代方案会一并带给 PMO。"}
+              {v.points.length === 0 ? "没有技术点，请给总体结论。" : counts.feasible === v.points.length ? "每个技术点都可行。" : "存在附条件或不可行(已给替代方案)的技术点，通过后总体为「有条件通过」，条件与替代方案会一并带给 PMO。"}
             </p>
           )}
           <div className="mt-3 flex flex-wrap gap-2.5">

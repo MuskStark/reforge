@@ -1,4 +1,4 @@
-import type { CtoSupport, Diagnosis, IntakeAssessment, IntakeLine, IntakeLineKey, IntakePoint, NodeRef, ProjectView, StageStatus, Verdict } from "@/lib/types";
+import type { CtoSupport, Diagnosis, IntakeAssessment, IntakeLine, IntakeLineKey, IntakePoint, IntakeView, NodeRef, ProjectView, StageStatus, Verdict } from "@/lib/types";
 import { INTAKE_LINES, STAGE_STATUS_LABEL } from "@/lib/labels";
 
 /**
@@ -109,6 +109,24 @@ export function completenessText(status: string, note: string): string {
   if (status === "complete") return note.trim() ? `结构完整：${note.trim()}` : "结构完整";
   if (status === "gaps") return note.trim() ? `有缺口，待补全：${note.trim()}` : "有缺口，待补全";
   return "尚未确认";
+}
+
+/** 取一段方案的第一句:第一个非空行;有句读且第一句够长(≥6 字)时截到第一个句读,否则整行 */
+const oneSentence = (s: string): string => {
+  const line = (s.split("\n").find((x) => x.trim()) ?? "").trim();
+  const cut = line.search(/[。；;!！]/);
+  return cut >= 6 ? line.slice(0, cut + 1) : line;
+};
+
+/** 综合方案总述的草稿:每条有节点的推进线都写了方案时,把三条线的方案各取一句按解决顺序拼成一段。
+ *  只做拼接;还没有可拼的内容时返回空串。调用方只在总述为空时填,不覆盖已写内容。 */
+export function summaryDraft(v: Pick<IntakeView, "lines">): string {
+  const parts: string[] = [];
+  for (const { key, title } of INTAKE_LINES) {
+    const line = v.lines.find((l) => l.key === key);
+    if (line && line.nodes.length > 0 && line.solution.trim()) parts.push(`${title}：${oneSentence(line.solution)}`);
+  }
+  return parts.length ? `${parts.join("；")}。` : "";
 }
 
 /** 申请 CTO 协助现状的一句话 */

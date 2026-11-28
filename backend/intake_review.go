@@ -282,8 +282,9 @@ func saveAssessmentsTx(ctx context.Context, tx *sql.Tx, pr *Project, rv *GateRev
 	})
 }
 
-// assessmentProblemTx 通过之前核对这位评审人的结论是否齐备:每个技术点都要有结论;
-// 附条件的要写明条件,不可行的要给出替代方案。返回第一处问题(空串 = 没有问题)。
+// assessmentProblemTx 通过之前核对这位评审人的结论是否齐备:有技术点时每个都要有结论(没有技术点时
+// 不循环,直接放行,总体结论按全部可行算);附条件的要写明条件,不可行的要给出替代方案。
+// 返回第一处问题(空串 = 没有问题)。
 func assessmentProblemTx(ctx context.Context, q runner, projectID, reviewID, userID string) (string, error) {
 	rows, err := q.QueryContext(ctx, `SELECT p.title, COALESCE(a.verdict, ''), COALESCE(a.note, '') FROM intake_points p
 		LEFT JOIN intake_assessments a ON a.point_id = p.id AND a.review_id = $2 AND a.user_id = $3

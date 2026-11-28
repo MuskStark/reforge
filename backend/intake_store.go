@@ -527,8 +527,8 @@ func (s *postgresStore) intakePool(ctx context.Context) (*IntakeOverview, error)
 	return intakePoolSum(items), nil
 }
 
-// intakeMissing 提交技术可行性评估前还差什么。d 是立项时的诊断。
-func intakeMissing(d Diagnosis, row intakeRow, lines map[string]lineRow, points []*IntakePoint, valueOK, complexityOK bool) []string {
+// intakeMissing 提交技术可行性评估前还差什么。d 是立项时的诊断;技术点允许 0 个,不作为准入条件。
+func intakeMissing(d Diagnosis, row intakeRow, lines map[string]lineRow, valueOK, complexityOK bool) []string {
 	out := []string{}
 	if !validCompleteness[row.Completeness] {
 		out = append(out, "还没确认流程是否完整")
@@ -549,9 +549,7 @@ func intakeMissing(d Diagnosis, row intakeRow, lines map[string]lineRow, points 
 		if strings.TrimSpace(row.Summary) == "" {
 			out = append(out, "还没写综合方案总述")
 		}
-		if len(points) == 0 {
-			out = append(out, "还没有供 CTO 评估的技术点")
-		}
+		// 技术点允许 0 个:没有需要逐项评估的地方时,CTO 直接给总体结论(2026-11-29 精简)
 	}
 	if !valueOK {
 		out = append(out, "还没评估改造价值")
@@ -572,11 +570,7 @@ func intakeMissingTx(ctx context.Context, q runner, pr *Project, asIs []Step) ([
 	if err != nil {
 		return nil, err
 	}
-	points, err := loadPointsTx(ctx, q, pr.ID)
-	if err != nil {
-		return nil, err
-	}
-	return intakeMissing(Diagnose(asIs), row, lines, points, validLevel(pr.Value), validLevel(pr.Complexity)), nil
+	return intakeMissing(Diagnose(asIs), row, lines, validLevel(pr.Value), validLevel(pr.Complexity)), nil
 }
 
 // leadPmOf 主负责 PM 的 ID 与显示名:显式指定的仍在 PM 名单里就用它;否则取最早到岗的 PM
@@ -694,7 +688,7 @@ func buildIntakeView(ctx context.Context, q runner, pr *Project, st StageTemplat
 	if v.Finals, err = loadFinalsTx(ctx, q, pr.ID); err != nil {
 		return nil, err
 	}
-	v.Missing = intakeMissing(base, row, lines, points, validLevel(pr.Value), validLevel(pr.Complexity))
+	v.Missing = intakeMissing(base, row, lines, validLevel(pr.Value), validLevel(pr.Complexity))
 
 	live := pr.Status == ProjActive
 	pendingHere := live && cur.Status == StageInReview && rstatus == ReviewPending

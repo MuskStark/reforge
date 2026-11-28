@@ -337,40 +337,40 @@ func TestIntakeRules(t *testing.T) {
 	}
 
 	// 提交评估前的完整性:流程完整性要有结论;有节点的推进线要写原因与方案;
-	// 有待改造节点时要写总述、并且至少有一个技术点;改造价值与复杂度要已评估
+	// 有待改造节点时要写总述(技术点允许 0 个,不再作准入条件);改造价值与复杂度要已评估
 	yes := boolp(true)
 	d := Diagnose([]Step{offline("a", "纸质"), mstep("b", "审批", "OA", true, yes)})
 	complete := intakeRow{Completeness: Complete}
 	lines := map[string]lineRow{LineOffline: {Reason: "要原件", Solution: "影像化"}}
-	wantStrings(t, intakeMissing(d, complete, lines, nil, true, true), []string{"还没写综合方案总述", "还没有供 CTO 评估的技术点"}, "缺总述与技术点")
+	wantStrings(t, intakeMissing(d, complete, lines, true, true), []string{"还没写综合方案总述"}, "缺总述")
 
 	lines[LineOffline] = lineRow{Reason: "要原件"}
-	wantStrings(t, intakeMissing(d, complete, lines, nil, true, true),
-		[]string{"「线下节点转线上」还没写解决方案", "还没写综合方案总述", "还没有供 CTO 评估的技术点"}, "缺方案")
+	wantStrings(t, intakeMissing(d, complete, lines, true, true),
+		[]string{"「线下节点转线上」还没写解决方案", "还没写综合方案总述"}, "缺方案")
 
-	// 流程完整性没结论、原因方案总述技术点都没写:共 5 项
-	wantStrings(t, intakeMissing(d, intakeRow{}, map[string]lineRow{}, nil, true, true), []string{
-		"还没确认流程是否完整", "「线下节点转线上」还没写原因", "「线下节点转线上」还没写解决方案", "还没写综合方案总述", "还没有供 CTO 评估的技术点",
+	// 流程完整性没结论、原因方案总述都没写:共 4 项
+	wantStrings(t, intakeMissing(d, intakeRow{}, map[string]lineRow{}, true, true), []string{
+		"还没确认流程是否完整", "「线下节点转线上」还没写原因", "「线下节点转线上」还没写解决方案", "还没写综合方案总述",
 	}, "全缺")
 
-	// 齐备。没有节点的推进线(系统不互通、移动化)不要求原因与方案
+	// 齐备。没有节点的推进线(系统不互通、移动化)不要求原因与方案;技术点一个不列也算齐备
 	full := intakeRow{Completeness: Complete, Summary: "总述"}
 	lines = map[string]lineRow{LineOffline: {Reason: "r", Solution: "s"}}
-	if got := intakeMissing(d, full, lines, []*IntakePoint{{}}, true, true); len(got) != 0 {
+	if got := intakeMissing(d, full, lines, true, true); len(got) != 0 {
 		t.Fatalf("齐备时不应再有缺项: %v", got)
 	}
 
-	// 三类都没有待改造节点:不要求总述与技术点,流程完整性仍要有结论
+	// 三类都没有待改造节点:不要求总述,流程完整性仍要有结论
 	empty := Diagnose([]Step{mstep("a", "提交", "OA", true, yes)})
-	if empty.hasAny() || len(intakeMissing(empty, complete, nil, nil, true, true)) != 0 {
+	if empty.hasAny() || len(intakeMissing(empty, complete, nil, true, true)) != 0 {
 		t.Fatalf("无待改造节点、流程完整性有结论时应齐备")
 	}
-	if got := intakeMissing(empty, intakeRow{}, nil, nil, true, true); len(got) != 1 {
+	if got := intakeMissing(empty, intakeRow{}, nil, true, true); len(got) != 1 {
 		t.Fatalf("流程完整性未确认应计入: %v", got)
 	}
 	// 改造价值、复杂度各自提示
-	wantStrings(t, intakeMissing(empty, complete, nil, nil, false, true), []string{"还没评估改造价值"}, "缺改造价值")
-	wantStrings(t, intakeMissing(empty, complete, nil, nil, true, false), []string{"还没评估复杂度"}, "缺复杂度")
+	wantStrings(t, intakeMissing(empty, complete, nil, false, true), []string{"还没评估改造价值"}, "缺改造价值")
+	wantStrings(t, intakeMissing(empty, complete, nil, true, false), []string{"还没评估复杂度"}, "缺复杂度")
 }
 
 func TestParseSupport(t *testing.T) {

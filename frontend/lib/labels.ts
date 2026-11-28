@@ -277,7 +277,8 @@ export function itemTypeClass(type: ItemType): string {
 
 /** 三条推进线,数组顺序即解决顺序:先线下转线上,再系统互通,最后移动化。
  *  配色沿用图例:绿 = 线下、靛蓝 = 系统间的衔接、琥珀 = 提醒(会签色在这组界面里不出现,不冲突)。
- *  reasonHint / solutionHint 是原因与解决方案输入框里的示例,每条线各写各的。 */
+ *  reasonHint / solutionHint 是原因与解决方案输入框的提示,语义固定(原因 = 这类问题节点的成因;
+ *  解决方案 = 怎么解决这条线,让整个流程实现线上化与移动化),后面各带一条本线的示例。 */
 export const INTAKE_LINES: { key: IntakeLineKey; title: string; mark: string; order: string; soft: string; deep: string; dot: string; reasonHint: string; solutionHint: string }[] = [
   {
     key: "offline",
@@ -287,8 +288,8 @@ export const INTAKE_LINES: { key: IntakeLineKey; title: string; mark: string; or
     soft: "var(--green-soft)",
     deep: "var(--green-deep)",
     dot: "var(--green)",
-    reasonHint: "如：财务要求核对发票原件并手写签字",
-    solutionHint: "如：发票影像上传 + 电子签名，替代粘贴签字",
+    reasonHint: "这类问题节点的成因，如：财务要求核对发票原件并手写签字",
+    solutionHint: "怎么解决这条线，让整个流程实现线上化与移动化。如：发票影像上传 + 电子签名，替代粘贴签字",
   },
   {
     key: "interop",
@@ -298,8 +299,8 @@ export const INTAKE_LINES: { key: IntakeLineKey; title: string; mark: string; or
     soft: "var(--indigo-soft)",
     deep: "var(--indigo-deep)",
     dot: "var(--indigo)",
-    reasonHint: "如：两套系统分期建设、厂商不同，数据靠人工二次录入",
-    solutionHint: "如：单点登录 + 接口对接，结果自动回写",
+    reasonHint: "这类问题节点的成因，如：两套系统分期建设、厂商不同，数据靠人工二次录入",
+    solutionHint: "怎么解决这条线，让整个流程实现线上化与移动化。如：单点登录 + 接口对接，结果自动回写",
   },
   {
     key: "mobile",
@@ -309,8 +310,8 @@ export const INTAKE_LINES: { key: IntakeLineKey; title: string; mark: string; or
     soft: "var(--amber-soft)",
     deep: "var(--amber-deep)",
     dot: "var(--amber)",
-    reasonHint: "如：系统只有网页版，审批人出差时无法处理",
-    solutionHint: "如：高频审批接入移动待办，复杂操作保留网页版",
+    reasonHint: "这类问题节点的成因，如：系统只有网页版，审批人出差时无法处理",
+    solutionHint: "怎么解决这条线，让整个流程实现线上化与移动化。如：高频审批接入移动待办，复杂操作保留网页版",
   },
 ];
 

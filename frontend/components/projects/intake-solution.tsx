@@ -7,13 +7,13 @@
  * 申请 CTO 协助的入口在承接标签页右栏的团队卡片里(见 intake-support.tsx)。
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FileSignature, ListChecks, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch } from "@/lib/auth";
 import type { IntakeAssessment, IntakeLine, IntakeLineKey, IntakeNode, IntakePoint, IntakeView, PlanStatus, ProjectView } from "@/lib/types";
 import { PLAN_STATUS_LABEL, VERDICT_LABEL, fmtDateTime, verdictClass } from "@/lib/labels";
-import { completenessText, planProgress, supportText } from "@/lib/intake";
+import { completenessText, planProgress, summaryDraft, supportText } from "@/lib/intake";
 import { LineReadonly, LineTag, NodeChip, lineMeta } from "@/components/projects/intake-bits";
 import { fail, putSolution, useAction } from "@/components/projects/intake-action";
 import { Dialog, DialogActions, DialogHeader, Field } from "@/components/ui/dialog";
@@ -69,7 +69,8 @@ export function IntakeSolution({
             </span>
           )}
         </h2>
-        {v.can.edit ? <OverallForm key={`${v.completeness}:${v.completenessNote}:${v.summary}`} v={v} projectId={project.id} onSaved={onSaved} /> : <OverallReadonly v={v} />}
+        {/* key 不含 summary:保存或清空总述后不重挂,自动草稿「本会话填过一次」的状态才保得住 */}
+        {v.can.edit ? <OverallForm key={`${v.completeness}:${v.completenessNote}`} v={v} projectId={project.id} onSaved={onSaved} /> : <OverallReadonly v={v} />}
       </section>
 
       {/* 三条推进线 */}
@@ -135,7 +136,7 @@ export function IntakeSolution({
               ))}
             </ul>
           ) : (
-            <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--ink-2)]">流程完整性、三条推进线、综合方案总述与技术点都已就绪，可以提交 CTO 做技术可行性评估。</p>
+            <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--ink-2)]">流程完整性、三条推进线与综合方案总述都已就绪，可以提交 CTO 做技术可行性评估；没有技术点时，由 CTO 直接给总体结论。</p>
           )}
           <div className="mt-3.5 flex flex-wrap gap-2.5">
             <button type="button" onClick={onMembers} className="btn btn-glass !h-10">
@@ -154,13 +155,25 @@ export function IntakeSolution({
   );
 }
 
-/** 「流程是否完整」与「综合方案总述」,改动后保存 */
+/** 「流程是否完整」与「综合方案总述」,改动后保存。总述为空且每条有节点的线都写了方案时,
+ *  自动把三条线方案拼成草稿填入(本会话只填一次,不覆盖已写内容);「重新生成草稿」随时可用 */
 function OverallForm({ v, projectId, onSaved }: { v: IntakeView; projectId: string; onSaved: () => Promise<void> }) {
   const [completeness, setCompleteness] = useState(v.completeness);
   const [note, setNote] = useState(v.completenessNote);
   const [summary, setSummary] = useState(v.summary);
   const { busy, run } = useAction(onSaved);
   const dirty = completeness !== v.completeness || note !== v.completenessNote || summary !== v.summary;
+  // 本会话填过一次(或用户动过总述)就不再自动填;清空后想再生成用「重新生成草稿」
+  const autoFilled = useRef(false);
+  useEffect(() => {
+    if (autoFilled.current || summary.trim()) return;
+    const draft = summaryDraft(v);
+    if (draft) {
+      autoFilled.current = true;
+      setSummary(draft);
+    }
+  }, [v, summary]);
+  const draft = summaryDraft(v);
   return (
     <div className="mt-3.5 grid gap-3">
       <Field label="流程是否完整" hint="PMO 初析时标记的缺口，补全后改为「结构完整」">
@@ -178,7 +191,7 @@ function OverallForm({ v, projectId, onSaved }: { v: IntakeView; projectId: stri
       <Field label="综合方案总述" hint="整体流程全部线上化与移动化的目标与范围">
         <Textarea aria-label="综合方案总述" value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="如：12 个节点全部线上办理并支持移动端，消除 3 处人工搬运" className="min-h-[68px] !text-[13px]" />
       </Field>
-      <div>
+      <div className="flex flex-wrap items-center gap-2.5">
         <button
           type="button"
           disabled={busy || !dirty}
@@ -187,6 +200,11 @@ function OverallForm({ v, projectId, onSaved }: { v: IntakeView; projectId: stri
         >
           保存
         </button>
+        {draft && (
+          <button type="button" disabled={busy} onClick={() => setSummary(draft)} title="把三条线的方案重新拼成总述草稿（覆盖当前内容）" className="text-xs font-medium text-[color:var(--tint)] hover:underline disabled:opacity-50">
+            重新生成草稿
+          </button>
+        )}
       </div>
     </div>
   );
@@ -231,6 +249,14 @@ function LineEditor({
   const { busy, run } = useAction(onSaved);
   const dirty = reason !== line.reason || solution !== line.solution || (canSetOwner && owner !== line.ownerId);
 
+  /** 批量标注:把这条线现有的全部节点一次标成同一个处理状态(说明保持各自已填的内容不动) */
+  const markAll = (status: PlanStatus) =>
+    run(
+      "批量标注失败",
+      () => putSolution(projectId, { nodes: line.nodes.map((n) => ({ key: n.key, line: line.key, status })) }),
+      `已把这条线的 ${line.nodes.length} 个节点全部标为「${PLAN_STATUS_LABEL[status]}」`,
+    );
+
   return (
     <article className="rounded-[20px] bg-white/55 p-4 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
       <div className="flex flex-wrap items-center gap-2">
@@ -262,8 +288,19 @@ function LineEditor({
         </label>
       </div>
 
-      {/* 节点:现状来自自动诊断;处理状态改动即保存 */}
-      <div className="mt-3 grid gap-1.5">
+      {/* 节点:现状来自自动诊断;处理状态改动即保存。有节点时给两个批量标注的小按钮 */}
+      {!empty && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <span className="text-xs text-[color:var(--ink-3)]">批量标注</span>
+          <button type="button" disabled={busy} onClick={() => markAll("planned")} className="btn btn-glass !h-7 !px-2.5 text-[12px] disabled:opacity-50">
+            全部标为方案已定
+          </button>
+          <button type="button" disabled={busy} onClick={() => markAll("na")} className="btn btn-glass !h-7 !px-2.5 text-[12px] disabled:opacity-50">
+            全部标为无需处理
+          </button>
+        </div>
+      )}
+      <div className="mt-1.5 grid gap-1.5">
         {empty ? (
           <p className="text-xs text-[color:var(--ink-3)]">没有这类节点，不必写原因与方案。</p>
         ) : (
@@ -274,10 +311,10 @@ function LineEditor({
       {!empty && (
         <>
           <div className="mt-3 grid gap-2.5">
-            <Field label="原因" hint="为什么会有这类节点">
+            <Field label="原因" hint="这类问题节点的成因">
               <Textarea aria-label={`「${m.title}」的原因`} value={reason} onChange={(e) => setReason(e.target.value)} placeholder={m.reasonHint} className="min-h-[56px] !text-[13px]" />
             </Field>
-            <Field label="解决方案" hint="怎么把它解决掉">
+            <Field label="解决方案" hint="怎么解决这条线，让整个流程实现线上化与移动化">
               <Textarea aria-label={`「${m.title}」的解决方案`} value={solution} onChange={(e) => setSolution(e.target.value)} placeholder={m.solutionHint} className="min-h-[56px] !text-[13px]" />
             </Field>
           </div>
@@ -346,10 +383,10 @@ export function AssessmentLines({ assessments, label }: { assessments: IntakeAss
   );
 }
 
-/** 技术点清单(只读);评估面板在每条下面接自己的结论控件 */
-export function PointList({ points, renderExtra }: { points: IntakePoint[]; renderExtra?: (p: IntakePoint) => React.ReactNode }) {
+/** 技术点清单(只读);评估面板在每条下面接自己的结论控件。emptyHint:没有技术点时的提示(评估面板用它说「请给总体结论」) */
+export function PointList({ points, renderExtra, emptyHint }: { points: IntakePoint[]; renderExtra?: (p: IntakePoint) => React.ReactNode; emptyHint?: string }) {
   if (points.length === 0) {
-    return <p className="mt-3 text-[13px] text-[color:var(--ink-3)]">还没有技术点。至少列出一个，CTO 才能逐项评估。</p>;
+    return <p className="mt-3 text-[13px] text-[color:var(--ink-3)]">{emptyHint ?? "还没有技术点。方案里需要从技术上判断能不能实现的地方可以逐条列出；不列也可以提交评估，由 CTO 直接给总体结论。"}</p>;
   }
   return (
     <ul className="mt-3 grid gap-2">
@@ -486,7 +523,11 @@ function SubmitDialog({ v, projectId, onClose, onSaved }: { v: IntakeView; proje
         id="submit-title"
         tone="indigo"
         title="提交技术可行性评估"
-        subtitle={`${v.points.length} 个技术点将交由 CTO 逐条给出结论。提交后方案与技术点锁定，直到评估结束；通过后还要经 PMO 终审才进入下一阶段。`}
+        subtitle={
+          v.points.length === 0
+            ? "没有列出技术点，将由 CTO 直接给总体结论。提交后方案与技术点锁定，直到评估结束；通过后还要经 PMO 终审才进入下一阶段。"
+            : `${v.points.length} 个技术点将交由 CTO 逐条给出结论。提交后方案与技术点锁定，直到评估结束；通过后还要经 PMO 终审才进入下一阶段。`
+        }
         onClose={onClose}
       />
       <div className="mt-4">
