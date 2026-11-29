@@ -28,6 +28,9 @@ const INTAKE_EVENTS = new Set([
   "project_created",
   "intake_triaged",
   "intake_solution_updated",
+  "intake_submitted",
+  "intake_node_assigned",
+  "intake_node_analyzed",
   "intake_line_assigned",
   "intake_point_added",
   "intake_point_updated",
@@ -121,7 +124,7 @@ export function IntakeTab({ ctx }: { ctx: DetailCtx }) {
             需求承接
             <span className={cn("badge !h-[20px] text-[11px]", phase === "done" ? "badge-ok" : "badge-blue")}>{INTAKE_PHASE[phase].label}</span>
           </h2>
-          <p className="mt-1.5 text-xs leading-relaxed text-[color:var(--ink-2)]">收集完成后先由 PMO 初级分析并指派 PM；PM 按优先级推进并出方案；CTO 评估技术可行性；最后整体流程与方案交回 PMO 终审。</p>
+          <p className="mt-1.5 text-xs leading-relaxed text-[color:var(--ink-2)]">收集完成后先由 PMO 初级分析并指派 PM；PM 逐节点分析并给出整体线上化方案；有不互通或分行实施的节点时移交 CTO 逐节点分析，否则直接终审。</p>
           {/* w-0 + min-w-full:可横滑的宽内容不把卡片撑宽 */}
           <div className="w-0 min-w-full overflow-x-auto pb-1 pt-3">
             <IntakeRail v={v} createdAt={project.createdAt} pmCount={pms.length} />
@@ -152,7 +155,7 @@ export function IntakeTab({ ctx }: { ctx: DetailCtx }) {
         {/* 当前环节的操作面板 */}
         {early && <IntakeTriage v={v} project={project} me={me} onSaved={ctx.refresh} />}
         {assigning && early && <IntakeAssign v={v} project={project} users={users} me={me} onSaved={ctx.refresh} />}
-        {phase === "advance" && <IntakeSolution v={v} project={project} onSaved={ctx.refresh} onMembers={() => ctx.setMembersOpen(true)} />}
+        {phase === "advance" && <IntakeSolution v={v} project={project} me={me} process={ctx.process} onSaved={ctx.refresh} />}
         {phase === "assess" && <IntakeAssessment key={v.reviewId} v={v} project={project} me={me} onSaved={ctx.refresh} />}
         {(phase === "final" || phase === "done") && <IntakeFinal v={v} project={project} me={me} onSaved={ctx.refresh} />}
         {/* 过了指派环节之后,PMO / 管理员仍可增补 PM、更换主负责 */}
@@ -228,9 +231,9 @@ export function IntakeTab({ ctx }: { ctx: DetailCtx }) {
           <b className="text-[13px] text-neutral-900">这一段怎么走</b>
           <ol className="mt-1.5 grid list-decimal gap-1 pl-4">
             <li>PMO 看自动诊断，做初级分析，再指派一名或多名 PM</li>
-            <li>PM 按优先级推进：先把线下节点转为线上，再打通系统互通，最后做移动化；可分配 BH、申请 CTO 协助</li>
-            <li>CTO 逐个技术点评估技术可行性</li>
-            <li>整体流程与方案交回 PMO 终审，通过后进入下一阶段</li>
+            <li>PM 回答四个问题：流程是否完整 → 逐节点写原因（可交由 BH）→ 实施方式与整体方案 → 要不要 CTO</li>
+            <li>有不互通或分行实施的节点时移交 CTO 逐节点分析；没有且不需要时跳过，直接终审</li>
+            <li>整体流程与方案交回 PMO 终审，通过后由 PM 跟进实施上线</li>
           </ol>
         </section>
       </aside>

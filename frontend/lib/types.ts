@@ -396,8 +396,14 @@ export type IntakePhase = "triage" | "assign" | "advance" | "assess" | "final" |
 /** 三条推进线;数组顺序即解决顺序 */
 export type IntakeLineKey = "offline" | "interop" | "mobile";
 
-/** 节点的处理状态 */
+/** 节点的处理状态(2026-11-29 精简后只保留存量,界面不再写) */
 export type PlanStatus = "pending" | "planned" | "na";
+
+/** 节点的实施方式:总行统一实施,或分行各自实施(选分行的必须移交 CTO) */
+export type ImplMode = "hq" | "branch";
+
+/** CTO 逐节点结论的两类 */
+export type AnalysisKind = "interop" | "branch";
 
 /** 评审人对技术点的结论 */
 export type Verdict = "feasible" | "conditional" | "infeasible";
@@ -448,6 +454,11 @@ export interface IntakeSummary {
 export interface IntakeNode extends NodeRef {
   status: PlanStatus;
   note: string;
+  /** v2:这个节点为什么是线下 / 不支持移动端;实施方式与被交由的经办(按 node_key 跨线同一份) */
+  reason: string;
+  impl: ImplMode | "";
+  assigneeId: string;
+  assigneeName: string;
   updatedByName: string;
   updatedAt: string | null;
 }
@@ -474,7 +485,7 @@ export interface IntakeAssessment {
   decidedAt: string;
 }
 
-/** 送 CTO 评估的技术点 */
+/** 送 CTO 评估的技术点(机制已退场;存量项目收进只读历史) */
 export interface IntakePoint {
   id: string;
   line: IntakeLineKey | "";
@@ -487,6 +498,16 @@ export interface IntakePoint {
   assessments: IntakeAssessment[];
   /** 复评(第 2 轮起)时上一轮里各位评审人的结论:没变过的技术点可以直接沿用 */
   prevAssessments?: IntakeAssessment[];
+}
+
+/** CTO 对一个节点的分析结论:系统不互通节点给衔接结论,分行实施的节点给可行性结论 */
+export interface NodeAnalysis {
+  kind: AnalysisKind;
+  nodeKey: string;
+  userId: string;
+  userName: string;
+  conclusion: string;
+  decidedAt: string;
 }
 
 /** PMO 终审的一次结论 */
@@ -545,10 +566,12 @@ export interface IntakeView {
   /** 流程是否完整:complete | gaps | ""(尚未确认) */
   completeness: string;
   completenessNote: string;
-  /** 综合方案总述 */
+  /** 综合方案总述(整体线上化方案) */
   summary: string;
   lines: IntakeLine[];
   points: IntakePoint[];
+  /** 最近一轮评审里各位评审人的逐节点结论(跳过 CTO 的路径没有) */
+  analyses: NodeAnalysis[];
   /** 历次终审结论,新到旧 */
   finals: IntakeFinal[];
   ctoSupport: CtoSupport;

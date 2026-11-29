@@ -1,66 +1,88 @@
 "use client";
 
 /**
- * CTO 的技术可行性评估(「技术可行性评估」环节):对每个技术点给出结论——可行 / 有条件可行(写明条件)/
- * 不可行(必须给出替代方案);每个技术点都有了结论才能通过。结论可以先存草稿,最后表决。
- * 没有评估资格的人看到的是只读的进展:谁已经给了哪些结论。
+ * CTO 的技术可行性评估(「技术可行性评估」环节),2026-11-29 分析简化 v2:
+ * 打开看到的是整份分析——逐节点的原因(只读)、整体方案、给 CTO 的话;存在不互通或分行实施的节点时,
+ * 逐节点给结论(衔接 / 可行性,没填齐不能通过),没有时直接给总体意见并表决。结论可以先存草稿,最后表决。
+ * 业务取舍由 PM 负责,最终由 PMO 终审;结论交回后由 PM 跟进实施上线。
+ * 存量项目(升级前的技术点)仍按旧规则逐点下结论,沿用上一轮的入口保留。
  */
 
 import { useState } from "react";
 import { Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, type SessionUser } from "@/lib/auth";
-import type { IntakeView, ProjectView, Verdict } from "@/lib/types";
+import type { AnalysisKind, IntakePoint, IntakeView, NodeRef, ProjectView, Verdict } from "@/lib/types";
 import { MODE_LABEL, VERDICT_LABEL, VERDICT_NOTE_HINT } from "@/lib/labels";
-import { carryPrevious, draftCounts, draftProblems, draftsClean, draftsFrom, type VerdictDraft } from "@/lib/intake";
+import { analysisDraftsFrom, analysisKey, analysisProblems, analysisTargets, carryPrevious, draftProblems, draftsClean, draftsFrom, nodeMeta, nodeLabel, type VerdictDraft } from "@/lib/intake";
 import { useAction } from "@/components/projects/intake-action";
-import { LinesReadonly } from "@/components/projects/intake-bits";
+import { ReasonsReadonly } from "@/components/projects/intake-solution";
 import { AssessmentLines, PointList } from "@/components/projects/intake-solution";
 import { Dialog, DialogActions, DialogHeader, Field } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
 const VERDICTS: Verdict[] = ["feasible", "conditional", "infeasible"];
-const COUNT_LABEL: Record<Verdict | "none", string> = { feasible: "可行", conditional: "有条件可行", infeasible: "不可行", none: "未评" };
 
 type Decision = "approve" | "reject";
 
 /**
- * 一轮评估的面板。调用方用 key={v.reviewId} 挂载:换了一轮就重新起步,草稿从那一轮里
- * 我已经保存的结论开始。
+ * 一轮评估的面板。调用方用 key={v.reviewId} 挂载:换了一轮就重新起步,
+ * 逐节点结论的草稿从这一轮里我已经保存的结论开始。
  */
 export function IntakeAssessment({ v, project, me, onSaved }: { v: IntakeView; project: ProjectView; me: SessionUser; onSaved: () => Promise<void> }) {
   const reviewId = v.reviewId;
   const pending = v.reviewStatus === "pending";
   const canAssess = v.can.assess && pending;
-  const [drafts, setDrafts] = useState<Record<string, VerdictDraft>>(() => draftsFrom(v.points, me.id));
+  const targets = analysisTargets(v);
+  const [drafts, setDrafts] = useState<Record<string, string>>(() => analysisDraftsFrom(v, me.id));
+  // 存量项目:升级前录的技术点仍按旧规则逐点下结论
+  const legacy = v.points.length > 0;
+  const [pointDrafts, setPointDrafts] = useState<Record<string, VerdictDraft>>(() => draftsFrom(v.points, me.id));
   const [ask, setAsk] = useState<Decision | null>(null);
   const { busy, run } = useAction(onSaved);
 
   const reviewerName = v.reviewerRole === "cto" ? "CTO" : "BH";
-  const problems = draftProblems(v.points, drafts);
-  const counts = draftCounts(v.points, drafts);
-  const clean = draftsClean(v.points, drafts, me.id);
+  const nodeProblems = analysisProblems(targets, drafts);
+  const pointProblems = draftProblems(v.points, pointDrafts);
+  const problems = [...nodeProblems, ...pointProblems];
+  const clean = draftsClean(v.points, pointDrafts, me.id);
+  const others = (kind: AnalysisKind, key: string) => v.analyses.filter((a) => a.kind === kind && a.nodeKey === key && a.userId !== me.id);
 
-  const set = (id: string, patch: Partial<VerdictDraft>) =>
-    setDrafts((d) => ({ ...d, [id]: { verdict: d[id]?.verdict ?? "", note: d[id]?.note ?? "", ...patch } }));
+  const setNode = (kind: AnalysisKind, nodeKey: string, conclusion: string) =>
+    setDrafts((d) => ({ ...d, [analysisKey(kind, nodeKey)]: conclusion }));
 
-  /** 已经选了结论的技术点,连同说明 */
-  const payload = () =>
+  /** 已经写了的逐节点结论,表决时整份带上 */
+  const nodePayload = () => {
+    const out: { kind: AnalysisKind; nodeKey: string; conclusion: string }[] = [];
+    for (const n of targets.interop) {
+      const c = drafts[analysisKey("interop", n.key)]?.trim();
+      if (c) out.push({ kind: "interop", nodeKey: n.key, conclusion: c });
+    }
+    for (const n of targets.branch) {
+      const c = drafts[analysisKey("branch", n.key)]?.trim();
+      if (c) out.push({ kind: "branch", nodeKey: n.key, conclusion: c });
+    }
+    return out;
+  };
+
+  /** 存量技术点:已经选了结论的,连同说明 */
+  const pointPayload = () =>
     v.points.flatMap((p) => {
-      const d = drafts[p.id];
+      const d = pointDrafts[p.id];
       return d?.verdict ? [{ pointId: p.id, verdict: d.verdict, note: d.note.trim() }] : [];
     });
 
-  /** 复评时沿用上一轮的结论:只补这一轮还没评的技术点,已经改过的不动 */
-  const carry = () => {
-    const next = carryPrevious(v.points, drafts, me.id);
-    setDrafts(next.drafts);
-    toast.success(`已沿用上一轮的 ${next.added} 条结论`, { description: "请重点看方案变过的技术点，确认后再表决" });
-  };
-  const canCarry = v.points.some((p) => !drafts[p.id]?.verdict && !!p.prevAssessments?.some((a) => a.userId === me.id && a.verdict));
-
-  const save = () => run("保存失败", () => authFetch(`/api/reviews/${reviewId}/assessment`, { method: "PUT", body: JSON.stringify({ points: payload() }) }), "结论已保存，可以稍后再表决");
+  const save = () =>
+    run(
+      "保存失败",
+      () =>
+        authFetch(`/api/reviews/${reviewId}/assessment`, {
+          method: "PUT",
+          body: JSON.stringify({ nodeAnalyses: nodePayload(), ...(legacy ? { points: pointPayload() } : {}) }),
+        }),
+      "结论已保存，可以稍后再表决",
+    );
 
   const decide = async (decision: Decision, comment: string) => {
     let status = "";
@@ -68,14 +90,18 @@ export function IntakeAssessment({ v, project, me, onSaved }: { v: IntakeView; p
       status = (
         await authFetch<{ status: string }>(`/api/reviews/${reviewId}/decide`, {
           method: "POST",
-          body: JSON.stringify({ decision, comment, ...(decision === "approve" ? { points: payload() } : {}) }),
+          body: JSON.stringify({ decision, comment, nodeAnalyses: nodePayload(), ...(legacy ? { points: pointPayload() } : {}) }),
         })
       ).status;
     });
     if (!ok) return;
-    toast.success(decision === "approve" ? "已通过技术可行性评估" : "已退回修改", {
+    toast.success(decision === "approve" ? "已通过,转 PMO 终审" : "已退回修改", {
       description:
-        status === "approved" ? "已通知 PMO 终审；终审通过后才进入下一阶段" : status === "rejected" ? "已退回 PM 修改，PM 调整后重新提交" : "已记录你的表决，等待其他评审人",
+        status === "approved"
+          ? "分析结论与总体意见会随方案带给 PMO;终审通过后由 PM 跟进实施上线"
+          : status === "rejected"
+            ? "已退回 PM 修改，PM 调整后重新提交"
+            : "已记录你的表决，等待其他评审人",
     });
     setAsk(null);
   };
@@ -87,6 +113,7 @@ export function IntakeAssessment({ v, project, me, onSaved }: { v: IntakeView; p
 
   return (
     <div className="grid gap-4">
+      {/* PM 交付的分析:逐节点原因(只读)+ 整体方案 + 给 CTO 的话 */}
       <section className="glass-card p-5">
         <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
           {v.gate || "技术可行性评估"}
@@ -95,65 +122,126 @@ export function IntakeAssessment({ v, project, me, onSaved }: { v: IntakeView; p
             {reviewerName}
             {MODE_LABEL[v.mode]}
           </span>
-          {canAssess && v.points.length > 0 && <span className="badge badge-blue ml-auto !h-[20px] font-data text-[11px]">我已评 {v.points.length - counts.none}/{v.points.length}</span>}
         </h2>
         <p className="mt-1.5 text-xs leading-relaxed text-[color:var(--ink-2)]">
-          只看技术可行性：每个技术点给出可行、有条件可行或不可行。附条件的要写明条件；不可行的必须给出替代方案。业务取舍由 PM 负责，最终由 PMO 终审。
+          看整个方案的技术可行性:不互通的节点逐处给衔接结论,选了分行实施的节点给可行性结论。业务取舍由 PM 负责,最终由 PMO 终审;结论交回后由 PM 跟进实施上线。
         </p>
-        {project.review?.summary && <p className="mt-2 whitespace-pre-wrap text-[13px] leading-relaxed text-neutral-900">{project.review.summary}</p>}
-
-        {/* 每个技术点:别人的结论(只读) + 我的结论;没有技术点时直接请评审人给总体结论 */}
-        <PointList
-          points={v.points}
-          emptyHint="这个方案没有需要逐项评估的技术点，请给总体结论（通过或退回）。"
-          renderExtra={(p) => {
-            const d = drafts[p.id] ?? { verdict: "", note: "" };
-            const others = p.assessments.filter((a) => a.userId !== me.id);
-            return (
-              <div className="mt-2">
-                <AssessmentLines assessments={others} />
-                {canAssess ? (
-                  <div className="rounded-2xl bg-white/60 p-2.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-medium text-neutral-900">你的结论</span>
-                      <div className="seg seg-mini" role="group" aria-label={`「${p.title}」的结论`}>
-                        {VERDICTS.map((val) => (
-                          <button key={val} type="button" disabled={busy} className={cn(d.verdict === val && "on")} onClick={() => set(p.id, { verdict: val })}>
-                            {VERDICT_LABEL[val]}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <Textarea
-                      aria-label={`「${p.title}」的说明`}
-                      value={d.note}
-                      disabled={!d.verdict || busy}
-                      onChange={(e) => set(p.id, { note: e.target.value })}
-                      placeholder={d.verdict ? VERDICT_NOTE_HINT[d.verdict] : "选定结论后填写说明"}
-                      className={cn("mt-2 min-h-[48px] !text-[13px]", d.verdict !== "feasible" && !!d.verdict && !d.note.trim() && "!shadow-[inset_0_0_0_1.5px_var(--amber)]")}
-                    />
-                  </div>
-                ) : (
-                  p.assessments.length === 0 && <p className="text-[11px] text-[color:var(--ink-3)]">还没有结论</p>
-                )}
-              </div>
-            );
-          }}
-        />
+        <div className="mt-3">
+          <ReasonsReadonly v={v} />
+        </div>
+        <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-[13px]">
+          <dt className="shrink-0 text-[color:var(--ink-2)]">线上化方案</dt>
+          <dd className="whitespace-pre-wrap text-neutral-900">{v.summary || "—"}</dd>
+          {project.review?.summary && (
+            <>
+              <dt className="shrink-0 text-[color:var(--ink-2)]">PM 给 CTO 的话</dt>
+              <dd className="whitespace-pre-wrap text-neutral-900">{project.review.summary}</dd>
+            </>
+          )}
+        </dl>
       </section>
 
-      {/* 我的表决:结论汇总、还不能通过的原因、保存与表决 */}
+      {/* 逐节点分析:只在不互通或分行实施节点存在时出现 */}
+      {(targets.interop.length > 0 || targets.branch.length > 0) && (
+        <section className="glass-card p-5">
+          <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
+            逐节点分析
+            <span className="text-[11px] font-normal text-[color:var(--red-deep)]">*</span>
+            <span className="badge badge-plain ml-auto !h-[20px] text-[11px]">结论交回后由 PM 跟进上线</span>
+          </h2>
+          <NodeAnalysisGroup
+            v={v}
+            kind="interop"
+            title="系统不互通 · 衔接结论"
+            nodes={targets.interop}
+            canAssess={canAssess}
+            busy={busy}
+            drafts={drafts}
+            others={others}
+            onDraft={setNode}
+            onSaved={onSaved}
+          />
+          <NodeAnalysisGroup
+            v={v}
+            kind="branch"
+            title="分行实施 · 可行性结论"
+            nodes={targets.branch}
+            canAssess={canAssess}
+            busy={busy}
+            drafts={drafts}
+            others={others}
+            onDraft={setNode}
+            onSaved={onSaved}
+          />
+        </section>
+      )}
+
+      {/* 存量项目的技术点:按旧规则逐点下结论 */}
+      {legacy && (
+        <section className="glass-card p-5">
+          <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
+            技术点(存量)
+            <span className="badge badge-plain !h-[20px] text-[11px]">升级前录入 · 逐点下结论</span>
+          </h2>
+          <PointList
+            points={v.points}
+            emptyHint="这个方案没有需要逐项评估的技术点，请给总体结论（通过或退回）。"
+            renderExtra={(p) => {
+              const d = pointDrafts[p.id] ?? { verdict: "" as Verdict | "", note: "" };
+              const othersPts = p.assessments.filter((a) => a.userId !== me.id);
+              return (
+                <div className="mt-2">
+                  <AssessmentLines assessments={othersPts} />
+                  {canAssess ? (
+                    <div className="rounded-2xl bg-white/60 p-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-medium text-neutral-900">你的结论</span>
+                        <div className="seg seg-mini" role="group" aria-label={`「${p.title}」的结论`}>
+                          {VERDICTS.map((val) => (
+                            <button key={val} type="button" disabled={busy} className={cn(d.verdict === val && "on")} onClick={() => setPointDrafts((s) => ({ ...s, [p.id]: { verdict: val, note: d.note } }))}>
+                              {VERDICT_LABEL[val]}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <Textarea
+                        aria-label={`「${p.title}」的说明`}
+                        value={d.note}
+                        disabled={!d.verdict || busy}
+                        onChange={(e) => setPointDrafts((s) => ({ ...s, [p.id]: { verdict: (d.verdict || "") as Verdict, note: e.target.value } }))}
+                        placeholder={d.verdict ? VERDICT_NOTE_HINT[d.verdict] : "选定结论后填写说明"}
+                        className={cn("mt-2 min-h-[48px] !text-[13px]", d.verdict !== "feasible" && !!d.verdict && !d.note.trim() && "!shadow-[inset_0_0_0_1.5px_var(--amber)]")}
+                      />
+                    </div>
+                  ) : (
+                    p.assessments.length === 0 && <p className="text-[11px] text-[color:var(--ink-3)]">还没有结论</p>
+                  )}
+                </div>
+              );
+            }}
+          />
+          {canAssess && v.points.some((p) => !pointDrafts[p.id]?.verdict && !!p.prevAssessments?.some((a) => a.userId === me.id && a.verdict)) && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                const next = carryPrevious(v.points, pointDrafts, me.id);
+                setPointDrafts(next.drafts);
+                toast.success(`已沿用上一轮的 ${next.added} 条结论`, { description: "请重点看方案变过的技术点，确认后再表决" });
+              }}
+              className="btn btn-glass mt-2 !h-9 disabled:opacity-50"
+              title="把上一轮我给过的结论抄到还没评的技术点上"
+            >
+              沿用上一轮结论
+            </button>
+          )}
+        </section>
+      )}
+
+      {/* 我的表决:还不能通过的原因、保存与表决 */}
       {canAssess && (
         <section className="rounded-[22px] bg-[linear-gradient(180deg,rgba(240,240,255,0.5),rgba(255,255,255,0.45))] p-4 shadow-[inset_0_0_0_0.5px_rgba(88,86,214,0.25)]">
-          <h3 className="text-[16px] font-bold text-[color:var(--indigo-deep)]">评估结论</h3>
-          <div className="mt-2.5 grid grid-cols-4 gap-2">
-            {(["feasible", "conditional", "infeasible", "none"] as const).map((k) => (
-              <div key={k} className="rounded-2xl bg-white/60 px-2 py-2 text-center">
-                <b className="font-data block text-[20px] leading-none tabular-nums text-neutral-900">{counts[k]}</b>
-                <span className="mt-1 block text-[11px] text-[color:var(--ink-2)]">{COUNT_LABEL[k]}</span>
-              </div>
-            ))}
-          </div>
+          <h3 className="text-[16px] font-bold text-[color:var(--indigo-deep)]">总体意见</h3>
           {problems.length > 0 ? (
             <ul className="mt-2.5 grid gap-1">
               {problems.map((s) => (
@@ -164,18 +252,13 @@ export function IntakeAssessment({ v, project, me, onSaved }: { v: IntakeView; p
             </ul>
           ) : (
             <p className="mt-2.5 text-xs leading-relaxed text-[color:var(--ink-2)]">
-              {v.points.length === 0 ? "没有技术点，请给总体结论。" : counts.feasible === v.points.length ? "每个技术点都可行。" : "存在附条件或不可行(已给替代方案)的技术点，通过后总体为「有条件通过」，条件与替代方案会一并带给 PMO。"}
+              {targets.interop.length + targets.branch.length > 0 ? "逐节点结论已齐,衔接不了或分行落地有困难的节点可以在总体意见里写明替代思路。" : "没有需要逐节点分析的对象,总体意见写完即可表决。"}
             </p>
           )}
-          <div className="mt-3 flex flex-wrap gap-2.5">
-            <button type="button" disabled={busy || clean} onClick={() => void save()} className="btn btn-glass !h-10 disabled:opacity-50">
+          <div className="mt-1 flex flex-wrap gap-2.5">
+            <button type="button" disabled={busy || (!clean && legacy)} onClick={() => void save()} className="btn btn-glass !h-10 disabled:opacity-50">
               保存结论
             </button>
-            {canCarry && (
-              <button type="button" disabled={busy} onClick={carry} className="btn btn-glass !h-10 disabled:opacity-50" title="把上一轮我给过的结论抄到还没评的技术点上">
-                沿用上一轮结论
-              </button>
-            )}
             <button type="button" disabled={busy} onClick={() => setAsk("reject")} className="btn btn-glass !h-10 text-[color:var(--red-deep)] disabled:opacity-50">
               退回修改
             </button>
@@ -203,7 +286,7 @@ export function IntakeAssessment({ v, project, me, onSaved }: { v: IntakeView; p
           ))}
           {reviewers.length === 0 && <li className="text-[13px] text-[color:var(--ink-2)]">这一轮没有登记评审人。</li>}
         </ul>
-        {!canAssess && pending && <p className="mt-3 text-[13px] text-[color:var(--ink-2)]">等待{reviewerName}逐项评估并表决。通过后还要经 PMO 终审。</p>}
+        {!canAssess && pending && <p className="mt-3 text-[13px] text-[color:var(--ink-2)]">等待{reviewerName}逐节点分析并表决。通过后还要经 PMO 终审。</p>}
         {pending && (
           <p className="mt-2 text-xs text-[color:var(--ink-3)]">
             {v.mode === "any" ? "或签：首位表决人决定，通过即过、驳回即驳回。" : "会签：需全部评审人通过，任一驳回即驳回。"}
@@ -218,29 +301,137 @@ export function IntakeAssessment({ v, project, me, onSaved }: { v: IntakeView; p
         </button>
       )}
 
-      {/* PM 提交的方案,供评估时对照 */}
-      <section className="glass-card p-5">
-        <h2 className="text-[15px] font-semibold text-neutral-900">PM 提交的承接方案</h2>
-        {v.summary && <p className="mt-2 whitespace-pre-wrap text-[13px] leading-relaxed text-neutral-900">{v.summary}</p>}
-        <div className="mt-3">
-          <LinesReadonly lines={v.lines} />
-        </div>
-      </section>
-
-      {ask && <DecideDialog key={ask} kind={ask} busy={busy} onClose={() => setAsk(null)} onDecide={(d, c) => void decide(d, c)} />}
+      {ask && (
+        <DecideDialog
+          key={ask}
+          kind={ask}
+          busy={busy}
+          problems={problems}
+          onClose={() => setAsk(null)}
+          onDecide={(d, c) => void decide(d, c)}
+        />
+      )}
     </div>
   );
 }
 
-/** 表决前的确认:退回必须写意见;通过说明条件与替代方案会带给 PMO */
+/** 一组逐节点结论:每处一行(节点胶囊 + 说明 + 输入框);不互通的带「A ← B」衔接方向,分行实施的琥珀底 */
+function NodeAnalysisGroup({
+  v,
+  kind,
+  title,
+  nodes,
+  canAssess,
+  busy,
+  drafts,
+  others,
+  onDraft,
+  onSaved,
+}: {
+  v: IntakeView;
+  kind: AnalysisKind;
+  title: string;
+  nodes: NodeRef[];
+  canAssess: boolean;
+  busy: boolean;
+  drafts: Record<string, string>;
+  others: (kind: AnalysisKind, key: string) => { userId: string; userName: string; conclusion: string }[];
+  onDraft: (kind: AnalysisKind, nodeKey: string, conclusion: string) => void;
+  onSaved: () => Promise<void>;
+}) {
+  const { run } = useAction(onSaved);
+  if (nodes.length === 0) return null;
+  const branch = kind === "branch";
+  return (
+    <div className="mt-3.5">
+      <p className="flex flex-wrap items-baseline gap-2 text-[13px] font-semibold text-neutral-900">
+        {title}
+        <span className="text-[11px] font-normal text-[color:var(--ink-3)]">{nodes.length} 处 · 必填</span>
+      </p>
+      <div className="mt-1.5 grid gap-1.5">
+        {nodes.map((n) => {
+          const key = analysisKey(kind, n.key);
+          const saved = others(kind, n.key);
+          const saveDraft = (conclusion: string) =>
+            run("保存失败", () =>
+              authFetch(`/api/reviews/${v.reviewId}/assessment`, { method: "PUT", body: JSON.stringify({ nodeAnalyses: [{ kind, nodeKey: n.key, conclusion }] }) }),
+            );
+          return (
+            <div
+              key={n.key}
+              className={cn(
+                "rounded-xl px-2.5 py-2",
+                branch ? "bg-[color:var(--amber-soft)] shadow-[inset_0_0_0_0.5px_rgba(255,149,0,0.3)]" : "bg-white/55",
+              )}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <NodeChipInline node={n} branch={branch} />
+                {saved.map((a) => (
+                  <span key={a.userId} className="rounded-full bg-white/80 px-2 py-0.5 text-[11px] text-[color:var(--ink-2)] shadow-[inset_0_0_0_0.5px_rgba(0,0,0,0.06)]" title={a.conclusion}>
+                    {a.userName} 已给结论
+                  </span>
+                ))}
+              </div>
+              {canAssess ? (
+                <Textarea
+                  aria-label={`「${nodeLabel(n)}」的${branch ? "可行性结论" : "衔接结论"}`}
+                  value={drafts[key] ?? ""}
+                  disabled={busy}
+                  onChange={(e) => onDraft(kind, n.key, e.target.value)}
+                  onBlur={() => {
+                    const c = drafts[key] ?? "";
+                    if (c.trim()) void saveDraft(c);
+                  }}
+                  placeholder={branch ? "这个节点在各分行怎么落地?可行性如何" : "两个系统怎么衔接?接口、时效与责任方"}
+                  className="mt-1.5 min-h-[48px] !text-[12.5px]"
+                />
+              ) : (
+                <p className="mt-1 whitespace-pre-wrap text-[12.5px] leading-relaxed text-neutral-900">
+                  {(drafts[key] ?? "").trim() || (saved.length > 0 ? saved.map((a) => `${a.userName}:${a.conclusion}`).join(";") : "还没有结论")}
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** 逐节点结论行里的节点胶囊:不互通的带「A ← B」衔接方向,分行实施的琥珀字 */
+function NodeChipInline({ node, branch }: { node: NodeRef; branch: boolean }) {
+  return (
+    <span
+      title={nodeMeta(node) || undefined}
+      className={cn(
+        "inline-flex h-[27px] max-w-full items-center gap-1.5 rounded-full bg-white/85 pl-1 pr-2.5 text-[12.5px] font-medium shadow-[inset_0_0_0_0.5px_rgba(0,0,0,0.07),0_1px_3px_-1px_rgba(23,42,80,0.12)]",
+        branch ? "text-[color:var(--amber-deep)]" : "text-neutral-900",
+      )}
+    >
+      <span className="grid h-[19px] w-[19px] shrink-0 place-items-center rounded-full bg-[rgba(120,120,128,0.12)] text-[10.5px] font-bold tabular-nums text-[color:var(--ink-2)]">
+        {node.step}
+      </span>
+      <span className="min-w-0 truncate">{nodeLabel(node)}</span>
+      {node.from && (
+        <span className="shrink-0 border-l border-[color:var(--sep)] pl-1.5 text-[11px] text-[color:var(--ink-2)]">
+          {node.system || "—"} ← {node.from}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** 表决前的确认:退回必须写意见;通过说明结论与意见随方案带给 PMO */
 function DecideDialog({
   kind,
   busy,
+  problems,
   onClose,
   onDecide,
 }: {
   kind: Decision;
   busy: boolean;
+  problems: string[];
   onClose: () => void;
   onDecide: (decision: Decision, comment: string) => void;
 }) {
@@ -251,17 +442,26 @@ function DecideDialog({
       <DialogHeader
         id="decide-title"
         tone={reject ? "amber" : "indigo"}
-        title={reject ? "退回修改" : "通过技术可行性评估"}
+        title={reject ? "退回修改" : "通过 · 转 PMO 终审"}
         subtitle={
           reject
-            ? "退回后回到 PM 推进，PM 修改后重新提交，另起一轮评估。请写明退回原因。"
-            : "通过后不直接进入下一阶段：整体流程与方案交 PMO 终审，终审通过后才进入下一阶段。你给出的条件与替代方案会一并带给 PMO。"
+            ? "退回后回到 PM 分析，PM 修改后重新提交。请写明退回原因。"
+            : "通过后不直接进入下一阶段:分析结论与总体意见随方案交 PMO 终审,终审通过后由 PM 跟进实施上线。"
         }
         onClose={onClose}
       />
+      {!reject && problems.length > 0 && (
+        <ul className="mt-3 grid gap-1 rounded-2xl bg-[color:var(--amber-soft)] px-3.5 py-2.5">
+          {problems.map((s) => (
+            <li key={s} className="text-xs leading-relaxed text-[color:var(--amber-deep)]">
+              {s}
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="mt-4">
-        <Field label={reject ? "退回原因" : "评审意见"} required={reject} hint={reject ? undefined : "选填"}>
-          <Textarea value={comment} onChange={(e) => setComment(e.target.value)} placeholder={reject ? "如：消费数据回写的替代方案牺牲了实时性，请重新评估" : "如：总体可行，电子签章服务需列入预算"} className="min-h-[76px] !text-[13px]" />
+        <Field label={reject ? "退回原因" : "总体意见"} required={reject} hint={reject ? undefined : "选填;衔接不了的节点请写明替代思路"}>
+          <Textarea value={comment} onChange={(e) => setComment(e.target.value)} placeholder={reject ? "如：衔接时效满足不了报销时效，请与业务确认后再提" : "如：两处衔接均可落地，费控写入接口需列入下季度排期"} className="min-h-[76px] !text-[13px]" />
         </Field>
       </div>
       <DialogActions>

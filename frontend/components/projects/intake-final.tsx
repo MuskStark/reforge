@@ -12,11 +12,11 @@ import { useState } from "react";
 import { PenLine, Undo2 } from "lucide-react";
 import { authFetch, type SessionUser } from "@/lib/auth";
 import type { FinalDecision, IntakeView, ProjectView } from "@/lib/types";
-import { FINAL_LABEL, MODE_LABEL, VERDICT_LABEL, finalClass, fmtDateTime, verdictClass } from "@/lib/labels";
-import { completenessText, diagnosisChanged } from "@/lib/intake";
+import { FINAL_LABEL, MODE_LABEL, finalClass, fmtDateTime } from "@/lib/labels";
+import { completenessText, diagnosisChanged, nodeLabel, nodeMeta } from "@/lib/intake";
 import { useAction } from "@/components/projects/intake-action";
-import { CountTiles, LineTag, LinesReadonly } from "@/components/projects/intake-bits";
-import { PointList } from "@/components/projects/intake-solution";
+import { CountTiles } from "@/components/projects/intake-bits";
+import { PointList, ReasonsReadonly } from "@/components/projects/intake-solution";
 import { Avatar } from "@/components/projects/stage-rail";
 import { Field } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
@@ -56,7 +56,7 @@ export function IntakeFinal({ v, project, me, onSaved }: { v: IntakeView; projec
       <section className="glass-card p-5">
         <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
           整体流程 + 方案
-          <span className="badge badge-plain ml-auto !h-[20px] text-[11px]">PM 交付 · CTO 已评估</span>
+          <span className="badge badge-plain ml-auto !h-[20px] text-[11px]">PM 交付{v.reviewId ? " · CTO 已评估" : " · 未经过 CTO 评估"}</span>
         </h2>
         <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-[13px]">
           <dt className="text-[color:var(--ink-2)]">改造价值 / 复杂度</dt>
@@ -65,7 +65,7 @@ export function IntakeFinal({ v, project, me, onSaved }: { v: IntakeView; projec
           </dd>
           <dt className="text-[color:var(--ink-2)]">流程是否完整</dt>
           <dd className="whitespace-pre-wrap text-neutral-900">{completenessText(v.completeness, v.completenessNote)}</dd>
-          <dt className="text-[color:var(--ink-2)]">综合方案总述</dt>
+          <dt className="text-[color:var(--ink-2)]">整体方案</dt>
           <dd className="whitespace-pre-wrap text-neutral-900">{v.summary || "—"}</dd>
         </dl>
         <p className="mt-3.5 text-xs font-semibold text-[color:var(--ink-2)]">自动诊断：立项时的三类节点，以及当前工作副本里还剩多少</p>
@@ -75,38 +75,36 @@ export function IntakeFinal({ v, project, me, onSaved }: { v: IntakeView; projec
             ? "流程定义已被修改，当前工作副本里的节点数与立项时不同。终审以方案承诺的目标为准，实际成效在后续阶段验证。"
             : "当前工作副本尚未改动；按方案实施后，这三类节点应全部清零。"}
         </p>
-        <div className="mt-3">
-          <LinesReadonly lines={v.lines} />
-        </div>
+        <ReasonsReadonly v={v} />
       </section>
 
-      {/* 技术点与评估结论,以及附带的条件 */}
-      <section className="glass-card p-5">
-        <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
-          技术可行性评估
-          {v.round > 0 && <span className="badge badge-indigo !h-[20px] text-[11px]">第 {v.round} 轮</span>}
-          {v.mode && <span className="badge badge-plain !h-[20px] text-[11px]">{MODE_LABEL[v.mode]}</span>}
-        </h2>
-        <PointList
-          points={v.points}
-          renderExtra={(p) =>
-            p.assessments.length === 0 ? (
-              <p className="mt-1.5 text-[11px] text-[color:var(--ink-3)]">没有结论</p>
-            ) : (
-              <ul className="mt-2 grid gap-1">
-                {p.assessments.map((a) => (
-                  <li key={a.userId} className="flex flex-wrap items-start gap-1.5 text-xs leading-relaxed text-[color:var(--ink-2)]">
-                    <span className="shrink-0">{a.userName}</span>
-                    <span className={verdictClass(a.verdict)}>{VERDICT_LABEL[a.verdict]}</span>
-                    {a.note && <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-neutral-900">{a.note}</span>}
-                  </li>
-                ))}
-              </ul>
-            )
-          }
-        />
-        <Conditions v={v} />
-      </section>
+      {/* CTO 的逐节点分析(跳过 CTO 的路径没有这一段);存量项目的技术点与结论收进历史 */}
+      {v.reviewId ? (
+        <section className="glass-card p-5">
+          <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
+            技术可行性评估
+            {v.round > 0 && <span className="badge badge-indigo !h-[20px] text-[11px]">第 {v.round} 轮</span>}
+            {v.mode && <span className="badge badge-plain !h-[20px] text-[11px]">{MODE_LABEL[v.mode]}</span>}
+          </h2>
+          <AnalysesReadonly v={v} />
+          {v.points.length > 0 && (
+            <div className="mt-3">
+              <p className="text-[13px] font-semibold text-neutral-900">技术点(存量)</p>
+              <PointList points={v.points} />
+            </div>
+          )}
+        </section>
+      ) : (
+        <section className="glass-card p-5">
+          <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
+            技术可行性评估
+            <span className="badge badge-plain !h-[20px] text-[11px]">未涉及</span>
+          </h2>
+          <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--ink-2)]">
+            没有「系统不互通」的节点,也没有选分行实施的节点,PM 未申请技术支持——这一单没有经过 CTO 评估,直接由你终审。
+          </p>
+        </section>
+      )}
 
       {/* 签署终审 */}
       {v.can.final && (
@@ -163,7 +161,7 @@ export function IntakeFinal({ v, project, me, onSaved }: { v: IntakeView; projec
                 <div className="flex flex-wrap items-center gap-2 text-[13px]">
                   <span className={finalClass(f.decision)}>{FINAL_LABEL[f.decision]}</span>
                   <span className="text-[color:var(--ink-2)]">
-                    {f.decidedByName} · 第 {f.round} 轮评估
+                    {f.decidedByName} · {f.round === 0 ? "直接提交" : `第 ${f.round} 轮评估`}
                   </span>
                   <span className="font-data ml-auto text-[11px] tabular-nums text-[color:var(--ink-3)]">{fmtDateTime(f.decidedAt)}</span>
                 </div>
@@ -177,33 +175,43 @@ export function IntakeFinal({ v, project, me, onSaved }: { v: IntakeView; projec
   );
 }
 
-/** 评估里附带的条件、以及不可行项的替代方案:终审要裁决的东西 */
-function Conditions({ v }: { v: IntakeView }) {
-  const items = v.points.flatMap((p) =>
-    p.assessments.filter((a) => a.verdict !== "feasible").map((a) => ({ id: `${p.id}:${a.userId}`, line: p.line, title: p.title, verdict: a.verdict, note: a.note, by: a.userName })),
-  );
-  if (items.length === 0) return null;
+/** CTO 的逐节点结论(只读):衔接结论与可行性结论各一组,随方案带给终审 */
+function AnalysesReadonly({ v }: { v: IntakeView }) {
+  const KIND_LABEL: Record<string, string> = { interop: "系统不互通 · 衔接结论", branch: "分行实施 · 可行性结论" };
+  if (v.analyses.length === 0) {
+    return <p className="mt-2 text-[13px] text-[color:var(--ink-3)]">这一轮还没有逐节点的结论。</p>;
+  }
+  const groups = (["interop", "branch"] as const).map((kind) => ({ kind, list: v.analyses.filter((a) => a.kind === kind) })).filter((g) => g.list.length > 0);
   return (
-    <div className="mt-3.5 rounded-[20px] bg-[linear-gradient(180deg,rgba(255,246,230,0.6),rgba(255,255,255,0.45))] p-3.5 shadow-[inset_0_0_0_0.5px_rgba(255,149,0,0.25)]">
-      <h3 className="flex flex-wrap items-center gap-2 text-[14px] font-semibold text-[color:var(--amber-deep)]">
-        评估附带的条件
-        <span className="badge badge-amber !h-[20px] font-data text-[11px]">{items.length} 项</span>
-      </h3>
-      <ul className="mt-2 grid gap-2">
-        {items.map((it) => (
-          <li key={it.id} className="text-[12.5px] leading-relaxed text-[color:var(--ink-2)]">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <LineTag line={it.line} className="!h-[19px] text-[10.5px]" />
-              <b className="font-semibold text-neutral-900">{it.title}</b>
-              <span className={verdictClass(it.verdict)}>{VERDICT_LABEL[it.verdict]}</span>
-            </div>
-            <p className="mt-0.5 whitespace-pre-wrap break-words text-neutral-900">
-              {it.note || "没有写说明"}
-              <span className="text-[color:var(--ink-3)]"> — {it.by}</span>
-            </p>
-          </li>
-        ))}
-      </ul>
+    <div className="mt-3 grid gap-2.5">
+      {groups.map((g) => (
+        <details key={g.kind} open className="rounded-2xl bg-white/55 p-3.5 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
+          <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 text-[13px] [&::-webkit-details-marker]:hidden">
+            <b className="font-semibold text-neutral-900">{KIND_LABEL[g.kind]}</b>
+            <span className="badge badge-plain !h-[19px] font-data text-[10.5px]">{g.list.length} 处</span>
+          </summary>
+          <dl className="mt-2.5 grid gap-2">
+            {g.list.map((a) => {
+              const node = [...v.asIs.offline, ...v.asIs.interop, ...v.asIs.mobile].find((n) => n.key === a.nodeKey);
+              return (
+                <div key={`${a.kind}:${a.nodeKey}:${a.userId}`} className="rounded-xl bg-white/45 px-2.5 py-2">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-[color:var(--ink-2)]">
+                    <span className="font-semibold text-neutral-900">{node ? nodeLabel(node) : a.nodeKey}</span>
+                    {node?.from && <span className="text-[11px]">{nodeMeta(node)}</span>}
+                    <span className="ml-auto">{a.userName}</span>
+                  </div>
+                  <p className="mt-1 whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-neutral-900">{a.conclusion || "—"}</p>
+                </div>
+              );
+            })}
+          </dl>
+        </details>
+      ))}
+      {v.analyses.length > 0 && (
+        <p className="text-xs leading-relaxed text-[color:var(--ink-3)]">
+          {[...new Set(v.analyses.map((a) => a.userName))].join("、")}给出了以上结论;衔接不了或落地有困难的替代思路在总体意见里。
+        </p>
+      )}
     </div>
   );
 }

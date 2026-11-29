@@ -1,4 +1,4 @@
-import type { CtoSupport, Diagnosis, IntakeAssessment, IntakeLine, IntakeLineKey, IntakePoint, IntakeView, NodeRef, ProjectView, StageStatus, Verdict } from "@/lib/types";
+import type { AnalysisKind, CtoSupport, Diagnosis, ImplMode, IntakeAssessment, IntakeLine, IntakeLineKey, IntakeNode, IntakePoint, IntakeView, NodeRef, ProjectView, StageStatus, Verdict } from "@/lib/types";
 import { INTAKE_LINES, STAGE_STATUS_LABEL } from "@/lib/labels";
 
 /**
@@ -111,22 +111,116 @@ export function completenessText(status: string, note: string): string {
   return "尚未确认";
 }
 
-/** 取一段方案的第一句:第一个非空行;有句读且第一句够长(≥6 字)时截到第一个句读,否则整行 */
-const oneSentence = (s: string): string => {
-  const line = (s.split("\n").find((x) => x.trim()) ?? "").trim();
-  const cut = line.search(/[。；;!！]/);
-  return cut >= 6 ? line.slice(0, cut + 1) : line;
-};
+/* ---- 分析简化 v2(2026-11-29):逐节点的原因、实施方式与 CTO 的移交条件 ----
+   规则与服务端同一份(backend/intake.go 的 intakeMissing / branchNodeKeys),改一处要同步另一处。 */
 
-/** 综合方案总述的草稿:每条有节点的推进线都写了方案时,把三条线的方案各取一句按解决顺序拼成一段。
- *  只做拼接;还没有可拼的内容时返回空串。调用方只在总述为空时填,不覆盖已写内容。 */
-export function summaryDraft(v: Pick<IntakeView, "lines">): string {
-  const parts: string[] = [];
-  for (const { key, title } of INTAKE_LINES) {
-    const line = v.lines.find((l) => l.key === key);
-    if (line && line.nodes.length > 0 && line.solution.trim()) parts.push(`${title}：${oneSentence(line.solution)}`);
+/** 全部问题节点按 node_key 去重(双计入只出现一次),按 线下 → 移动端 → 不互通 的顺序,带类别标签 */
+export interface ProblemNode {
+  node: NodeRef;
+  /** 这个节点计入了哪几类(小标签用) */
+  cats: IntakeLineKey[];
+}
+
+export function problemNodes(v: Pick<IntakeView, "asIs">): ProblemNode[] {
+  const out: ProblemNode[] = [];
+  const seen = new Map<string, ProblemNode>();
+  for (const key of ["offline", "mobile", "interop"] as IntakeLineKey[]) {
+    for (const node of nodesOf(v.asIs, key)) {
+      const hit = seen.get(node.key);
+      if (hit) {
+        if (!hit.cats.includes(key)) hit.cats.push(key);
+        continue;
+      }
+      const row: ProblemNode = { node, cats: [key] };
+      seen.set(node.key, row);
+      out.push(row);
+    }
   }
-  return parts.length ? `${parts.join("；")}。` : "";
+  return out;
+}
+
+/** 要写原因的节点:线下组的每个节点 + 移动端组的每个节点,各写各的、不合并。
+ *  既不互通又不支持移动端的节点只在移动端写(alsoInterop = 带不互通标签);只不互通的节点不写原因。 */
+export function reasonRows(v: Pick<IntakeView, "asIs">): { node: NodeRef; line: "offline" | "mobile"; alsoInterop: boolean }[] {
+  const interop = new Set(nodesOf(v.asIs, "interop").map((n) => n.key));
+  const out: { node: NodeRef; line: "offline" | "mobile"; alsoInterop: boolean }[] = [];
+  for (const node of nodesOf(v.asIs, "offline")) out.push({ node, line: "offline", alsoInterop: false });
+  for (const node of nodesOf(v.asIs, "mobile")) out.push({ node, line: "mobile", alsoInterop: interop.has(node.key) });
+  return out;
+}
+
+/** 逐节点的承接数据(原因 / 实施方式 / 交由):同一节点跨线只算一份,从任意一条线里取 */
+export function nodePlanOf(v: Pick<IntakeView, "lines">, key: string): IntakeNode | undefined {
+  for (const line of v.lines) {
+    const hit = line.nodes.find((n) => n.key === key);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+/** 实施方式是节点属性:同一 node_key 跨线只写一行,读时任取一份 */
+export const implOf = (v: Pick<IntakeView, "lines">, key: string): ImplMode | "" => nodePlanOf(v, key)?.impl ?? "";
+
+/** 选了分行实施的节点标识(按问题节点的展示顺序去重) */
+export function branchKeys(v: Pick<IntakeView, "asIs" | "lines">): string[] {
+  return problemNodes(v)
+    .filter((x) => implOf(v, x.node.key) === "branch")
+    .map((x) => x.node.key);
+}
+
+/** 强制移交 CTO 的两种情形:诊断存在系统不互通节点,或有节点选了分行实施——命中任一即锁定,不可取消 */
+export function ctoDemand(v: Pick<IntakeView, "asIs" | "lines">): { locked: boolean; interop: number; branch: number } {
+  const interop = countOf(v.asIs, "interop");
+  const branch = branchKeys(v).length;
+  return { locked: interop > 0 || branch > 0, interop, branch };
+}
+
+/** 整体方案的预填草稿:按诊断数字生成一句,只在为空时填、不覆盖已写内容 */
+export function summaryTemplate(v: Pick<IntakeView, "asIs">): string {
+  const parts: string[] = [];
+  const offline = countOf(v.asIs, "offline");
+  const interop = countOf(v.asIs, "interop");
+  const mobile = countOf(v.asIs, "mobile");
+  if (offline > 0) parts.push(`将 ${offline} 个线下节点转为线上办理`);
+  if (interop > 0) parts.push(`打通 ${interop} 处系统不互通`);
+  if (mobile > 0) parts.push(`让 ${mobile} 个线上节点支持移动端`);
+  return parts.length ? `${parts.join("，")}。` : "";
+}
+
+/** CTO 逐节点分析的对象:不互通节点(衔接结论)+ 选了分行实施的节点(可行性结论) */
+export function analysisTargets(v: Pick<IntakeView, "asIs" | "lines">): { interop: NodeRef[]; branch: NodeRef[] } {
+  const branch = new Set(branchKeys(v));
+  return {
+    interop: nodesOf(v.asIs, "interop"),
+    branch: problemNodes(v)
+      .filter((x) => branch.has(x.node.key))
+      .map((x) => x.node),
+  };
+}
+
+/** 逐节点结论的草稿键:「kind:nodeKey」 */
+export const analysisKey = (kind: AnalysisKind, nodeKey: string): string => `${kind}:${nodeKey}`;
+
+/** 从这一轮里我已经给出的结论生成草稿(可以先存一部分,下次回来接着写) */
+export function analysisDraftsFrom(v: Pick<IntakeView, "analyses">, userId: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const a of v.analyses) {
+    if (a.userId === userId) out[analysisKey(a.kind, a.nodeKey)] = a.conclusion;
+  }
+  return out;
+}
+
+/** 这些逐节点结论还不能通过的原因:没写齐的精确到节点。
+ *  与服务端通过前的校验同一份规则(backend/intake_review.go 的 nodeAnalysisProblemTx)。 */
+export function analysisProblems(targets: { interop: NodeRef[]; branch: NodeRef[] }, drafts: Record<string, string>): string[] {
+  const out: string[] = [];
+  for (const n of targets.interop) {
+    if (!drafts[analysisKey("interop", n.key)]?.trim()) out.push(`「${nodeLabel(n)}」的衔接结论还没写`);
+  }
+  for (const n of targets.branch) {
+    if (!drafts[analysisKey("branch", n.key)]?.trim()) out.push(`「${nodeLabel(n)}」的可行性结论还没写`);
+  }
+  return out;
 }
 
 /** 申请 CTO 协助现状的一句话 */
@@ -184,11 +278,11 @@ export function myIntakeAction(p: ProjectView): string {
   if (!p.hasPm) return p.can.assign ? (p.intake.triageDone || !p.can.triage ? "指派 PM" : "初级分析与指派") : "";
   if (!inIntakeStage(p)) return "";
   const cur = p.stages[p.currentStage - 1];
-  if (cur?.status === "in_progress" && p.intake.phase === "advance" && p.can.manage) return "提交技术可行性评估";
+  if (cur?.status === "in_progress" && p.intake.phase === "advance" && p.can.manage) return "提交承接方案";
   // 等终审时阶段仍是「评审中」,但关卡已经通过,评审人没有可表决的东西
   if (cur?.status === "in_review" && !awaitingFinal(p)) {
     const reviewer = cur.reviewerRole === "cto" ? p.can.reviewCTO : cur.reviewerRole === "handler" ? p.can.reviewHandler : p.can.manage;
-    if (reviewer) return "评估技术可行性";
+    if (reviewer) return "评估承接方案";
   }
   if (p.intake.finalPending && p.can.final) return "终审";
   return "";

@@ -1,50 +1,50 @@
 "use client";
 
 /**
- * PM 的承接方案(「PM 按优先级推进」环节):流程是否完整、综合方案总述、三条推进线的原因 / 解决方案 / 负责人、
- * 逐节点的处理状态、送 CTO 评估的技术点,以及提交技术可行性评估。
- * PM / CTO / 管理员能改全部;某条推进线的负责人(项目里的 BH / TH)只能改自己那一条。
- * 申请 CTO 协助的入口在承接标签页右栏的团队卡片里(见 intake-support.tsx)。
+ * PM 的承接方案(「PM 按优先级推进」环节),按四个问题走(2026-11-29 分析简化 v2):
+ *   ① 流程是否完整——结构完整 / 有缺口;有缺口时「去补全」直达流程定义编辑,回来确认「结构完整」
+ *   ② 原因分析——线下组、移动端组逐节点各写一条原因(不合并),可按节点交由一位 BH;不互通的节点不写原因
+ *   ③ 线上化方案——逐节点选总行 / 分行实施(选分行的必须移交 CTO)+ 整体方案
+ *   ④ 技术支持——无不互通且无分行实施时自选,否则锁定「必须移交 CTO」
+ * 旧的三条推进线 / 节点三态标注 / 技术点与批量标注退场;存量数据收进「历史承接记录」折叠区。
+ * PM / CTO / 管理员能改全部;被交由的经办只能改自己节点的原因。申请 CTO 协助的入口在右栏团队卡片(intake-support.tsx)。
  */
 
-import { useEffect, useRef, useState } from "react";
-import { FileSignature, ListChecks, UserPlus, X } from "lucide-react";
+import { useState } from "react";
+import { FileSignature, PencilLine } from "lucide-react";
 import { toast } from "sonner";
-import { authFetch } from "@/lib/auth";
-import type { IntakeAssessment, IntakeLine, IntakeLineKey, IntakeNode, IntakePoint, IntakeView, PlanStatus, ProjectView } from "@/lib/types";
-import { PLAN_STATUS_LABEL, VERDICT_LABEL, fmtDateTime, verdictClass } from "@/lib/labels";
-import { completenessText, planProgress, summaryDraft, supportText } from "@/lib/intake";
-import { LineReadonly, LineTag, NodeChip, lineMeta } from "@/components/projects/intake-bits";
-import { fail, putSolution, useAction } from "@/components/projects/intake-action";
+import { authFetch, type SessionUser } from "@/lib/auth";
+import type { FlowProcess, IntakeAssessment, IntakeLineKey, IntakePoint, IntakeView, ProjectView, Verdict } from "@/lib/types";
+import { VERDICT_LABEL, fmtDateTime, verdictClass } from "@/lib/labels";
+import { ctoDemand, completenessText, nodePlanOf, problemNodes, reasonRows, summaryTemplate } from "@/lib/intake";
+import { NodeChip, lineMeta } from "@/components/projects/intake-bits";
+import { putSolution, useAction } from "@/components/projects/intake-action";
+import { EditProcessModal } from "@/components/followup/edit-process-modal";
 import { Dialog, DialogActions, DialogHeader, Field } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
-const PLAN_OPTIONS: PlanStatus[] = ["pending", "planned", "na"];
-const COMPLETENESS_OPTIONS = [
-  ["complete", "结构完整"],
-  ["gaps", "有缺口"],
-] as const;
-
 export function IntakeSolution({
   v,
   project,
+  me,
+  process,
   onSaved,
-  onMembers,
 }: {
   v: IntakeView;
   project: ProjectView;
+  me: SessionUser;
+  /** 当前工作副本的流程定义;「去补全」打开编辑器用 */
+  process: FlowProcess | null;
   onSaved: () => Promise<void>;
-  /** 打开成员管理(指派 BH / 分配 TH) */
-  onMembers: () => void;
 }) {
-  const [pointsOpen, setPointsOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
   const [submitOpen, setSubmitOpen] = useState(false);
   const support = v.ctoSupport;
-  const canEditLine = (key: IntakeLineKey) => v.can.edit || v.ownLines.includes(key);
-  // 被 PMO 终审退回:退回意见放在方案最上面;上一轮 CTO 的结论留在每个技术点下面,改的时候对照
+  const demand = ctoDemand(v);
+  const canEdit = v.can.edit;
+  // 被 PMO 终审退回:退回意见放在最上面
   const returned = v.phase === "advance" && v.finals[0]?.decision === "returned" ? v.finals[0] : null;
-  const assessed = v.phase !== "assess" && v.points.some((p) => p.assessments.length > 0);
 
   return (
     <div className="grid gap-4">
@@ -56,74 +56,27 @@ export function IntakeSolution({
           </span>
           <br />
           {returned.note}
-          <span className="text-[color:var(--ink-2)]">　按意见调整后重新提交，评估会另起一轮。</span>
+          <span className="text-[color:var(--ink-2)]">　按意见调整后重新提交（要不要 CTO 可以重新选）。</span>
         </p>
       )}
-      {/* 整体把关 */}
-      <section className="glass-card p-5">
-        <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
-          整体把关
-          {support.status !== "none" && (
-            <span className="badge badge-indigo ml-auto !h-[20px] text-[11px]" title={support.reason}>
-              CTO 协助 · {supportText(support)}
-            </span>
-          )}
-        </h2>
-        {/* key 不含 summary:保存或清空总述后不重挂,自动草稿「本会话填过一次」的状态才保得住 */}
-        {v.can.edit ? <OverallForm key={`${v.completeness}:${v.completenessNote}`} v={v} projectId={project.id} onSaved={onSaved} /> : <OverallReadonly v={v} />}
-      </section>
-
-      {/* 三条推进线 */}
-      <section className="glass-card p-5">
-        <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
-          按优先级推进
-          <span className="badge badge-plain !h-[20px] text-[11px]">每条 = 现状 → 原因 → 解决方案</span>
-        </h2>
-        <div className="mt-2.5 rounded-2xl bg-white/55 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[color:var(--ink-2)] shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
-          <b className="text-neutral-900">解决顺序：</b>① 线下节点转线上 → ② 系统不互通 → ③ 线上节点移动化。先定下哪些节点转为线上，才能确定最终的跨系统衔接、以及需要移动化的线上节点范围。
-        </div>
-        <div className="mt-3 grid gap-3">
-          {v.lines.map((line) =>
-            canEditLine(line.key) ? (
-              <LineEditor
-                key={`${line.key}:${line.updatedAt ?? ""}`}
-                line={line}
-                projectId={project.id}
-                members={project.members.filter((m) => m.role !== "viewer")}
-                onSaved={onSaved}
-                canSetOwner={v.can.edit}
-              />
-            ) : (
-              <LineReadonly key={line.key} line={line} defaultOpen={line.nodes.length > 0} />
-            ),
-          )}
-        </div>
-        {!v.can.edit && !v.can.editLines && <p className="mt-3 text-xs text-[color:var(--ink-3)]">等待 PM 完成原因与解决方案后提交评估。</p>}
-        {!v.can.edit && v.can.editLines && <p className="mt-3 text-xs text-[color:var(--ink-3)]">你是一条或几条推进线的负责人：可以修改自己那一条的原因、方案与节点状态；提交评估由 PM 操作。</p>}
-      </section>
-
-      {/* 技术点 */}
-      <section className="glass-card p-5">
-        <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
-          送 CTO 评估的技术点
-          <span className="badge badge-plain ml-auto !h-[20px] font-data text-[11px]">{v.points.length} 个</span>
-          {v.can.edit && (
-            <button type="button" onClick={() => setPointsOpen(true)} className="btn btn-glass !h-8 !px-3 text-[12.5px]">
-              <ListChecks className="h-3.5 w-3.5" aria-hidden="true" /> 管理
-            </button>
-          )}
-        </h2>
-        <p className="mt-1.5 text-xs leading-relaxed text-[color:var(--ink-2)]">方案里需要从技术上判断能不能实现的地方，逐条列出来，CTO 对每一条给出结论。</p>
-        <PointList points={v.points} renderExtra={assessed ? (p) => <AssessmentLines assessments={p.assessments} label={`第 ${v.round} 轮 CTO 结论`} /> : undefined} />
-      </section>
+      {canEdit ? (
+        <>
+          <CompletenessCard v={v} projectId={project.id} onEdit={() => setEditOpen(true)} onSaved={onSaved} />
+          <ReasonsCard v={v} project={project} me={me} onSaved={onSaved} />
+          <SolutionCard v={v} projectId={project.id} onSaved={onSaved} />
+          <SupportCard v={v} demand={demand} />
+        </>
+      ) : (
+        <IntakeReadonly v={v} me={me} demand={demand} projectId={project.id} onSaved={onSaved} />
+      )}
 
       {/* 提交 */}
-      {v.can.edit && (
+      {canEdit && (
         <section className="glass-card p-5">
           <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
-            提交技术可行性评估
+            提交承接方案
             <span className={cn("badge ml-auto !h-[20px] text-[11px]", v.missing.length > 0 ? "badge-amber" : "badge-ok")}>
-              {v.missing.length > 0 ? `还差 ${v.missing.length} 项` : "方案已齐备"}
+              {v.missing.length > 0 ? `还差 ${v.missing.length} 项` : demand.locked ? "方案已齐备 · 提交后进入 CTO 评估" : "方案已齐备"}
             </span>
           </h2>
           {v.missing.length > 0 ? (
@@ -136,237 +89,588 @@ export function IntakeSolution({
               ))}
             </ul>
           ) : (
-            <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--ink-2)]">流程完整性、三条推进线与综合方案总述都已就绪，可以提交 CTO 做技术可行性评估；没有技术点时，由 CTO 直接给总体结论。</p>
+            <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--ink-2)]">
+              {demand.locked
+                ? "流程完整性、逐节点的原因与整体方案都已就绪；提交后移交 CTO 逐节点分析，结论交回并由 PMO 终审通过后才进入下一阶段。"
+                : "流程完整性、逐节点的原因与整体方案都已就绪；不需要技术支持时提交后直接等 PMO 终审。"}
+            </p>
           )}
-          <div className="mt-3.5 flex flex-wrap gap-2.5">
-            <button type="button" onClick={onMembers} className="btn btn-glass !h-10">
-              <UserPlus className="h-4 w-4" aria-hidden="true" /> 指派 BH
-            </button>
+          <div className="mt-3.5 flex flex-wrap items-center gap-2.5">
+            {support.status !== "none" && (
+              <span className="badge badge-indigo !h-[20px] text-[11px]" title={support.reason}>
+                CTO 协助 · {support.status === "joined" ? `${support.joinedByName} 正在协助` : "等待响应"}
+              </span>
+            )}
             <button type="button" disabled={v.missing.length > 0} onClick={() => setSubmitOpen(true)} className="btn btn-primary ml-auto !h-10 disabled:opacity-50">
-              <FileSignature className="h-4 w-4" aria-hidden="true" /> 提交技术可行性评估
+              <FileSignature className="h-4 w-4" aria-hidden="true" /> 提交承接方案
             </button>
           </div>
         </section>
       )}
 
-      {pointsOpen && <PointsDialog v={v} projectId={project.id} onClose={() => setPointsOpen(false)} onSaved={onSaved} />}
-      {submitOpen && <SubmitDialog v={v} projectId={project.id} onClose={() => setSubmitOpen(false)} onSaved={onSaved} />}
+      {/* 存量项目:旧的线级方案 / 节点标注 / 技术点与历次评估收进只读历史 */}
+      <LegacyHistory v={v} />
+
+      {editOpen && process && (
+        <EditProcessModal
+          process={process}
+          onClose={() => setEditOpen(false)}
+          onSaved={() => {
+            setEditOpen(false);
+            void onSaved();
+          }}
+        />
+      )}
+      {submitOpen && <SubmitDialog v={v} demand={demand} projectId={project.id} onClose={() => setSubmitOpen(false)} onSaved={onSaved} />}
     </div>
   );
 }
 
-/** 「流程是否完整」与「综合方案总述」,改动后保存。总述为空且每条有节点的线都写了方案时,
- *  自动把三条线方案拼成草稿填入(本会话只填一次,不覆盖已写内容);「重新生成草稿」随时可用 */
-function OverallForm({ v, projectId, onSaved }: { v: IntakeView; projectId: string; onSaved: () => Promise<void> }) {
-  const [completeness, setCompleteness] = useState(v.completeness);
+/** ① 流程是否完整:两态切换(改动即存);有缺口时给「去补全」——打开流程定义编辑器,回来确认「结构完整」 */
+function CompletenessCard({ v, projectId, onEdit, onSaved }: { v: IntakeView; projectId: string; onEdit: () => void; onSaved: () => Promise<void> }) {
   const [note, setNote] = useState(v.completenessNote);
-  const [summary, setSummary] = useState(v.summary);
   const { busy, run } = useAction(onSaved);
-  const dirty = completeness !== v.completeness || note !== v.completenessNote || summary !== v.summary;
-  // 本会话填过一次(或用户动过总述)就不再自动填;清空后想再生成用「重新生成草稿」
-  const autoFilled = useRef(false);
-  useEffect(() => {
-    if (autoFilled.current || summary.trim()) return;
-    const draft = summaryDraft(v);
-    if (draft) {
-      autoFilled.current = true;
-      setSummary(draft);
-    }
-  }, [v, summary]);
-  const draft = summaryDraft(v);
+  const set = (completeness: string) =>
+    run("保存失败", () => putSolution(projectId, { completeness: completeness === v.completeness ? "" : completeness }));
+  const saveNote = () => {
+    if (note !== v.completenessNote) void run("保存失败", () => putSolution(projectId, { completenessNote: note }));
+  };
   return (
-    <div className="mt-3.5 grid gap-3">
-      <Field label="流程是否完整" hint="PMO 初析时标记的缺口，补全后改为「结构完整」">
+    <section className="glass-card p-5">
+      <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
+        <span className="grid size-[22px] place-items-center rounded-full bg-[color:var(--tint-soft)] text-[13px] font-bold text-[color:var(--tint-deep)]">①</span>
+        流程是否完整
+        <span className="badge badge-plain ml-auto !h-[20px] text-[11px]">人工核对</span>
+      </h2>
+      <div className="mt-3 flex flex-wrap items-center gap-2.5">
         <div className="seg seg-mini w-fit" role="group" aria-label="流程是否完整">
-          {COMPLETENESS_OPTIONS.map(([val, label]) => (
-            <button key={val} type="button" className={cn(completeness === val && "on")} onClick={() => setCompleteness(completeness === val ? "" : val)}>
+          {(
+            [
+              ["complete", "结构完整"],
+              ["gaps", "有缺口"],
+            ] as const
+          ).map(([val, label]) => (
+            <button key={val} type="button" disabled={busy} className={cn(v.completeness === val && "on")} onClick={() => void set(val)}>
               {label}
             </button>
           ))}
         </div>
-      </Field>
-      <Field label={completeness === "gaps" ? "缺口与整改计划" : "完整性说明"} hint="选填">
-        <Textarea aria-label="完整性说明" value={note} onChange={(e) => setNote(e.target.value)} placeholder="如：退回路径已补全，行程预订被拒后回到分管领导审批" className="min-h-[52px] !text-[13px]" />
-      </Field>
-      <Field label="综合方案总述" hint="整体流程全部线上化与移动化的目标与范围">
-        <Textarea aria-label="综合方案总述" value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="如：12 个节点全部线上办理并支持移动端，消除 3 处人工搬运" className="min-h-[68px] !text-[13px]" />
-      </Field>
-      <div className="flex flex-wrap items-center gap-2.5">
-        <button
-          type="button"
-          disabled={busy || !dirty}
-          onClick={() => void run("保存失败", () => putSolution(projectId, { completeness, completenessNote: note, summary }), "已保存")}
-          className="btn btn-glass !h-9 disabled:opacity-50"
-        >
-          保存
-        </button>
-        {draft && (
-          <button type="button" disabled={busy} onClick={() => setSummary(draft)} title="把三条线的方案重新拼成总述草稿（覆盖当前内容）" className="text-xs font-medium text-[color:var(--tint)] hover:underline disabled:opacity-50">
-            重新生成草稿
+        {v.completeness === "gaps" && (
+          <button type="button" onClick={onEdit} className="btn btn-glass !h-8 !px-3 text-[12.5px]">
+            <PencilLine className="h-3.5 w-3.5" aria-hidden="true" /> 去补全
           </button>
         )}
+      </div>
+      {v.completeness === "gaps" && (
+        <>
+          <p className="mt-2 text-xs leading-relaxed text-[color:var(--ink-3)]">去补全直达流程定义编辑；改完回来确认「结构完整」才能提交。</p>
+          <div className="mt-2.5">
+            <Field label="缺口说明" hint="选填">
+              <Textarea
+                aria-label="缺口说明"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                onBlur={saveNote}
+                placeholder="如：行程预订被拒后没有写明退回到哪一步"
+                className="min-h-[52px] !text-[13px]"
+              />
+            </Field>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+/** ② 原因分析:线下组、移动端组逐节点各一条(单行紧凑:节点胶囊 + 输入 + 交由),不互通的节点只提示不输入 */
+function ReasonsCard({ v, project, me, onSaved }: { v: IntakeView; project: ProjectView; me: SessionUser; onSaved: () => Promise<void> }) {
+  const rows = reasonRows(v);
+  const interopNames = v.asIs.interop.map((n) => n.name);
+  const offline = rows.filter((r) => r.line === "offline");
+  const mobile = rows.filter((r) => r.line === "mobile");
+  return (
+    <section className="glass-card p-5">
+      <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
+        <span className="grid size-[22px] place-items-center rounded-full bg-[color:var(--tint-soft)] text-[13px] font-bold text-[color:var(--tint-deep)]">②</span>
+        原因分析
+        <span className="badge !h-[20px] text-[11px]" style={{ background: lineMeta("offline").soft, color: lineMeta("offline").deep }}>
+          线下 {offline.length}
+        </span>
+        <span className="badge !h-[20px] text-[11px]" style={{ background: lineMeta("mobile").soft, color: lineMeta("mobile").deep }}>
+          无法移动端 {mobile.length}
+        </span>
+        {v.asIs.interop.length > 0 && (
+          <span className="badge !h-[20px] text-[11px]" style={{ background: lineMeta("interop").soft, color: lineMeta("interop").deep }}>
+            不互通 {v.asIs.interop.length}
+          </span>
+        )}
+      </h2>
+
+      <ReasonGroup v={v} project={project} me={me} rows={offline} title="线下节点的原因" onSaved={onSaved} />
+      <ReasonGroup v={v} project={project} me={me} rows={mobile} title="不支持移动端的原因" onSaved={onSaved} />
+
+      <p className="mt-3 flex items-start gap-2 rounded-2xl bg-white/55 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[color:var(--ink-2)] shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
+        <span className="shrink-0 text-[color:var(--tint)]">ⓘ</span>
+        {interopNames.length > 0 ? (
+          <span>
+            检测到 <b className="text-neutral-900">{interopNames.length} 处系统不互通</b>（{interopNames.join("、")}）,
+            PM 不写原因——提交后由 <b className="text-neutral-900">CTO 逐节点给出衔接结论</b>。
+          </span>
+        ) : (
+          <span>本流程当前没有「系统不互通」节点，无需分析系统衔接。</span>
+        )}
+      </p>
+    </section>
+  );
+}
+
+function ReasonGroup({
+  v,
+  project,
+  me,
+  rows,
+  title,
+  onSaved,
+}: {
+  v: IntakeView;
+  project: ProjectView;
+  me: SessionUser;
+  rows: ReturnType<typeof reasonRows>;
+  title: string;
+  onSaved: () => Promise<void>;
+}) {
+  if (rows.length === 0) return null;
+  // 项目里的 BH(业务经办):「交由」按节点可选一位
+  const handlers = project.members.filter((m) => m.role === "handler");
+  return (
+    <div className="mt-3.5">
+      <p className="flex flex-wrap items-baseline gap-2 text-[13px] font-semibold text-neutral-900">
+        {title}
+        <span className="text-[11px] font-normal text-[color:var(--red-deep)]">*</span>
+        <span className="text-[11px] font-normal text-[color:var(--ink-3)]">逐个节点写成因,不合并</span>
+      </p>
+      <div className="mt-1.5 grid gap-1.5">
+        {rows.map((r) => (
+          <ReasonRow key={r.node.key} v={v} projectId={project.id} me={me} row={r} handlers={handlers} onSaved={onSaved} />
+        ))}
       </div>
     </div>
   );
 }
 
-function OverallReadonly({ v }: { v: IntakeView }) {
-  const text = (s: string) => <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-neutral-900">{s || "—"}</p>;
-  return (
-    <dl className="mt-3 grid gap-2.5 text-[13px]">
-      <div>
-        <dt className="text-xs text-[color:var(--ink-2)]">流程是否完整</dt>
-        <dd className="mt-0.5">{text(completenessText(v.completeness, v.completenessNote))}</dd>
-      </div>
-      <div>
-        <dt className="text-xs text-[color:var(--ink-2)]">综合方案总述</dt>
-        <dd className="mt-0.5">{text(v.summary)}</dd>
-      </div>
-    </dl>
-  );
-}
-
-/** 一条推进线的编辑:负责人、原因、方案(改动后保存);逐节点的处理状态(改动即保存)。
- *  canSetOwner:能不能换负责人——只有 PM / CTO / 管理员能;推进线的负责人只能改自己那条的内容 */
-function LineEditor({
-  line,
+/** 一行原因:存量项目把旧线级原因预填进输入框(用户可改),保存后落到逐节点的数据上 */
+function ReasonRow({
+  v,
   projectId,
-  members,
+  me,
+  row,
+  handlers,
   onSaved,
-  canSetOwner,
 }: {
-  line: IntakeLine;
+  v: IntakeView;
   projectId: string;
-  members: ProjectView["members"];
+  me: SessionUser;
+  row: ReturnType<typeof reasonRows>[number];
+  handlers: ProjectView["members"];
   onSaved: () => Promise<void>;
-  canSetOwner: boolean;
 }) {
-  const m = lineMeta(line.key);
-  const empty = line.nodes.length === 0;
-  const [reason, setReason] = useState(line.reason);
-  const [solution, setSolution] = useState(line.solution);
-  const [owner, setOwner] = useState(line.ownerId);
+  const plan = nodePlanOf(v, row.node.key);
+  const legacy = v.lines.find((l) => l.key === row.line)?.reason ?? "";
+  const [reason, setReason] = useState(plan?.reason || legacy);
   const { busy, run } = useAction(onSaved);
-  const dirty = reason !== line.reason || solution !== line.solution || (canSetOwner && owner !== line.ownerId);
-
-  /** 批量标注:把这条线现有的全部节点一次标成同一个处理状态(说明保持各自已填的内容不动) */
-  const markAll = (status: PlanStatus) =>
-    run(
-      "批量标注失败",
-      () => putSolution(projectId, { nodes: line.nodes.map((n) => ({ key: n.key, line: line.key, status })) }),
-      `已把这条线的 ${line.nodes.length} 个节点全部标为「${PLAN_STATUS_LABEL[status]}」`,
-    );
-
+  const canWriteReason = v.can.edit || (!!plan?.assigneeId && plan.assigneeId === me.id);
+  const saveReason = () => {
+    if (canWriteReason && reason !== (plan?.reason || legacy)) {
+      void run("保存失败", () => putSolution(projectId, { nodes: [{ key: row.node.key, line: row.line, reason }] }));
+    }
+  };
+  const assign = (assigneeId: string) =>
+    run("保存失败", () => putSolution(projectId, { nodes: [{ key: row.node.key, line: row.line, assigneeId }] }), assigneeId ? "已交由分析" : undefined);
   return (
-    <article className="rounded-[20px] bg-white/55 p-4 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="grid size-[30px] shrink-0 place-items-center rounded-[9px] text-[15px] font-bold" style={{ background: m.soft, color: m.deep }}>
-          {m.mark}
+    <div className={cn("flex flex-wrap items-center gap-2 rounded-xl bg-white/45 px-2 py-1.5", !canWriteReason && "opacity-80")}>
+      <NodeChip node={row.node} line={row.line} />
+      {row.alsoInterop && (
+        <span className="badge !h-[19px] text-[10.5px]" style={{ background: lineMeta("interop").soft, color: lineMeta("interop").deep }}>
+          不互通
         </span>
-        <b className="text-[15px] font-semibold text-neutral-900">{m.title}</b>
-        <span className="badge !h-[20px] text-[11px]" style={{ background: m.soft, color: m.deep }}>
-          {m.order}
-        </span>
-        <span className="badge badge-plain !h-[20px] font-data text-[11px]">{line.nodes.length} 个节点</span>
-        <label className="ml-auto flex items-center gap-1.5 text-xs text-[color:var(--ink-2)]">
-          负责人
+      )}
+      <input
+        value={reason}
+        disabled={busy || !canWriteReason}
+        onChange={(e) => setReason(e.target.value)}
+        onBlur={saveReason}
+        placeholder={canWriteReason ? `这个节点为什么是${row.line === "offline" ? "线下办理" : "不支持移动端"}？` : "由 PM 或被交由的经办填写"}
+        aria-label={`「${row.node.name}」的原因`}
+        className="field !h-8 min-w-[140px] flex-1 !px-2.5 !text-[12.5px] disabled:opacity-60"
+      />
+      {v.can.edit && (
+        <label className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-[color:var(--ink-2)]">
+          交由
           <select
-            value={owner}
-            disabled={!canSetOwner || busy}
-            title={canSetOwner ? undefined : "负责人由 PM 指定"}
-            onChange={(e) => setOwner(e.target.value)}
-            aria-label={`「${m.title}」的负责人`}
-            className="field !h-8 w-auto min-w-[96px] !px-2 !text-[12px] disabled:opacity-60"
+            value={plan?.assigneeId ?? ""}
+            disabled={busy}
+            onChange={(e) => void assign(e.target.value)}
+            aria-label={`「${row.node.name}」的原因交由谁写`}
+            className="field !h-8 w-auto min-w-[92px] !px-2 !text-[12px] disabled:opacity-60"
           >
-            <option value="">未指定</option>
-            {members.map((x) => (
+            <option value="">我自己写</option>
+            {handlers.map((x) => (
               <option key={x.userId} value={x.userId}>
-                {x.displayName}
+                {x.displayName}（BH）
               </option>
             ))}
           </select>
         </label>
-      </div>
-
-      {/* 节点:现状来自自动诊断;处理状态改动即保存。有节点时给两个批量标注的小按钮 */}
-      {!empty && (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <span className="text-xs text-[color:var(--ink-3)]">批量标注</span>
-          <button type="button" disabled={busy} onClick={() => markAll("planned")} className="btn btn-glass !h-7 !px-2.5 text-[12px] disabled:opacity-50">
-            全部标为方案已定
-          </button>
-          <button type="button" disabled={busy} onClick={() => markAll("na")} className="btn btn-glass !h-7 !px-2.5 text-[12px] disabled:opacity-50">
-            全部标为无需处理
-          </button>
-        </div>
       )}
-      <div className="mt-1.5 grid gap-1.5">
-        {empty ? (
-          <p className="text-xs text-[color:var(--ink-3)]">没有这类节点，不必写原因与方案。</p>
-        ) : (
-          line.nodes.map((n) => <NodeRow key={`${n.key}:${n.status}:${n.updatedAt ?? ""}`} lineKey={line.key} node={n} projectId={projectId} onSaved={onSaved} />)
-        )}
-      </div>
-
-      {!empty && (
-        <>
-          <div className="mt-3 grid gap-2.5">
-            <Field label="原因" hint="这类问题节点的成因">
-              <Textarea aria-label={`「${m.title}」的原因`} value={reason} onChange={(e) => setReason(e.target.value)} placeholder={m.reasonHint} className="min-h-[56px] !text-[13px]" />
-            </Field>
-            <Field label="解决方案" hint="怎么解决这条线，让整个流程实现线上化与移动化">
-              <Textarea aria-label={`「${m.title}」的解决方案`} value={solution} onChange={(e) => setSolution(e.target.value)} placeholder={m.solutionHint} className="min-h-[56px] !text-[13px]" />
-            </Field>
-          </div>
-          <div className="mt-2.5 flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              disabled={busy || !dirty}
-              onClick={() => void run("保存失败", () => putSolution(projectId, { lines: [{ key: line.key, reason, solution, ...(canSetOwner ? { ownerId: owner } : {}) }] }), `已保存「${m.title}」`)}
-              className="btn btn-glass !h-8 !px-3.5 text-[12.5px] disabled:opacity-50"
-            >
-              保存
-            </button>
-            {dirty && <span className="text-[11px] text-[color:var(--ink-3)]">有改动还没保存</span>}
-            <span className="ml-auto font-data text-[11px] tabular-nums text-[color:var(--ink-2)]">方案进度 {planProgress(line)}%</span>
-          </div>
-        </>
-      )}
-    </article>
-  );
-}
-
-/** 一个节点:胶囊 + 处理状态下拉(改动即保存)+ 说明(失焦时保存) */
-function NodeRow({ lineKey, node, projectId, onSaved }: { lineKey: IntakeLineKey; node: IntakeNode; projectId: string; onSaved: () => Promise<void> }) {
-  const [note, setNote] = useState(node.note);
-  const { busy, run } = useAction(onSaved);
-  const send = (status: PlanStatus, nextNote: string) => run("保存节点状态失败", () => putSolution(projectId, { nodes: [{ key: node.key, line: lineKey, status, note: nextNote }] }));
-  return (
-    <div className="flex flex-wrap items-center gap-2 rounded-xl bg-white/45 px-2 py-1.5">
-      <NodeChip node={node} line={lineKey} />
-      <select value={node.status} disabled={busy} onChange={(e) => void send(e.target.value as PlanStatus, note)} aria-label={`「${node.name}」的处理状态`} className="field !h-7 w-auto !px-2 !text-[12px] disabled:opacity-50">
-        {PLAN_OPTIONS.map((s) => (
-          <option key={s} value={s}>
-            {PLAN_STATUS_LABEL[s]}
-          </option>
-        ))}
-      </select>
-      <input
-        value={note}
-        disabled={busy}
-        onChange={(e) => setNote(e.target.value)}
-        onBlur={() => {
-          if (note !== node.note) void send(node.status, note);
-        }}
-        placeholder="说明（选填）"
-        aria-label={`「${node.name}」的说明`}
-        className="field !h-7 min-w-[120px] flex-1 !px-2 !text-[12px] disabled:opacity-50"
-      />
+      {plan?.assigneeName && !v.can.edit && <span className="shrink-0 text-[11px] text-[color:var(--ink-3)]">交由 {plan.assigneeName}</span>}
     </div>
   );
 }
 
-/** 各评审人对一个技术点的结论(只读):评估时看别人的,退回修改时对照上一轮的 */
+/** ③ 线上化方案:全部问题节点按 node_key 去重后逐行选总行 / 分行(选分行琥珀高亮),下方整体方案 */
+function SolutionCard({ v, projectId, onSaved }: { v: IntakeView; projectId: string; onSaved: () => Promise<void> }) {
+  const rows = problemNodes(v);
+  const draft = summaryTemplate(v);
+  // 整体方案为空时按诊断数字预填一句模板(只在为空时填,不覆盖已写内容);清空后可用「重新生成草稿」
+  const [summary, setSummary] = useState(() => (v.summary.trim() ? v.summary : draft));
+  const { busy, run } = useAction(onSaved);
+  const demand = ctoDemand(v);
+  const saveSummary = () => {
+    if (summary !== v.summary) void run("保存失败", () => putSolution(projectId, { summary }), "已保存整体方案");
+  };
+  const setImpl = (key: string, line: IntakeLineKey, impl: "hq" | "branch") =>
+    run("保存失败", () => putSolution(projectId, { nodes: [{ key, line, impl }] }), impl === "branch" ? "已选分行实施：提交后必须移交 CTO" : undefined);
+  return (
+    <section className="glass-card p-5">
+      <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
+        <span className="grid size-[22px] place-items-center rounded-full bg-[color:var(--tint-soft)] text-[13px] font-bold text-[color:var(--tint-deep)]">③</span>
+        线上化方案
+        <span className="badge badge-plain !h-[20px] text-[11px]">实施方式 ＋ 整体方案</span>
+      </h2>
+
+      <div className="mt-3.5">
+        <p className="flex flex-wrap items-baseline gap-2 text-[13px] font-semibold text-neutral-900">
+          实施方式
+          <span className="text-[11px] font-normal text-[color:var(--ink-3)]">每个问题节点选一处落地:总行统一实施,或分行各自实施</span>
+        </p>
+        <div className="mt-1.5 grid gap-1.5">
+          {rows.map((r) => {
+            const impl = nodePlanOf(v, r.node.key)?.impl === "branch" ? "branch" : "hq";
+            const primary = r.cats[0];
+            return (
+              <div
+                key={r.node.key}
+                className={cn(
+                  "flex flex-wrap items-center gap-2 rounded-xl px-2 py-1.5",
+                  impl === "branch"
+                    ? "bg-[color:var(--amber-soft)] shadow-[inset_0_0_0_0.5px_rgba(255,149,0,0.3)]"
+                    : "bg-white/45",
+                )}
+              >
+                <NodeChip node={r.node} line={primary} />
+                {r.cats.map((c) => (
+                  <span key={c} className="badge !h-[19px] text-[10.5px]" style={{ background: lineMeta(c).soft, color: lineMeta(c).deep }}>
+                    {c === "offline" ? "线下" : c === "mobile" ? "移动端" : "不互通"}
+                  </span>
+                ))}
+                <div className="seg seg-mini ml-auto" role="group" aria-label={`「${r.node.name}」的实施方式`}>
+                  <button type="button" disabled={busy} className={cn(impl === "hq" && "on")} onClick={() => void setImpl(r.node.key, primary, "hq")}>
+                    总行实施
+                  </button>
+                  <button type="button" disabled={busy} className={cn(impl === "branch" && "on")} onClick={() => void setImpl(r.node.key, primary, "branch")}>
+                    分行实施
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        <p className="mt-2 flex items-start gap-2 rounded-2xl bg-white/55 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[color:var(--ink-2)] shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
+          <span className="shrink-0 text-[color:var(--amber)]">ⓘ</span>
+          <span>
+            选「分行实施」的节点,流程将<b className="text-[color:var(--amber-deep)]">必须移交 CTO</b> 逐节点分析。
+            {demand.locked && demand.branch + demand.interop > 0 && (
+              <>
+                <br />
+                <span className="text-[color:var(--amber-deep)]">
+                  {[
+                    demand.branch > 0 && `${demand.branch} 个节点分行实施`,
+                    demand.interop > 0 && `${demand.interop} 处系统不互通`,
+                  ]
+                    .filter(Boolean)
+                    .join(" ＋ ")}
+                  ——提交后将移交 CTO 逐节点分析。
+                </span>
+              </>
+            )}
+          </span>
+        </p>
+      </div>
+
+      <div className="mt-3.5">
+        <Field label="整个流程怎么实现线上化与移动化" required hint="整体方案;为空时按诊断数字预填一句模板,可改可清空">
+          <Textarea
+            aria-label="整体线上化方案"
+            value={summary}
+            onChange={(e) => setSummary(e.target.value)}
+            onBlur={saveSummary}
+            placeholder="如：将 3 个线下节点改为影像上传＋电子签名并线上归档;报销填写与财务复核接入移动待办"
+            className="min-h-[76px] !text-[13px]"
+          />
+        </Field>
+        {summary.trim() === "" && draft && (
+          <button type="button" onClick={() => setSummary(draft)} className="mt-1 text-xs font-medium text-[color:var(--tint)] hover:underline">
+            重新生成草稿
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** ④ 技术支持:有不互通或分行实施时锁定移交;否则两个单选,选「需要」时给 CTO 留话 */
+function SupportCard({ v, demand }: { v: IntakeView; demand: ReturnType<typeof ctoDemand> }) {
+  return (
+    <section className="glass-card p-5">
+      <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
+        <span className="grid size-[22px] place-items-center rounded-full bg-[color:var(--tint-soft)] text-[13px] font-bold text-[color:var(--tint-deep)]">④</span>
+        技术支持
+      </h2>
+      {demand.locked ? (
+        <div className="mt-3 rounded-[20px] bg-[linear-gradient(180deg,rgba(255,246,230,0.6),rgba(255,255,255,0.45))] p-3.5 shadow-[inset_0_0_0_0.5px_rgba(255,149,0,0.25)]">
+          <b className="text-[14px] font-semibold text-[color:var(--amber-deep)]">
+            必须移交 CTO 分析（系统不互通 ×{demand.interop} · 分行实施 ×{demand.branch}）
+          </b>
+          <p className="mt-1 text-xs leading-relaxed text-[color:var(--ink-2)]">
+            存在系统不互通、或有节点选了「分行实施」时固定移交,不可取消;分析结论交回后由 PM 跟进实施上线。给 CTO 的话在提交时填写(选填)。
+          </p>
+        </div>
+      ) : (
+        <p className="mt-3 text-[13px] leading-relaxed text-[color:var(--ink-2)]">
+          没有「系统不互通」的节点,也没有选分行实施——要不要请 CTO 评估由你定(提交前可选,默认不需要);需要时给 CTO 留话(选填)。
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** 没有管理权的人(被交由的经办、PMO 成员等)看到只读的四问现状;自己被交由的节点在原因区可写 */
+function IntakeReadonly({ v, me, demand, projectId, onSaved }: { v: IntakeView; me: SessionUser; demand: ReturnType<typeof ctoDemand>; projectId: string; onSaved: () => Promise<void> }) {
+  const rows = reasonRows(v);
+  const mine = rows.filter((r) => nodePlanOf(v, r.node.key)?.assigneeId === me.id);
+  return (
+    <div className="grid gap-4">
+      <section className="glass-card p-5">
+        <h2 className="text-[15px] font-semibold text-neutral-900">承接方案(只读)</h2>
+        <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-[13px]">
+          <dt className="text-[color:var(--ink-2)]">流程是否完整</dt>
+          <dd className="whitespace-pre-wrap text-neutral-900">{completenessText(v.completeness, v.completenessNote)}</dd>
+          <dt className="text-[color:var(--ink-2)]">整体方案</dt>
+          <dd className="whitespace-pre-wrap text-neutral-900">{v.summary || "—"}</dd>
+        </dl>
+        {demand.locked && (
+          <p className="mt-3 rounded-2xl bg-[color:var(--amber-soft)] px-3.5 py-2.5 text-[12.5px] text-[color:var(--amber-deep)]">
+            必须移交 CTO 分析（系统不互通 ×{demand.interop} · 分行实施 ×{demand.branch}）;结论交回后由 PM 跟进实施上线。
+          </p>
+        )}
+      </section>
+      {mine.length > 0 ? (
+        <section className="glass-card p-5">
+          <h2 className="text-[15px] font-semibold text-neutral-900">交给你分析的原因</h2>
+          <p className="mt-1 text-xs leading-relaxed text-[color:var(--ink-2)]">这些节点的原因交给你写;方案、完整性与提交由 PM 负责。</p>
+          <div className="mt-2.5 grid gap-1.5">
+            {mine.map((r) => (
+              <ReasonRow key={r.node.key} v={v} projectId={projectId} me={me} row={r} handlers={[]} onSaved={onSaved} />
+            ))}
+          </div>
+        </section>
+      ) : (
+        <section className="glass-card p-5">
+          <h2 className="text-[15px] font-semibold text-neutral-900">逐节点的原因</h2>
+          <ReasonsReadonly v={v} />
+        </section>
+      )}
+    </div>
+  );
+}
+
+/** 逐节点原因的只读清单(评估、终审与回看都用它) */
+export function ReasonsReadonly({ v, defaultOpen = true }: { v: IntakeView; defaultOpen?: boolean }) {
+  const rows = reasonRows(v);
+  const interopOnly = v.asIs.interop.filter((n) => !rows.some((r) => r.node.key === n.key));
+  return (
+    <div className="mt-3 grid gap-3">
+      {(["offline", "mobile"] as const).map((line) => {
+        const group = rows.filter((r) => r.line === line);
+        if (group.length === 0) return null;
+        return (
+          <details key={line} open={defaultOpen || undefined} className="rounded-2xl bg-white/55 p-3.5 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
+            <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 text-[13px] [&::-webkit-details-marker]:hidden">
+              <b className="font-semibold text-neutral-900">{line === "offline" ? "线下节点的原因" : "不支持移动端的原因"}</b>
+              <span className="badge badge-plain !h-[19px] font-data text-[10.5px]">{group.length} 个 · 逐节点</span>
+            </summary>
+            <dl className="mt-2.5 grid gap-2">
+              {group.map((r) => {
+                const plan = nodePlanOf(v, r.node.key);
+                return (
+                  <div key={r.node.key} className="rounded-xl bg-white/45 px-2.5 py-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <NodeChip node={r.node} line={r.line} />
+                      {r.alsoInterop && (
+                        <span className="badge !h-[19px] text-[10.5px]" style={{ background: lineMeta("interop").soft, color: lineMeta("interop").deep }}>
+                          不互通
+                        </span>
+                      )}
+                      {plan?.assigneeName && <span className="text-[11px] text-[color:var(--ink-3)]">交由 {plan.assigneeName}</span>}
+                    </div>
+                    <p className="mt-1 whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-neutral-900">{plan?.reason || "—"}</p>
+                  </div>
+                );
+              })}
+            </dl>
+          </details>
+        );
+      })}
+      {interopOnly.length > 0 && (
+        <p className="text-xs leading-relaxed text-[color:var(--ink-3)]">
+          系统不互通（{interopOnly.map((n) => n.name).join("、")}）:PM 不写原因,由 CTO 逐节点给出衔接结论。
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** 存量项目的历史承接记录:旧线级方案、节点三态标注、技术点与历次评估(只读,默认折叠) */
+function LegacyHistory({ v }: { v: IntakeView }) {
+  const hasPlans = v.lines.some((l) => l.reason.trim() || l.solution.trim() || l.nodes.some((n) => n.status !== "pending" || n.note.trim()));
+  const hasPoints = v.points.length > 0;
+  if (!hasPlans && !hasPoints) return null;
+  return (
+    <details className="glass-card p-5">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900 [&::-webkit-details-marker]:hidden">
+        历史承接记录
+        <span className="badge badge-plain !h-[20px] text-[11px]">精简前的线级方案与标注 · 只读</span>
+      </summary>
+      <p className="mt-1.5 text-xs leading-relaxed text-[color:var(--ink-3)]">
+        升级前写下的推进线原因与解决方案、节点处理状态和技术点保留在这里;旧线级原因已预填进上方每个节点的原因框,可继续修改。
+      </p>
+      {hasPlans && (
+        <dl className="mt-3 grid gap-2.5 text-[12.5px]">
+          {v.lines.map((l) => (
+            <div key={l.key} className="rounded-2xl bg-white/55 px-3.5 py-2.5 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[13px] font-bold" style={{ color: lineMeta(l.key).deep }}>
+                  {lineMeta(l.key).mark}
+                </span>
+                <b className="font-semibold text-neutral-900">{lineMeta(l.key).title}</b>
+                <div className="ml-auto flex flex-wrap gap-1.5">
+                  {l.nodes.filter((n) => n.status !== "pending").map((n) => (
+                    <NodeChip key={n.key} node={n} line={l.key} status={n.status} note={n.note} />
+                  ))}
+                </div>
+              </div>
+              {(l.reason.trim() || l.solution.trim()) && (
+                <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[12px] leading-relaxed text-[color:var(--ink-2)]">
+                  <dt className="font-semibold text-[color:var(--red-deep)]">原因</dt>
+                  <dd className="whitespace-pre-wrap break-words text-neutral-900">{l.reason || "—"}</dd>
+                  <dt className="font-semibold text-[color:var(--tint-deep)]">方案</dt>
+                  <dd className="whitespace-pre-wrap break-words text-neutral-900">{l.solution || "—"}</dd>
+                </dl>
+              )}
+            </div>
+          ))}
+        </dl>
+      )}
+      {hasPoints && (
+        <div className="mt-3">
+          <p className="text-[13px] font-semibold text-neutral-900">送 CTO 评估的技术点(机制已退场,历史保留)</p>
+          <PointList points={v.points} renderExtra={(p) => <AssessmentLines assessments={p.assessments} label={`第 ${v.round} 轮 CTO 结论`} />} />
+        </div>
+      )}
+    </details>
+  );
+}
+
+/** 提交承接方案:走关卡引擎的评审接口;跳过 CTO 时服务端不起评审,直接进入等终审 */
+function SubmitDialog({
+  v,
+  demand,
+  projectId,
+  onClose,
+  onSaved,
+}: {
+  v: IntakeView;
+  demand: ReturnType<typeof ctoDemand>;
+  projectId: string;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const [note, setNote] = useState("");
+  const [wantCto, setWantCto] = useState(demand.locked);
+  const { busy, run } = useAction(onSaved);
+  const go = async () => {
+    let skipped = false;
+    const ok = await run("提交失败", async () => {
+      const res = await authFetch<{ skipped?: boolean }>(`/api/projects/${projectId}/reviews`, {
+        method: "POST",
+        body: JSON.stringify({ summary: note.trim(), wantCto }),
+      });
+      skipped = !!res.skipped;
+    });
+    if (!ok) return;
+    toast.success(skipped ? "已提交承接方案，等待 PMO 终审" : "已提交承接方案，移交 CTO 分析", {
+      description: skipped ? "没有需要 CTO 逐节点分析的地方,PMO 终审通过后进入下一阶段" : "结论交回后由 PM 跟进实施上线;终审通过才进入下一阶段",
+    });
+    onClose();
+  };
+  const locked = demand.locked;
+  return (
+    <Dialog onClose={onClose} labelledBy="submit-title">
+      <DialogHeader
+        id="submit-title"
+        tone={locked ? "indigo" : "default"}
+        title="提交承接方案"
+        subtitle={
+          locked
+            ? "存在系统不互通或分行实施的节点,提交后必须移交 CTO 逐节点分析;结论交回并由 PMO 终审通过后才进入下一阶段。"
+            : wantCto
+              ? "提交后 CTO 会评估整体方案(没有逐节点对象时不逐项);终审仍由 PMO 把关。"
+              : "提交后直接等 PMO 终审,不经过 CTO 评估;终审通过后进入下一阶段。"
+        }
+        onClose={onClose}
+      />
+      {!locked && (
+        <div className="mt-4">
+          <Field label="要不要 CTO 评估">
+            <div className="seg seg-mini w-fit" role="group" aria-label="要不要 CTO 评估">
+              <button type="button" className={cn(!wantCto && "on")} onClick={() => setWantCto(false)}>
+                不需要
+              </button>
+              <button type="button" className={cn(wantCto && "on")} onClick={() => setWantCto(true)}>
+                需要
+              </button>
+            </div>
+          </Field>
+        </div>
+      )}
+      <div className="mt-4">
+        <Field label="给 CTO 的话" hint="选填">
+          <Textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder="如：商旅平台没有实时接口,请评估对接方式与回写时效" className="min-h-[76px] !text-[13px]" />
+        </Field>
+      </div>
+      <DialogActions>
+        <button type="button" onClick={onClose} className="btn btn-glass">
+          取消
+        </button>
+        <button type="button" disabled={busy || v.missing.length > 0} onClick={() => void go()} className="btn btn-primary disabled:opacity-50">
+          提交
+        </button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+/** 各评审人对一个技术点的结论(只读):存量项目的历史承接记录里看 */
 export function AssessmentLines({ assessments, label }: { assessments: IntakeAssessment[]; label?: string }) {
   if (assessments.length === 0) return null;
   return (
@@ -383,17 +687,16 @@ export function AssessmentLines({ assessments, label }: { assessments: IntakeAss
   );
 }
 
-/** 技术点清单(只读);评估面板在每条下面接自己的结论控件。emptyHint:没有技术点时的提示(评估面板用它说「请给总体结论」) */
+/** 技术点清单(只读):技术点机制已退场,只在存量项目的历史承接记录与终审回看里出现 */
 export function PointList({ points, renderExtra, emptyHint }: { points: IntakePoint[]; renderExtra?: (p: IntakePoint) => React.ReactNode; emptyHint?: string }) {
   if (points.length === 0) {
-    return <p className="mt-3 text-[13px] text-[color:var(--ink-3)]">{emptyHint ?? "还没有技术点。方案里需要从技术上判断能不能实现的地方可以逐条列出；不列也可以提交评估，由 CTO 直接给总体结论。"}</p>;
+    return <p className="mt-3 text-[13px] text-[color:var(--ink-3)]">{emptyHint ?? "没有技术点记录。"}</p>;
   }
   return (
     <ul className="mt-3 grid gap-2">
       {points.map((p) => (
         <li key={p.id} className="rounded-2xl bg-white/55 px-3.5 py-2.5 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
           <div className="flex flex-wrap items-center gap-2">
-            <LineTag line={p.line} />
             <b className="text-[13.5px] font-semibold text-neutral-900">{p.title}</b>
             <span className="ml-auto text-[11px] text-[color:var(--ink-3)]">{p.createdByName} 提出</span>
           </div>
@@ -402,147 +705,5 @@ export function PointList({ points, renderExtra, emptyHint }: { points: IntakePo
         </li>
       ))}
     </ul>
-  );
-}
-
-const LINE_OPTIONS = (["offline", "interop", "mobile"] as IntakeLineKey[]).map((k) => (
-  <option key={k} value={k}>
-    {lineMeta(k).mark} {lineMeta(k).title}
-  </option>
-));
-
-/** 技术点管理:增删改。评估进行中不能改,那时的入口不出现 */
-function PointsDialog({ v, projectId, onClose, onSaved }: { v: IntakeView; projectId: string; onClose: () => void; onSaved: () => Promise<void> }) {
-  const [line, setLine] = useState<IntakeLineKey | "">("");
-  const [title, setTitle] = useState("");
-  const [note, setNote] = useState("");
-  const { busy, run } = useAction(onSaved);
-  const add = async () => {
-    if (!title.trim()) {
-      toast.error("技术点名称不能为空");
-      return;
-    }
-    if (await run("添加失败", () => authFetch(`/api/projects/${projectId}/intake/points`, { method: "POST", body: JSON.stringify({ title, line, note }) }), "已添加技术点")) {
-      setTitle("");
-      setNote("");
-    }
-  };
-  return (
-    <Dialog onClose={onClose} labelledBy="points-title" className="max-w-[640px]">
-      <DialogHeader id="points-title" title="送 CTO 评估的技术点" subtitle="方案里需要从技术上判断能不能实现的地方，一条一个。按推进线归类，评审时按解决顺序逐条看。" onClose={onClose} />
-      <ul className="mt-4 grid max-h-[42vh] gap-2 overflow-y-auto pr-1">
-        {v.points.length === 0 && <li className="text-[13px] text-[color:var(--ink-3)]">还没有技术点。</li>}
-        {v.points.map((p) => (
-          <PointRow key={p.id} p={p} projectId={projectId} busy={busy} run={run} />
-        ))}
-      </ul>
-      <div className="mt-4 rounded-[20px] bg-white/55 p-3.5 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
-        <div className="flex flex-wrap gap-2">
-          <select value={line} onChange={(e) => setLine(e.target.value as IntakeLineKey | "")} aria-label="所属推进线" className="field !h-10 w-auto !text-[13px]">
-            <option value="">通用</option>
-            {LINE_OPTIONS}
-          </select>
-          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="技术点，如：发票影像识别准确率" aria-label="技术点名称" className="field !h-10 min-w-[180px] flex-1 !text-[13px]" />
-        </div>
-        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="说明（选填）：要 CTO 判断什么" aria-label="技术点说明" className="field mt-2 !h-10 !text-[13px]" />
-        <div className="mt-2.5 flex justify-end">
-          <button type="button" disabled={busy || !title.trim()} onClick={() => void add()} className="btn btn-primary !h-9 disabled:opacity-50">
-            添加
-          </button>
-        </div>
-      </div>
-      <DialogActions>
-        <button type="button" onClick={onClose} className="btn btn-primary">
-          完成
-        </button>
-      </DialogActions>
-    </Dialog>
-  );
-}
-
-type Run = (label: string, fn: () => Promise<unknown>, ok?: string) => Promise<boolean>;
-
-/** 技术点的一行:所属推进线、名称、说明改动即保存;可删除 */
-function PointRow({ p, projectId, busy, run }: { p: IntakePoint; projectId: string; busy: boolean; run: Run }) {
-  const patch = (body: Record<string, unknown>) => run("修改失败", () => authFetch(`/api/intake/points/${p.id}`, { method: "PATCH", body: JSON.stringify(body) }), "已修改");
-  return (
-    <li className="rounded-2xl bg-white/55 p-3 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
-      <div className="flex flex-wrap items-center gap-2">
-        <select defaultValue={p.line} disabled={busy} onChange={(e) => void patch({ line: e.target.value })} aria-label="所属推进线" className="field !h-8 w-auto !px-2 !text-[12px]">
-          <option value="">通用</option>
-          {LINE_OPTIONS}
-        </select>
-        {/* key 跟着服务端的值走:保存后重新挂载,输入框回到已保存的内容 */}
-        <input
-          key={p.title}
-          defaultValue={p.title}
-          disabled={busy}
-          onBlur={(e) => {
-            const next = e.target.value.trim();
-            if (next && next !== p.title) void patch({ title: next });
-          }}
-          aria-label="技术点名称"
-          className="field !h-8 min-w-[160px] flex-1 !text-[13px] disabled:opacity-50"
-        />
-        <button
-          type="button"
-          disabled={busy}
-          aria-label={`删除技术点「${p.title}」`}
-          onClick={() => void run("删除失败", () => authFetch(`/api/intake/points/${p.id}`, { method: "DELETE" }), "已删除")}
-          className="icon-btn icon-danger shrink-0 disabled:opacity-50"
-        >
-          <X className="h-4 w-4" />
-        </button>
-      </div>
-      <input
-        key={p.note}
-        defaultValue={p.note}
-        disabled={busy}
-        onBlur={(e) => {
-          if (e.target.value !== p.note) void patch({ note: e.target.value });
-        }}
-        placeholder="说明（选填）"
-        aria-label="技术点说明"
-        className="field mt-2 !h-8 !text-[12.5px] disabled:opacity-50"
-      />
-    </li>
-  );
-}
-
-/** 提交技术可行性评估:走关卡引擎的评审接口 */
-function SubmitDialog({ v, projectId, onClose, onSaved }: { v: IntakeView; projectId: string; onClose: () => void; onSaved: () => Promise<void> }) {
-  const [summary, setSummary] = useState("");
-  const { busy, run } = useAction(onSaved);
-  const go = async () => {
-    const ok = await run("提交失败", () => authFetch(`/api/projects/${projectId}/reviews`, { method: "POST", body: JSON.stringify({ summary }) }), "已提交技术可行性评估，已通知 CTO 逐项评估");
-    if (ok) onClose();
-  };
-  return (
-    <Dialog onClose={onClose} labelledBy="submit-title">
-      <DialogHeader
-        id="submit-title"
-        tone="indigo"
-        title="提交技术可行性评估"
-        subtitle={
-          v.points.length === 0
-            ? "没有列出技术点，将由 CTO 直接给总体结论。提交后方案与技术点锁定，直到评估结束；通过后还要经 PMO 终审才进入下一阶段。"
-            : `${v.points.length} 个技术点将交由 CTO 逐条给出结论。提交后方案与技术点锁定，直到评估结束；通过后还要经 PMO 终审才进入下一阶段。`
-        }
-        onClose={onClose}
-      />
-      <div className="mt-4">
-        <Field label="给 CTO 的说明" hint="选填">
-          <Textarea value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="做了什么、请重点看哪里" className="min-h-[76px] !text-[13px]" />
-        </Field>
-      </div>
-      <DialogActions>
-        <button type="button" onClick={onClose} className="btn btn-glass">
-          取消
-        </button>
-        <button type="button" disabled={busy || v.missing.length > 0} onClick={() => void go()} className="btn btn-primary disabled:opacity-50">
-          提交
-        </button>
-      </DialogActions>
-    </Dialog>
   );
 }

@@ -56,20 +56,20 @@ export function guideFor(
   const intakeAction = myIntakeAction(project);
   if (intakeAction) {
     const detail =
-      intakeAction === "提交技术可行性评估"
-        ? "按「线下转线上 → 系统互通 → 移动化」补齐原因与解决方案；还缺什么，承接页的提交卡会一次列明"
-        : intakeAction === "评估技术可行性"
-          ? "逐个技术点给出可行 / 有条件可行 / 不可行的结论；附条件要写明条件，不可行给替代方案"
+      intakeAction === "提交承接方案"
+        ? "逐个节点写原因、选总行 / 分行实施并给出整体方案；还缺什么，承接页的提交卡会一次列明"
+        : intakeAction === "评估承接方案"
+          ? "不互通的节点逐处给衔接结论，选了分行实施的节点给可行性结论；业务取舍由 PM 负责，最终由 PMO 终审"
           : intakeAction === "终审"
-            ? "技术可行性评估已通过，整体流程与方案交你终审；通过后进入下一阶段"
+            ? "承接方案已就绪，整体流程与方案交你终审；通过后进入下一阶段"
             : "先完成初级分析（价值 / 复杂度 / 流程完整性），再指派一名或多名 PM；PM 到岗后项目正式启动";
     return {
       tone: intakeAction === "终审" ? "green" : "blue",
-      icon: intakeAction === "提交技术可行性评估" ? "send" : "check",
+      icon: intakeAction === "提交承接方案" ? "send" : "check",
       title: `轮到你${intakeAction}`,
       detail,
       tab: "intake",
-      cta: intakeAction === "提交技术可行性评估" ? "去提交" : intakeAction === "评估技术可行性" ? "去评估" : "去处理",
+      cta: intakeAction === "提交承接方案" ? "去提交" : intakeAction === "评估承接方案" ? "去评估" : "去处理",
     };
   }
 

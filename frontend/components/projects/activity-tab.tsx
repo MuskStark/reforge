@@ -83,6 +83,13 @@ export function eventLine(e: ProjectEvent): { title: string; body?: string; tone
     }
     case "intake_solution_updated":
       return { title: "更新承接方案", body: Array.isArray(d.sections) ? d.sections.map(String).join("、") : undefined };
+    case "intake_submitted":
+      // 跳过 CTO 的提交:没有评审单,直接进入等终审
+      return { title: "提交承接方案", body: "没有需要 CTO 逐节点分析的地方,直接等 PMO 终审", tone: "info" };
+    case "intake_node_assigned":
+      return { title: `把「${s(d.nodeName)}」的原因交给 ${s(d.user)} 分析`, tone: "info" };
+    case "intake_node_analyzed":
+      return { title: `给 ${n(d.count)} 个节点写了衔接 / 可行性结论（第 ${n(d.round)} 轮）`, tone: "info" };
     case "intake_point_added":
       return { title: `新增技术点「${s(d.title)}」` };
     case "intake_point_updated":
