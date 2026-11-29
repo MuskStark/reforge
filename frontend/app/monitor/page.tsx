@@ -2,15 +2,16 @@
 
 /**
  * 数据大屏 · 全维度(专属路由 /monitor,为挂在墙上看而设计)
- * 暗色玻璃。口径:
+ * 暗色玻璃。整页按视口布局:不限宽度、行高按比例分配、图表按面板实测尺寸绘制,
+ * 任何分辨率的屏幕都撑满、无滚动(小屏自动回退为正常滚动)。口径:
  *  - 顶部六个数:累计收集 / 在途项目 / 待评审 / 逾期预警 / 改造完成 / 按期完成率与平均周期
  *  - 第二行:近 6 个月趋势、在途项目的阶段分布、在途健康度构成
  *  - 第三行:PM 负载、申报部门 TOP5、线上系统涉及度、需求承接(全池诊断与承接积压)
- *  - 底部:最新动态
+ *  - 底部:最新动态跑马灯(全部节点性事件循环滚动)
  * 数据来自 /api/admin/overview?full=1,每 30 秒刷新。需登录;未登录或会话失效去 /login。
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Maximize2, Minimize2 } from "lucide-react";
@@ -36,6 +37,26 @@ function useClock() {
     return () => clearInterval(t);
   }, []);
   return now;
+}
+
+/** 容器实测尺寸:图表按面板实际像素绘制,任何屏幕都正好铺满面板 */
+function useElementSize<T extends HTMLElement>() {
+  const ref = useRef<T | null>(null);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      const r = entries[0]?.contentRect;
+      if (!r) return;
+      const w = Math.round(r.width);
+      const h = Math.round(r.height);
+      setSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, size] as const;
 }
 
 export default function MonitorPage() {
@@ -126,7 +147,7 @@ export default function MonitorPage() {
       { label: "无法移动端", value: d?.intake?.mobile ?? 0, color: C.amber, note: `涉及 ${d?.intake?.mobileAffected ?? 0} 条` },
     ],
     [d],
-  )
+  );
   const intakeAside = d?.intake
     ? [d.intake.triage > 0 ? `待初析 ${d.intake.triage}` : "", d.intake.final > 0 ? `待终审 ${d.intake.final}` : ""].filter(Boolean).join(" · ") || "承接无积压"
     : undefined;
@@ -139,9 +160,10 @@ export default function MonitorPage() {
     { label: "有风险", value: d?.byHealth.at_risk ?? 0, color: C.amber },
     { label: "已偏离", value: d?.byHealth.off_track ?? 0, color: C.red },
   ];
+  const recentEvents = d?.recentEvents ?? [];
 
   return (
-    <main className="relative min-h-screen w-full overflow-x-clip">
+    <main className="relative w-full overflow-x-clip">
       {/* 暗色环境:深空 + 光场 + 网格点 */}
       <div
         className="fixed inset-0 z-0"
@@ -164,17 +186,18 @@ export default function MonitorPage() {
         }}
       />
 
-      <div className="relative z-10 mx-auto flex min-h-screen max-w-[1560px] flex-col px-4 py-6 sm:px-8 sm:py-8">
+      {/* 满视口布局:lg 以上高度锁定为一屏、两行图表按 3:2 分摊剩余高度;更小的屏回退为自然滚动 */}
+      <div className="relative z-10 flex min-h-dvh flex-col gap-y-2.5 px-4 py-4 sm:gap-y-3 sm:px-6 sm:py-5 lg:h-dvh lg:px-8 xl:px-10">
         {/* 顶栏 */}
-        <header className="flex flex-wrap items-center gap-x-4 gap-y-3">
+        <header className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-3">
           <div className="flex items-center gap-3">
             <BrandTile />
             <div>
-              <h1 className="text-[22px] font-bold leading-none tracking-wide text-white/90 sm:text-[26px]">流程再造 · 运行监控大屏</h1>
-              <p className="mt-1.5 hidden text-xs tracking-[0.24em] text-white/40 sm:block">REFORGE PROCESS REENGINEERING OVERVIEW</p>
+              <h1 className="text-[clamp(20px,1.5vw,30px)] font-bold leading-none tracking-wide text-white/90">流程再造 · 运行监控大屏</h1>
+              <p className="mt-1.5 hidden text-[clamp(10px,0.7vw,12px)] tracking-[0.24em] text-white/40 sm:block">REFORGE PROCESS REENGINEERING OVERVIEW</p>
             </div>
           </div>
-          <span className="inline-flex items-center gap-2 rounded-full bg-[rgba(48,209,88,0.14)] px-4 py-2 text-xs font-semibold text-[#30d158]">
+          <span className="inline-flex items-center gap-2 rounded-full bg-[rgba(48,209,88,0.14)] px-4 py-2 text-[clamp(11px,0.72vw,13px)] font-semibold text-[#30d158]">
             <span className="relative flex h-[7px] w-[7px]">
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#30d158] opacity-60" />
               <span className="relative inline-flex h-[7px] w-[7px] rounded-full bg-[#30d158]" />
@@ -182,8 +205,8 @@ export default function MonitorPage() {
             {stale ? "连接中断" : "实时"}
           </span>
           <div className="ml-auto text-right">
-            <div className="font-data text-[26px] font-bold leading-none tabular-nums tracking-wide text-white/90 sm:text-[28px]">{time}</div>
-            <div className="font-data mt-1.5 text-xs tabular-nums text-white/40">
+            <div className="font-data text-[clamp(22px,1.6vw,32px)] font-bold leading-none tabular-nums tracking-wide text-white/90">{time}</div>
+            <div className="font-data mt-1.5 text-[clamp(11px,0.72vw,13px)] tabular-nums text-white/40">
               {date} · 数据更新于 {updatedAgo} 秒前
             </div>
           </div>
@@ -191,7 +214,7 @@ export default function MonitorPage() {
             <button
               type="button"
               onClick={toggleFullscreen}
-              className="inline-flex items-center rounded-full bg-white/10 px-3.5 py-2 text-xs font-semibold text-white/80 transition hover:bg-white/20"
+              className="inline-flex items-center rounded-full bg-white/10 px-3.5 py-2 text-[clamp(11px,0.72vw,13px)] font-semibold text-white/80 transition hover:bg-white/20"
               title={isFull ? "退出全屏" : "全屏显示"}
             >
               {isFull ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
@@ -201,7 +224,7 @@ export default function MonitorPage() {
             <button
               type="button"
               onClick={() => (window.history.length > 1 ? router.back() : router.push("/work"))}
-              className="rounded-full bg-white/10 px-3.5 py-2 text-xs font-semibold text-white/80 transition hover:bg-white/20"
+              className="rounded-full bg-white/10 px-3.5 py-2 text-[clamp(11px,0.72vw,13px)] font-semibold text-white/80 transition hover:bg-white/20"
             >
               返回
             </button>
@@ -209,7 +232,7 @@ export default function MonitorPage() {
         </header>
 
         {/* 六个核心数 */}
-        <div className="grid grid-cols-2 gap-3 py-4 sm:gap-3.5 lg:grid-cols-3 xl:grid-cols-6">
+        <div className="grid shrink-0 grid-cols-2 gap-3 sm:gap-3.5 lg:grid-cols-3 xl:grid-cols-6">
           <Kpi label="累计收集流程" value={d?.collected} color={INK} sub={<>本月新增 <b style={{ color: C.cyan }}>+{d?.monthlyNew ?? 0}</b></>} />
           <Kpi label="在途项目" value={d?.active} color={C.blue} sub={<>含搁置 <b style={{ color: d?.onHold ? C.amber : INK2 }}>{d?.onHold ?? 0}</b> 个</>} />
           <Kpi
@@ -240,11 +263,11 @@ export default function MonitorPage() {
             value={
               <span className="flex flex-wrap items-baseline gap-x-2">
                 <span>{d ? pct(d.onTimeRate) : "—"}</span>
-                <span className="text-[22px]" style={{ color: INK2 }}>
+                <span style={{ fontSize: "0.62em", color: INK2 }}>
                   {d?.avgCycleDays != null ? (
                     <>
                       {d.avgCycleDays}
-                      <span className="text-[13px]"> 天</span>
+                      <span style={{ fontSize: "0.55em" }}> 天</span>
                     </>
                   ) : (
                     "—"
@@ -258,8 +281,8 @@ export default function MonitorPage() {
           />
         </div>
 
-        {/* 第二行:趋势 / 阶段分布 / 在途健康度 */}
-        <div className="grid gap-3.5 lg:grid-cols-[minmax(0,5fr)_minmax(0,4fr)_minmax(0,3fr)]">
+        {/* 第二行:趋势 / 阶段分布 / 在途健康度。lg 以上与第三行按 3:2 分摊剩余高度 */}
+        <div className="grid gap-3 sm:gap-3.5 lg:min-h-0 lg:flex-[3] lg:grid-cols-[minmax(0,5fr)_minmax(0,4fr)_minmax(0,3fr)]">
           <Panel title="月度收集与完成趋势" accent={C.cyan} aside="近 6 个月">
             {d?.trend?.length ? <TrendChart data={d.trend} /> : <Empty />}
           </Panel>
@@ -272,7 +295,7 @@ export default function MonitorPage() {
         </div>
 
         {/* 第三行:负责人负载 / 申报部门 / 线上系统 / 需求承接 */}
-        <div className="grid gap-3.5 py-3.5 md:grid-cols-2 xl:grid-cols-4">
+        <div className="grid gap-3 sm:gap-3.5 md:grid-cols-2 lg:min-h-0 lg:flex-[2] xl:grid-cols-4">
           <Panel title="PM 负载（在办）" accent={C.amber} aside={d?.pmLoad?.length ? `人均在办 ${avg(d.pmLoad.map((x) => x.active))} 个` : undefined}>
             {pmRows.length ? <Bars rows={pmRows} unit=" 个" color={C.cyan} /> : <Empty text="还没有 PM 在推进项目" />}
           </Panel>
@@ -291,18 +314,35 @@ export default function MonitorPage() {
           </Panel>
         </div>
 
-        {/* 最新动态 */}
-        <div className="rounded-[22px]" style={cardStyle}>
-          <div className="flex min-h-[48px] flex-wrap items-center gap-x-5 gap-y-1.5 px-5 py-3 text-[13px]" style={{ color: INK2 }}>
-            <span className="font-bold" style={{ color: C.cyan }}>
-              最新动态
+        {/* 最新动态跑马灯:两份相同内容首尾相接,平移一份正好无缝循环;悬停暂停 */}
+        <div className="flex shrink-0 items-center gap-x-5 rounded-[22px] px-5 py-3" style={cardStyle}>
+          <span className="shrink-0 text-[clamp(12px,0.82vw,14px)] font-bold" style={{ color: C.cyan }}>
+            最新动态
+          </span>
+          {recentEvents.length ? (
+            <div
+              className="min-w-0 flex-1 overflow-hidden py-0.5"
+              style={{ maskImage: "linear-gradient(90deg, transparent, #000 3%, #000 97%, transparent)", WebkitMaskImage: "linear-gradient(90deg, transparent, #000 3%, #000 97%, transparent)" }}
+            >
+              <div className="ticker-track flex w-max">
+                {[0, 1].map((copy) => (
+                  <div key={copy} className="flex items-center gap-x-8 pr-8" aria-hidden={copy === 1}>
+                    {recentEvents.map((e) => (
+                      <EventItem key={e.id} e={e} now={now} />
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <span className="text-[clamp(12px,0.82vw,14px)]" style={{ color: INK3 }}>
+              还没有动态
             </span>
-            {d?.recentEvents?.length ? d.recentEvents.map((e) => <EventItem key={e.id} e={e} now={now} />) : <span style={{ color: INK3 }}>还没有动态</span>}
-          </div>
+          )}
         </div>
 
         {/* 底部口径 */}
-        <footer className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-3 text-xs" style={{ color: INK3 }}>
+        <footer className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 text-[clamp(11px,0.7vw,13px)]" style={{ color: INK3 }}>
           <span>
             口径:在途 = 进行中的流程项目;逾期 = 已过截止日且未完成的工作项与阶段;健康度取 PM 最近一次简报;按期完成率与平均周期只统计已完成项目。
           </span>
@@ -346,15 +386,15 @@ function Kpi({
   small?: boolean;
 }) {
   return (
-    <div className="relative min-w-0 overflow-hidden rounded-[22px] px-4 py-4" style={cardStyle}>
-      <div className="flex items-center gap-2 text-[13px] font-medium leading-snug" style={{ color: INK2 }}>
+    <div className="relative min-w-0 overflow-hidden rounded-[22px] px-4 py-3.5" style={cardStyle}>
+      <div className="flex items-center gap-2 text-[clamp(12px,0.82vw,15px)] font-medium leading-snug" style={{ color: INK2 }}>
         <i className="h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />
         <span>{label}</span>
       </div>
-      <div className="font-data mt-2.5 font-bold leading-none tabular-nums tracking-tight" style={{ color, fontSize: small ? "clamp(24px, 2.3vw, 34px)" : "clamp(32px, 3vw, 44px)" }}>
+      <div className="font-data mt-2.5 font-bold leading-none tabular-nums tracking-tight" style={{ color, fontSize: small ? "clamp(22px, 1.8vw, 34px)" : "clamp(30px, 2.6vw, 48px)" }}>
         {value ?? "—"}
       </div>
-      <div className="mt-2 truncate text-[12px]" style={{ color: INK3 }} title={typeof sub === "string" ? sub : undefined}>
+      <div className="mt-2 truncate text-[clamp(11px,0.72vw,13px)]" style={{ color: INK3 }} title={typeof sub === "string" ? sub : undefined}>
         {sub}
       </div>
     </div>
@@ -373,24 +413,25 @@ function Panel({
   children: React.ReactNode;
 }) {
   return (
-    <section className="min-w-0 rounded-[22px]" style={cardStyle}>
-      <div className="flex items-center gap-2 px-[18px] pt-3.5 text-[14px] font-semibold" style={{ color: INK2 }}>
+    <section className="flex min-w-0 flex-col overflow-hidden rounded-[22px]" style={cardStyle}>
+      <div className="flex shrink-0 items-center gap-2 px-[18px] pt-3.5 text-[clamp(13px,0.9vw,16px)] font-semibold" style={{ color: INK2 }}>
         <span className="h-3.5 w-1 shrink-0 rounded-full" style={{ background: accent }} />
         {title}
         {aside && (
-          <span className="ml-auto text-[11px] font-normal" style={{ color: INK3 }}>
+          <span className="ml-auto text-[clamp(10px,0.68vw,12px)] font-normal" style={{ color: INK3 }}>
             {aside}
           </span>
         )}
       </div>
-      <div className="min-w-0 px-3 pb-3 pt-1.5">{children}</div>
+      {/* 小屏给一个最小高度让图表有容身之处;lg 以上由行高分摊,面板自然填满 */}
+      <div className="min-h-[190px] min-w-0 px-3 pb-3 pt-1.5 lg:min-h-0 lg:flex-1">{children}</div>
     </section>
   );
 }
 
 function Empty({ text = "暂无数据" }: { text?: string }) {
   return (
-    <p className="grid h-[180px] place-items-center text-[13px]" style={{ color: INK3 }}>
+    <p className="grid h-full min-h-[150px] place-items-center text-[clamp(12px,0.8vw,14px)]" style={{ color: INK3 }}>
       {text}
     </p>
   );
@@ -411,14 +452,19 @@ function monthLabel(iso: string) {
   return m === "01" ? `${y}年1月` : `${Number(m)}月`;
 }
 
-/** 近 6 个月双线图:收集(青,带面积)与完成(绿) */
+/** 近 6 个月双线图:收集(青,带面积)与完成(绿)。按面板实测像素绘制,窗口怎么变都铺满 */
 function TrendChart({ data }: { data: OverviewTrend[] }) {
-  const W = 560;
-  const H = 238;
-  const L = 40;
-  const R = 18;
-  const T = 30;
-  const B = 30;
+  const [ref, { w, h }] = useElementSize<HTMLDivElement>();
+  const W = Math.max(320, w);
+  const H = Math.max(170, h);
+  const L = 44;
+  const R = 20;
+  const T = 34;
+  const B = 34;
+  // 字号 / 圆点 / 线宽随面板高度缩放,大屏上依然清晰可读
+  const fs = Math.min(14, Math.max(10.5, H * 0.052));
+  const dot = Math.max(3.2, H * 0.016);
+  const stroke = Math.max(2.4, H * 0.011);
   const max = niceMax(Math.max(1, ...data.map((d) => Math.max(d.collected, d.done))));
   const x = (i: number) => L + (i * (W - L - R)) / Math.max(1, data.length - 1);
   const y = (v: number) => T + (1 - v / max) * (H - T - B);
@@ -427,48 +473,52 @@ function TrendChart({ data }: { data: OverviewTrend[] }) {
   const ticks = [0, 0.25, 0.5, 0.75, 1];
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="block w-full" role="img" aria-label={`近 ${data.length} 个月收集与完成趋势，月度最多 ${max} 条`}>
-      <defs>
-        <linearGradient id="monitor-trend-area" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={C.cyan} stopOpacity="0.32" />
-          <stop offset="100%" stopColor={C.cyan} stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      {ticks.map((t) => (
-        <g key={t}>
-          <path d={`M${L} ${y(max * t)} H${W - R}`} stroke="rgba(255,255,255,0.08)" />
-          <text x={L - 8} y={y(max * t) + 3.5} textAnchor="end" fontSize="10" fill={INK3}>
-            {Math.round(max * t)}
-          </text>
-        </g>
-      ))}
-      <path d={area} fill="url(#monitor-trend-area)" />
-      <path d={line((d) => d.done)} fill="none" stroke={C.green} strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
-      <path d={line((d) => d.collected)} fill="none" stroke={C.cyan} strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
-      {data.map((d, i) => (
-        <g key={d.month}>
-          <circle cx={x(i)} cy={y(d.done)} r="3.2" fill={C.green}>
-            <title>{`${d.month} · 完成 ${d.done}`}</title>
-          </circle>
-          <circle cx={x(i)} cy={y(d.collected)} r={i === data.length - 1 ? 4.4 : 3.4} fill={C.cyan} stroke={i === data.length - 1 ? "#0a0e1a" : "none"} strokeWidth="2">
-            <title>{`${d.month} · 收集 ${d.collected}`}</title>
-          </circle>
-          <text x={x(i)} y={H - 10} textAnchor="middle" fontSize="10.5" fill={INK3}>
-            {monthLabel(d.month)}
-          </text>
-        </g>
-      ))}
-      <g fontSize="11" fontWeight="600">
-        <rect x={W - 150} y={8} width="10" height="3" rx="1.5" fill={C.cyan} />
-        <text x={W - 134} y={13} fill={INK2}>
-          收集
-        </text>
-        <rect x={W - 96} y={8} width="10" height="3" rx="1.5" fill={C.green} />
-        <text x={W - 80} y={13} fill={INK2}>
-          完成
-        </text>
-      </g>
-    </svg>
+    <div ref={ref} className="h-full w-full">
+      {w > 0 && h > 0 && (
+        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="block" role="img" aria-label={`近 ${data.length} 个月收集与完成趋势，月度最多 ${max} 条`}>
+          <defs>
+            <linearGradient id="monitor-trend-area" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={C.cyan} stopOpacity="0.32" />
+              <stop offset="100%" stopColor={C.cyan} stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          {ticks.map((t) => (
+            <g key={t}>
+              <path d={`M${L} ${y(max * t)} H${W - R}`} stroke="rgba(255,255,255,0.08)" />
+              <text x={L - 8} y={y(max * t) + fs * 0.32} textAnchor="end" fontSize={fs} fill={INK3}>
+                {Math.round(max * t)}
+              </text>
+            </g>
+          ))}
+          <path d={area} fill="url(#monitor-trend-area)" />
+          <path d={line((d) => d.done)} fill="none" stroke={C.green} strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" />
+          <path d={line((d) => d.collected)} fill="none" stroke={C.cyan} strokeWidth={stroke * 1.08} strokeLinecap="round" strokeLinejoin="round" />
+          {data.map((d, i) => (
+            <g key={d.month}>
+              <circle cx={x(i)} cy={y(d.done)} r={dot} fill={C.green}>
+                <title>{`${d.month} · 完成 ${d.done}`}</title>
+              </circle>
+              <circle cx={x(i)} cy={y(d.collected)} r={i === data.length - 1 ? dot * 1.35 : dot} fill={C.cyan} stroke={i === data.length - 1 ? "#0a0e1a" : "none"} strokeWidth={stroke}>
+                <title>{`${d.month} · 收集 ${d.collected}`}</title>
+              </circle>
+              <text x={x(i)} y={H - 11} textAnchor="middle" fontSize={fs} fill={INK3}>
+                {monthLabel(d.month)}
+              </text>
+            </g>
+          ))}
+          <g fontSize={fs} fontWeight="600">
+            <rect x={W - 152} y={10} width={fs * 0.9} height={3} rx={1.5} fill={C.cyan} />
+            <text x={W - 136} y={fs + 8} fill={INK2}>
+              收集
+            </text>
+            <rect x={W - 98} y={10} width={fs * 0.9} height={3} rx={1.5} fill={C.green} />
+            <text x={W - 82} y={fs + 8} fill={INK2}>
+              完成
+            </text>
+          </g>
+        </svg>
+      )}
+    </div>
   );
 }
 
@@ -499,35 +549,37 @@ function stageColor(key: string) {
 }
 
 function loadNote(overdue: number, blocked: number) {
-  return [overdue ? `${overdue} 逾期` : "", blocked ? `${blocked} 阻塞` : ""].filter(Boolean).join(" · ");
+  // 紧凑写法(不留空格):数值列在四联小面板里只有一百来像素,省下的宽度留给条形
+  return [overdue ? `${overdue}逾期` : "", blocked ? `${blocked}阻塞` : ""].filter(Boolean).join("·");
 }
 
 function toRows(list: OverviewCount[]): BarRow[] {
   return list.map((x) => ({ label: x.name, value: x.count }));
 }
 
-/** 横向条形:标签 / 条 / 数值。条宽变化带过渡,轮询刷新时能看出增减 */
+/** 横向条形:标签 / 条 / 数值。行按面板高度均分(auto-rows-fr),条宽变化带过渡,轮询刷新时能看出增减 */
 function Bars({ rows, unit, color = "rgba(255,255,255,0.34)", wide }: { rows: BarRow[]; unit: string; color?: string; wide?: boolean }) {
   const max = Math.max(1, ...rows.map((r) => r.value));
-  // 带附注(逾期 / 阻塞)的行数值更长,数值列放宽,避免折成两行
-  const valueWidth = rows.some((r) => r.note) ? "w-[148px]" : "w-[104px]";
+  // 标签 / 数值列按面板宽度取百分比再设上限:四联小面板时条形仍有长度,超宽屏上又不至于拉得太开
+  const labelWidth = wide ? "w-[26%] max-w-[118px]" : "w-[25%] max-w-[110px]";
+  const valueWidth = rows.some((r) => r.note) ? "w-[44%] max-w-[160px]" : "w-[30%] max-w-[104px]";
   return (
-    <ul className={`grid gap-2.5 px-1.5 pb-1 ${rows.length > 8 ? "max-h-[236px] overflow-y-auto pr-1" : ""}`} aria-label="条形分布">
+    <ul className="grid h-full auto-rows-fr gap-x-3 px-1.5 pb-1" aria-label="条形分布">
       {rows.map((r) => (
-        <li key={r.label} className="flex items-center gap-3 text-[13px]">
-          <span className={`${wide ? "w-[104px]" : "w-[84px]"} shrink-0 truncate`} style={{ color: INK2 }} title={r.label}>
+        <li key={r.label} className="flex min-h-0 items-center gap-3 text-[clamp(12px,0.8vw,14px)]">
+          <span className={`${labelWidth} shrink-0 truncate`} style={{ color: INK2 }} title={r.label}>
             {r.label}
           </span>
-          <span className="h-3.5 min-w-0 flex-1 overflow-hidden rounded-full bg-white/10">
+          <span className="h-[clamp(10px,1.4vh,18px)] min-w-0 flex-1 overflow-hidden rounded-full bg-white/10">
             <span
               className="block h-full rounded-full transition-[width] duration-700 ease-out"
               style={{ width: `${(r.value / max) * 100}%`, background: r.color ?? color, minWidth: r.value > 0 ? 6 : 0 }}
             />
           </span>
-          <span className={`font-data ${valueWidth} shrink-0 whitespace-nowrap text-right text-[12px] tabular-nums`} style={{ color: INK2 }}>
+          <span className={`font-data ${valueWidth} shrink-0 whitespace-nowrap text-right text-[clamp(11px,0.72vw,13px)] tabular-nums`} style={{ color: INK2 }}>
             <b style={{ color: INK }}>{r.value}</b>
             {unit}
-            {r.note && <span style={{ color: INK3 }}> · {r.note}</span>}
+            {r.note && <span style={{ color: INK3, fontSize: "0.92em" }}> · {r.note}</span>}
           </span>
         </li>
       ))}
@@ -535,7 +587,7 @@ function Bars({ rows, unit, color = "rgba(255,255,255,0.34)", wide }: { rows: Ba
   );
 }
 
-/** 环形图:各段按占在途总数的比例绕一圈,中间写在途总数 */
+/** 环形图:各段按占在途总数的比例绕一圈,中间写在途总数。等比缩放铺满面板 */
 function Donut({
   segments,
   total,
@@ -549,7 +601,7 @@ function Donut({
   const circumference = 2 * Math.PI * r;
   let acc = 0;
   return (
-    <svg viewBox="0 0 300 196" className="mx-auto block w-full max-w-[340px]" role="img" aria-label={`在途项目 ${total} 个：${legend.map((s) => `${s.label} ${s.value}`).join("，")}`}>
+    <svg viewBox="0 0 300 196" className="mx-auto block h-full w-full max-w-[520px]" preserveAspectRatio="xMidYMid meet" role="img" aria-label={`在途项目 ${total} 个：${legend.map((s) => `${s.label} ${s.value}`).join("，")}`}>
       <g transform="translate(150,92)">
         <circle r={r} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="18" />
         {segments.map((s) => {
@@ -651,7 +703,7 @@ function EventItem({ e, now }: { e: OverviewEvent; now: Date }) {
         {e.actor || "系统"}
       </span>
       <span>{eventLabel(e)}</span>
-      <span className="max-w-[12em] truncate" style={{ color: INK }}>
+      <span className="max-w-[16em] truncate" style={{ color: INK }}>
         {e.projectName}
       </span>
     </Link>
