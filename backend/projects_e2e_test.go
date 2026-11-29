@@ -688,7 +688,7 @@ func TestProjectLifecycle(t *testing.T) {
 	e.must(h2, "POST", "/api/reviews/"+r5+"/decide", map[string]any{"decision": "approve"})
 	got(t, e.project(pm, pid), "currentStage", float64(6))
 	// 完成必须经 PMO 核准:PM 申请也要等验收阶段通过;PMO 直接标记同样受闸门约束
-	e.fail(pm, "POST", "/api/projects/"+pid+"/status", map[string]any{"status": "done"}, 400, "验收上线") // PM 申请,G6 未过
+	e.fail(pm, "POST", "/api/projects/"+pid+"/status", map[string]any{"status": "done"}, 400, "验收上线")  // PM 申请,G6 未过
 	e.fail(pmo, "POST", "/api/projects/"+pid+"/status", map[string]any{"status": "done"}, 400, "验收上线") // PMO 直接标,G6 未过
 	e.completeRequired(pm, pid, 6)
 	r6, rv := e.submit(pm, pid, "申请验收")

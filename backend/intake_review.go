@@ -284,7 +284,8 @@ func saveAssessmentsTx(ctx context.Context, tx *sql.Tx, pr *Project, rv *GateRev
 
 // assessmentProblemTx 通过之前核对这位评审人的结论是否齐备:有技术点时每个都要有结论(没有技术点时
 // 不循环,直接放行,总体结论按全部可行算);附条件的要写明条件,不可行的要给出替代方案。
-// 返回第一处问题(空串 = 没有问题)。
+// 返回第一处问题(空串 = 没有问题)。技术点机制已退场(2026-11-29 分析简化 v2),新方案不再录技术点,
+// 这条校验只在评审开始时已存在技术点的存量轮次上起作用。
 func assessmentProblemTx(ctx context.Context, q runner, projectID, reviewID, userID string) (string, error) {
 	rows, err := q.QueryContext(ctx, `SELECT p.title, COALESCE(a.verdict, ''), COALESCE(a.note, '') FROM intake_points p
 		LEFT JOIN intake_assessments a ON a.point_id = p.id AND a.review_id = $2 AND a.user_id = $3
@@ -308,6 +309,132 @@ func assessmentProblemTx(ctx context.Context, q runner, projectID, reviewID, use
 	return "", rows.Err()
 }
 
+// nodeAnalysisInput 评审人对一个节点的分析结论
+type nodeAnalysisInput struct {
+	Kind       string `json:"kind"`
+	NodeKey    string `json:"nodeKey"`
+	Conclusion string `json:"conclusion"`
+}
+
+// saveNodeAnalysesTx 保存评审人的逐节点结论(表决之前可以分次保存)。每一轮评审、每位评审人各一份:
+// 系统不互通节点给衔接结论,分行实施的节点给可行性结论。调用方已持有项目行锁。
+func saveNodeAnalysesTx(ctx context.Context, tx *sql.Tx, pr *Project, rv *GateReview, a *actor, c caps, in []nodeAnalysisInput) error {
+	if len(in) == 0 {
+		return nil
+	}
+	if len(in) > maxIntakeNodes {
+		return badRequest("一次最多给出 " + itoa(maxIntakeNodes) + " 个节点的结论")
+	}
+	if _, err := reviewAccessTx(ctx, tx, pr, rv.ID, a, c); err != nil {
+		return err
+	}
+	st, ok := pr.intakeStage()
+	if !ok || st.Seq != rv.StageSeq {
+		return badRequest("只有技术可行性评估可以给节点下结论")
+	}
+	if pr.Status != ProjActive {
+		return conflict("项目已结束，评估不再受理")
+	}
+	if rv.Status != ReviewPending {
+		return conflict("这一轮评估已经结束")
+	}
+	if a.ID == "" {
+		return badRequest("由服务器环境变量管理的管理员不能做评估，请用系统里的管理员账号")
+	}
+	// 结论只能写在该写的节点上:衔接结论对应不互通节点,可行性结论对应选了分行实施的节点
+	asIs, _, err := asIsStepsTx(ctx, tx, pr.ID)
+	if err != nil {
+		return err
+	}
+	diag := Diagnose(asIs)
+	merged, err := loadNodePlansTx(ctx, tx, pr.ID)
+	if err != nil {
+		return err
+	}
+	interop := map[string]bool{}
+	for _, ref := range diag.Interop {
+		interop[ref.Key] = true
+	}
+	branch := map[string]bool{}
+	for _, key := range branchNodeKeys(diag, merged) {
+		branch[key] = true
+	}
+	for _, x := range in {
+		if !validAnalysisKinds[x.Kind] {
+			return badRequest("节点结论的类型只能是衔接结论或可行性结论")
+		}
+		var ok bool
+		switch x.Kind {
+		case AnalysisInterop:
+			ok = interop[x.NodeKey]
+		case AnalysisBranch:
+			ok = branch[x.NodeKey]
+		}
+		if !ok {
+			return badRequest("有节点的结论不在这一轮的评估范围里（可能已被调整），请刷新后重试")
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO intake_node_analyses (review_id, kind, node_key, user_id, conclusion, decided_at)
+			VALUES ($1, $2, $3, $4, $5, now())
+			ON CONFLICT (review_id, kind, node_key, user_id) DO UPDATE SET conclusion = EXCLUDED.conclusion, decided_at = now()`,
+			rv.ID, x.Kind, x.NodeKey, a.ID, trimRunes(x.Conclusion, maxIntakeText)); err != nil {
+			return err
+		}
+	}
+	return addEventTx(ctx, tx, pr.ID, "review", rv.ID, a, "intake_node_analyzed", map[string]any{
+		"count": len(in), "round": rv.Round,
+	})
+}
+
+// nodeAnalysisProblemTx 通过之前核对该评审人的逐节点结论是否齐备:每个系统不互通节点要有衔接结论,
+// 每个选了分行实施的节点要有可行性结论。缺哪个精确到节点。返回第一处问题(空串 = 没有问题)。
+func nodeAnalysisProblemTx(ctx context.Context, q runner, pr *Project, reviewID, userID string) (string, error) {
+	asIs, _, err := asIsStepsTx(ctx, q, pr.ID)
+	if err != nil {
+		return "", err
+	}
+	diag := Diagnose(asIs)
+	merged, err := loadNodePlansTx(ctx, q, pr.ID)
+	if err != nil {
+		return "", err
+	}
+	names := nodeNames(diag, append(branchNodeKeys(diag, merged), interopKeys(diag)...))
+	check := func(kind, key, what string) (string, error) {
+		var conclusion string
+		err := q.QueryRowContext(ctx, `SELECT conclusion FROM intake_node_analyses
+			WHERE review_id = $1 AND kind = $2 AND node_key = $3 AND user_id = $4`, reviewID, kind, key, userID).Scan(&conclusion)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "「" + names[key] + "」的" + what + "还没写", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(conclusion) == "" {
+			return "「" + names[key] + "」的" + what + "还没写", nil
+		}
+		return "", nil
+	}
+	for _, ref := range diag.Interop {
+		if p, err := check(AnalysisInterop, ref.Key, "衔接结论"); p != "" || err != nil {
+			return p, err
+		}
+	}
+	for _, key := range branchNodeKeys(diag, merged) {
+		if p, err := check(AnalysisBranch, key, "可行性结论"); p != "" || err != nil {
+			return p, err
+		}
+	}
+	return "", nil
+}
+
+// interopKeys 系统不互通节点的标识(按步骤顺序)
+func interopKeys(d Diagnosis) []string {
+	out := make([]string, 0, len(d.Interop))
+	for _, ref := range d.Interop {
+		out = append(out, ref.Key)
+	}
+	return out
+}
+
 // loadReviewTx 读一轮评审并确认它属于这个项目
 func loadReviewTx(ctx context.Context, q runner, pr *Project, reviewID string) (*GateReview, error) {
 	rv, err := scanReview(q.QueryRowContext(ctx, `SELECT `+reviewCols+` FROM gate_reviews r
@@ -324,13 +451,14 @@ func loadReviewTx(ctx context.Context, q runner, pr *Project, reviewID string) (
 	return rv, nil
 }
 
-// handleSaveAssessment PUT /api/reviews/{id}/assessment —— 评审人先保存对各技术点的结论,最后再表决
+// handleSaveAssessment PUT /api/reviews/{id}/assessment —— 评审人先保存对各技术点 / 各节点的结论,最后再表决
 func (s *postgresStore) handleSaveAssessment(w http.ResponseWriter, r *http.Request) {
 	if _, ok := currentActor(w, r, s); !ok {
 		return
 	}
 	var body struct {
-		Points []assessmentInput `json:"points"`
+		Points       []assessmentInput   `json:"points"`
+		NodeAnalyses []nodeAnalysisInput `json:"nodeAnalyses"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "请求数据格式不正确")
@@ -345,7 +473,10 @@ func (s *postgresStore) handleSaveAssessment(w http.ResponseWriter, r *http.Requ
 		if err != nil {
 			return err
 		}
-		return saveAssessmentsTx(ctx, tx, pr, rv, a, c, body.Points)
+		if err := saveAssessmentsTx(ctx, tx, pr, rv, a, c, body.Points); err != nil {
+			return err
+		}
+		return saveNodeAnalysesTx(ctx, tx, pr, rv, a, c, body.NodeAnalyses)
 	}) {
 		return
 	}
@@ -432,6 +563,45 @@ func roundConclusionTx(ctx context.Context, q runner, reviewID string) (string, 
 	return "pass", nil
 }
 
+// awaitFinalWithoutReviewTx 需求承接:没有强制移交的情形、PM 也不需要技术支持——跳过 CTO,不起评审,
+// 直接进入等 PMO 终审。阶段同样记为评审中(方案锁定到终审结束),final_review_id 为空,终审时不再读评审单
+// (见 handleIntakeFinal)。撤回不适用于这条路径:起评审才有得撤。
+func awaitFinalWithoutReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, st StageTemplate, a *actor) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE projects SET final_status = $2, final_review_id = '' WHERE id = $1`, pr.ID, FinalPending); err != nil {
+		return err
+	}
+	if err := setStageStatusTx(ctx, tx, pr.ID, st.Seq, StageInReview); err != nil {
+		return err
+	}
+	if err := satisfyRequiredTx(ctx, tx, pr.ID, st.Seq, a); err != nil {
+		return err
+	}
+	if err := addEventTx(ctx, tx, pr.ID, "intake", "", a, "intake_submitted", map[string]any{
+		"stage": st.Seq, "stageName": st.Name, "gate": st.Gate, "wantCto": false,
+	}); err != nil {
+		return err
+	}
+	members, err := memberUserIDsTx(ctx, tx, pr.ID)
+	if err != nil {
+		return err
+	}
+	if err := notifyManyTx(ctx, tx, members, "intake_submitted", pr.ID, "", "",
+		"「"+pr.Name+"」已提交承接方案，等待 PMO 终审", "intake_submitted:"+pr.ID+":"+timeNowKey()); err != nil {
+		return err
+	}
+	pmos, err := usersWithJobTx(ctx, tx, RoleViewer)
+	if err != nil {
+		return err
+	}
+	// 系统里还没有 PMO 岗位时由管理员兜底;管理员始终知会
+	admins, err := usersWithRoleTx(ctx, tx, "admin")
+	if err != nil {
+		return err
+	}
+	return notifyManyTx(ctx, tx, uniq(append(userIDs(pmos), userIDs(admins)...)), "intake_final_pending", pr.ID, "", "",
+		"「"+pr.Name+"」的承接方案已提交（未申请 CTO 评估），请你终审", "intake_final_pending:"+pr.ID+":"+timeNowKey())
+}
+
 // ---- PMO 终审 ----
 
 // handleIntakeFinal POST /api/projects/{id}/intake/final —— PMO 终审:整体流程 + 承接方案 + CTO 的技术可行性评估。
@@ -479,16 +649,27 @@ func (s *postgresStore) handleIntakeFinal(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			return err
 		}
-		if pr.FinalStatus != FinalPending || pr.FinalReviewID == "" {
-			return conflict("当前没有等你终审的技术可行性评估")
+		if pr.FinalStatus != FinalPending {
+			return conflict("当前没有等你终审的承接方案")
 		}
-		rv, err := loadReviewTx(ctx, tx, pr, pr.FinalReviewID)
-		if err != nil {
-			return err
+		// 跳过 CTO 的路径没有评审单:终审对象就是承接方案本身,轮次记 0
+		var rv *GateReview
+		round := 0
+		if pr.FinalReviewID != "" {
+			var err error
+			rv, err = loadReviewTx(ctx, tx, pr, pr.FinalReviewID)
+			if err != nil {
+				return err
+			}
+			round = rv.Round
+		}
+		reviewID := ""
+		if rv != nil {
+			reviewID = rv.ID
 		}
 		finalID := newID()
 		if _, err := tx.ExecContext(ctx, `INSERT INTO intake_finals (id, project_id, review_id, round, decision, note, decided_by, decided_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, now())`, finalID, pr.ID, rv.ID, rv.Round, body.Decision, body.Note, a.ID); err != nil {
+			VALUES ($1, $2, $3, $4, $5, $6, $7, now())`, finalID, pr.ID, reviewID, round, body.Decision, body.Note, a.ID); err != nil {
 			return err
 		}
 		// 无论通过还是退回,这一轮都不再等终审
@@ -504,8 +685,8 @@ func (s *postgresStore) handleIntakeFinal(w http.ResponseWriter, r *http.Request
 		} else {
 			audience = append(audience, userIDs(ctos)...)
 		}
-		detail := map[string]any{"stage": st.Seq, "stageName": st.Name, "gate": st.Gate, "round": rv.Round,
-			"decision": body.Decision, "note": body.Note, "reviewId": rv.ID}
+		detail := map[string]any{"stage": st.Seq, "stageName": st.Name, "gate": st.Gate, "round": round,
+			"decision": body.Decision, "note": body.Note, "reviewId": reviewID}
 		if body.Decision == FinalReturned {
 			if err := setStageStatusTx(ctx, tx, pr.ID, st.Seq, StageInProgress); err != nil {
 				return err

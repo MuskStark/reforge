@@ -51,12 +51,20 @@ CREATE TABLE IF NOT EXISTS intake_node_plans (
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   line_key   TEXT NOT NULL,
   node_key   TEXT NOT NULL,                     -- 见 NodeRef.Key
-  status     TEXT NOT NULL DEFAULT 'pending',   -- pending | planned | na
+  status     TEXT NOT NULL DEFAULT 'pending',   -- pending | planned | na(2026-11-29 精简后不再写新值,保留存量)
   note       TEXT NOT NULL DEFAULT '',
+  reason     TEXT NOT NULL DEFAULT '',          -- 这个节点为什么是线下 / 不支持移动端(PM 或被交由的 BH 写)
+  impl       TEXT NOT NULL DEFAULT '',          -- hq 总行实施 | branch 分行实施
+  assignee_id TEXT NOT NULL DEFAULT '',         -- 原因交给了谁(项目里的 BH;空 = PM 自己写)
   updated_by TEXT NOT NULL DEFAULT '',
   updated_at TIMESTAMPTZ NOT NULL,
   PRIMARY KEY (project_id, line_key, node_key)
 );
+-- 分析简化 v2(2026-11-29):给已有表补逐节点的三列。实施方式是节点属性,同一 node_key 跨线只算一份
+-- (读时按节点去重);默认总行实施,选分行的必须移交 CTO
+ALTER TABLE intake_node_plans ADD COLUMN IF NOT EXISTS reason      TEXT NOT NULL DEFAULT '';
+ALTER TABLE intake_node_plans ADD COLUMN IF NOT EXISTS impl        TEXT NOT NULL DEFAULT '';
+ALTER TABLE intake_node_plans ADD COLUMN IF NOT EXISTS assignee_id TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS intake_points (
   id         TEXT PRIMARY KEY,
@@ -80,6 +88,18 @@ CREATE TABLE IF NOT EXISTS intake_assessments (
   note       TEXT NOT NULL DEFAULT '',          -- 条件,或不可行时的替代方案
   decided_at TIMESTAMPTZ NOT NULL,
   PRIMARY KEY (review_id, point_id, user_id)
+);
+
+-- CTO 的逐节点结论:每一轮评审、每位评审人对每个节点各一份。系统不互通节点给衔接结论(interop),
+-- 分行实施的节点给可行性结论(branch);退回重提另起一轮,历史保留。随轮次级联删除
+CREATE TABLE IF NOT EXISTS intake_node_analyses (
+  review_id  TEXT NOT NULL REFERENCES gate_reviews(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL,                     -- interop | branch
+  node_key   TEXT NOT NULL,                     -- 见 NodeRef.Key
+  user_id    TEXT NOT NULL,
+  conclusion TEXT NOT NULL DEFAULT '',
+  decided_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (review_id, kind, node_key, user_id)
 );
 
 CREATE TABLE IF NOT EXISTS intake_finals (
@@ -227,6 +247,84 @@ func loadPlansTx(ctx context.Context, q runner, projectID string) (map[string]ma
 	return out, rows.Err()
 }
 
+// NodePlan 一个节点的逐项承接数据:原因、实施方式、被交由的经办。按 node_key 跨线合并后的一份
+// (实施方式是节点属性;Status / Note 是精简前的标注,只读不写)
+type NodePlan struct {
+	Status     string
+	Note       string
+	Reason     string
+	Impl       string
+	AssigneeID string
+	UpdatedBy  string
+	UpdatedAt  *time.Time
+}
+
+// loadNodePlansTx 项目里全部节点的承接数据,按 node_key 合并:同一节点计入两类时只算一份,
+// 原因 / 实施方式 / 交由取第一个非空值,处理状态取第一个非「待定」的值
+func loadNodePlansTx(ctx context.Context, q runner, projectID string) (map[string]NodePlan, error) {
+	rows, err := q.QueryContext(ctx, `SELECT node_key, status, note, reason, impl, assignee_id, updated_by, updated_at
+		FROM intake_node_plans WHERE project_id = $1 ORDER BY line_key, node_key`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]NodePlan{}
+	for rows.Next() {
+		var key string
+		var p NodePlan
+		var updated sql.NullTime
+		if err := rows.Scan(&key, &p.Status, &p.Note, &p.Reason, &p.Impl, &p.AssigneeID, &p.UpdatedBy, &updated); err != nil {
+			return nil, err
+		}
+		p.UpdatedAt = nullTimePtr(updated)
+		cur := out[key]
+		if cur.Reason == "" {
+			cur.Reason = p.Reason
+		}
+		if cur.Impl == "" {
+			cur.Impl = p.Impl
+		}
+		if cur.AssigneeID == "" {
+			cur.AssigneeID = p.AssigneeID
+		}
+		if cur.Status == "" || cur.Status == PlanPending {
+			cur.Status = p.Status
+		}
+		if cur.Note == "" {
+			cur.Note = p.Note
+		}
+		if cur.UpdatedAt == nil {
+			cur.UpdatedAt, cur.UpdatedBy = p.UpdatedAt, p.UpdatedBy
+		}
+		out[key] = cur
+	}
+	return out, rows.Err()
+}
+
+// saveNodeTx 保存一个节点的逐项承接数据(原因 / 实施方式 / 交由;传 nil 的字段保持不变)。
+// 行按 (推进线, node_key) 落;实施方式是节点属性,写完把别的线上的同一节点同步成一样的值
+func saveNodeTx(ctx context.Context, q runner, projectID, line, nodeKey string, reason, impl, assigneeID *string, by string) error {
+	if _, err := q.ExecContext(ctx, `INSERT INTO intake_node_plans (project_id, line_key, node_key, updated_by, updated_at)
+		VALUES ($1, $2, $3, $4, now()) ON CONFLICT (project_id, line_key, node_key) DO NOTHING`, projectID, line, nodeKey, by); err != nil {
+		return err
+	}
+	if _, err := q.ExecContext(ctx, `UPDATE intake_node_plans SET
+		reason      = COALESCE($4, reason),
+		impl        = COALESCE($5, impl),
+		assignee_id = COALESCE($6, assignee_id),
+		updated_by  = $7, updated_at = now()
+		WHERE project_id = $1 AND line_key = $2 AND node_key = $3`, projectID, line, nodeKey, reason, impl, assigneeID, by); err != nil {
+		return err
+	}
+	if impl != nil && *impl != "" {
+		if _, err := q.ExecContext(ctx, `UPDATE intake_node_plans SET impl = $3, updated_by = $4, updated_at = now()
+			WHERE project_id = $1 AND node_key = $2 AND line_key <> $5`, projectID, nodeKey, *impl, by, line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 const pointCols = `id, line_key, title, note, created_by, created_at, updated_at`
 
 func scanPoint(sc scanner) (*IntakePoint, error) {
@@ -281,6 +379,29 @@ func loadAssessmentsTx(ctx context.Context, q runner, reviewID string) (map[stri
 	return out, rows.Err()
 }
 
+// loadNodeAnalysesTx 某一轮评审里各位评审人的逐节点结论(衔接 / 可行性)
+func loadNodeAnalysesTx(ctx context.Context, q runner, reviewID string) ([]NodeAnalysis, error) {
+	out := []NodeAnalysis{}
+	if reviewID == "" {
+		return out, nil
+	}
+	rows, err := q.QueryContext(ctx, `SELECT a.kind, a.node_key, a.user_id, COALESCE(NULLIF(u.display_name, ''), u.username, ''), a.conclusion, a.decided_at
+		FROM intake_node_analyses a LEFT JOIN users u ON u.id = a.user_id
+		WHERE a.review_id = $1 ORDER BY a.kind, a.node_key, a.decided_at, a.user_id`, reviewID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var a NodeAnalysis
+		if err := rows.Scan(&a.Kind, &a.NodeKey, &a.UserID, &a.UserName, &a.Conclusion, &a.DecidedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 // loadFinalsTx PMO 终审的历次结论(新到旧)
 func loadFinalsTx(ctx context.Context, q runner, projectID string) ([]*IntakeFinal, error) {
 	rows, err := q.QueryContext(ctx, `SELECT f.id, f.review_id, f.round, f.decision, f.note,
@@ -329,18 +450,6 @@ func saveLineTx(ctx context.Context, q runner, projectID, line string, reason, s
 		owner_id   = COALESCE($5, owner_id),
 		updated_by = $6, updated_at = now()
 		WHERE project_id = $1 AND line_key = $2`, projectID, line, reason, solution, ownerID, by)
-	return err
-}
-
-func savePlanTx(ctx context.Context, q runner, projectID, line, nodeKey, status string, note *string, by string) error {
-	if _, err := q.ExecContext(ctx, `INSERT INTO intake_node_plans (project_id, line_key, node_key, status, updated_by, updated_at)
-		VALUES ($1, $2, $3, $4, $5, now()) ON CONFLICT (project_id, line_key, node_key) DO NOTHING`,
-		projectID, line, nodeKey, status, by); err != nil {
-		return err
-	}
-	_, err := q.ExecContext(ctx, `UPDATE intake_node_plans SET status = $4, note = COALESCE($5, note),
-		updated_by = $6, updated_at = now() WHERE project_id = $1 AND line_key = $2 AND node_key = $3`,
-		projectID, line, nodeKey, status, note, by)
 	return err
 }
 
@@ -527,29 +636,31 @@ func (s *postgresStore) intakePool(ctx context.Context) (*IntakeOverview, error)
 	return intakePoolSum(items), nil
 }
 
-// intakeMissing 提交技术可行性评估前还差什么。d 是立项时的诊断;技术点允许 0 个,不作为准入条件。
-func intakeMissing(d Diagnosis, row intakeRow, lines map[string]lineRow, valueOK, complexityOK bool) []string {
+// intakeMissing 提交承接方案前还差什么。d 是立项时的诊断;plans 是按 node_key 合并的逐节点数据。
+// 门槛(2026-11-29 分析简化 v2):流程完整性确认「结构完整」(有缺口要先补全)+ 每个线下节点与
+// 每个移动端节点各写原因(逐节点,不合并;既不互通又不支持移动端的节点只在移动端写原因,不互通
+// 本身由 CTO 给衔接结论,不计入缺项)+ 整体线上化方案 + 改造价值与复杂度已评估。
+func intakeMissing(d Diagnosis, row intakeRow, plans map[string]NodePlan, valueOK, complexityOK bool) []string {
 	out := []string{}
-	if !validCompleteness[row.Completeness] {
+	switch row.Completeness {
+	case Complete:
+	case HasGaps:
+		out = append(out, "流程还有缺口，补全并确认「结构完整」后才能提交")
+	default:
 		out = append(out, "还没确认流程是否完整")
 	}
-	for _, key := range intakeLineKeys {
-		if d.count(key) == 0 {
-			continue // 没有这类节点,不必写原因与方案
-		}
-		title := intakeLineTitle(key)
-		if strings.TrimSpace(lines[key].Reason) == "" {
-			out = append(out, "「"+title+"」还没写原因")
-		}
-		if strings.TrimSpace(lines[key].Solution) == "" {
-			out = append(out, "「"+title+"」还没写解决方案")
+	for _, ref := range d.Offline {
+		if strings.TrimSpace(plans[ref.Key].Reason) == "" {
+			out = append(out, "「"+ref.Name+"」的原因")
 		}
 	}
-	if d.hasAny() {
-		if strings.TrimSpace(row.Summary) == "" {
-			out = append(out, "还没写综合方案总述")
+	for _, ref := range d.Mobile {
+		if strings.TrimSpace(plans[ref.Key].Reason) == "" {
+			out = append(out, "「"+ref.Name+"」的原因")
 		}
-		// 技术点允许 0 个:没有需要逐项评估的地方时,CTO 直接给总体结论(2026-11-29 精简)
+	}
+	if d.hasAny() && strings.TrimSpace(row.Summary) == "" {
+		out = append(out, "还没写整体线上化方案")
 	}
 	if !valueOK {
 		out = append(out, "还没评估改造价值")
@@ -566,11 +677,11 @@ func intakeMissingTx(ctx context.Context, q runner, pr *Project, asIs []Step) ([
 	if err != nil {
 		return nil, err
 	}
-	lines, err := loadLinesTx(ctx, q, pr.ID)
+	plans, err := loadNodePlansTx(ctx, q, pr.ID)
 	if err != nil {
 		return nil, err
 	}
-	return intakeMissing(Diagnose(asIs), row, lines, validLevel(pr.Value), validLevel(pr.Complexity)), nil
+	return intakeMissing(Diagnose(asIs), row, plans, validLevel(pr.Value), validLevel(pr.Complexity)), nil
 }
 
 // leadPmOf 主负责 PM 的 ID 与显示名:显式指定的仍在 PM 名单里就用它;否则取最早到岗的 PM
@@ -606,7 +717,7 @@ func buildIntakeView(ctx context.Context, q runner, pr *Project, st StageTemplat
 		FinalPending: pr.FinalStatus == FinalPending,
 		AsIs:         base,
 		Current:      Diagnosis{Offline: []NodeRef{}, Interop: []NodeRef{}, Mobile: []NodeRef{}},
-		Lines:        []LineView{}, Points: []*IntakePoint{}, Finals: []*IntakeFinal{}, Missing: []string{},
+		Lines:        []LineView{}, Points: []*IntakePoint{}, Analyses: []NodeAnalysis{}, Finals: []*IntakeFinal{}, Missing: []string{},
 		CtoSupport: parseSupport(pr.CtoSupport),
 		OwnLines:   []string{},
 		Can:        map[string]bool{},
@@ -627,6 +738,11 @@ func buildIntakeView(ctx context.Context, q runner, pr *Project, st StageTemplat
 	if err != nil {
 		return nil, err
 	}
+	// 逐节点的原因 / 实施方式 / 交由按 node_key 合并(同一节点跨线只算一份)
+	merged, err := loadNodePlansTx(ctx, q, pr.ID)
+	if err != nil {
+		return nil, err
+	}
 	for _, key := range intakeLineKeys {
 		lr := lines[key]
 		lv := LineView{
@@ -639,7 +755,12 @@ func buildIntakeView(ctx context.Context, q runner, pr *Project, st StageTemplat
 			if pl.Status == "" {
 				pl.Status = PlanPending
 			}
-			lv.Nodes = append(lv.Nodes, NodeView{NodeRef: ref, Status: pl.Status, Note: pl.Note, UpdatedByName: names[pl.UpdatedBy], UpdatedAt: pl.UpdatedAt})
+			lv.Nodes = append(lv.Nodes, NodeView{
+				NodeRef: ref, Status: pl.Status, Note: pl.Note,
+				Reason: merged[ref.Key].Reason, Impl: merged[ref.Key].Impl,
+				AssigneeID: merged[ref.Key].AssigneeID, AssigneeName: names[merged[ref.Key].AssigneeID],
+				UpdatedByName: names[pl.UpdatedBy], UpdatedAt: pl.UpdatedAt,
+			})
 		}
 		v.Lines = append(v.Lines, lv)
 	}
@@ -665,6 +786,9 @@ func buildIntakeView(ctx context.Context, q runner, pr *Project, st StageTemplat
 				pt.Assessments = []IntakeAssessment{}
 			}
 		}
+		if v.Analyses, err = loadNodeAnalysesTx(ctx, q, rid); err != nil {
+			return nil, err
+		}
 	}
 	// 复评时带上上一轮的结论,CTO 可以沿用,只重新评变过的技术点
 	if rstatus == ReviewPending && round > 1 {
@@ -688,7 +812,7 @@ func buildIntakeView(ctx context.Context, q runner, pr *Project, st StageTemplat
 	if v.Finals, err = loadFinalsTx(ctx, q, pr.ID); err != nil {
 		return nil, err
 	}
-	v.Missing = intakeMissing(base, row, lines, validLevel(pr.Value), validLevel(pr.Complexity))
+	v.Missing = intakeMissing(base, row, merged, validLevel(pr.Value), validLevel(pr.Complexity))
 
 	live := pr.Status == ProjActive
 	pendingHere := live && cur.Status == StageInReview && rstatus == ReviewPending

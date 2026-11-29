@@ -34,6 +34,9 @@ func (e *env) toFinalPending(pm, cto, pid string) string {
 	return rv
 }
 
+// TestIntakeLoop 走 travelPayload(线下 3、不互通 3、移动端 4):存在不互通节点,提交必然移交 CTO——
+// 覆盖方案由谁可以改、按节点交由 BH 的权限边界、实施方式的跨线一致、申请 CTO 协助、缺项提示精确到节点、
+// CTO 逐节点结论缺一不能通过、PMO 退回与终审、终审积压的大屏口径。
 func TestIntakeLoop(t *testing.T) {
 	e := newTestEnv(t)
 	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
@@ -60,61 +63,51 @@ func TestIntakeLoop(t *testing.T) {
 	got(t, v, "can", "edit", true)
 	got(t, v, "can", "triage", false) // 已指派 PM,初级分析完成
 	nodeKey := func(line, i string) string { return dig(v, "lines", line, "nodes", i, "key").(string) }
-
-	// ---- 方案由谁可以改:PM / CTO / 管理员能改全部;某条推进线的负责人只能改自己那一条 ----
-	e.fail(outsider, "PUT", sol, map[string]any{"lines": []map[string]any{{"key": LineOffline, "reason": "x"}}}, 403, "权限")
-	e.fail(h1, "PUT", sol, map[string]any{"lines": []map[string]any{{"key": LineOffline, "reason": "x"}}}, 403, "权限")
-	e.fail(h1, "PUT", sol, map[string]any{"summary": "x"}, 403, "权限")
-	// 负责人必须是项目的参与成员
-	e.fail(pm1, "PUT", sol, map[string]any{"lines": []map[string]any{{"key": LineOffline, "ownerId": outsiderID}}}, 400, "参与成员")
-	e.must(pm1, "PUT", sol, map[string]any{"lines": []map[string]any{{"key": LineOffline, "ownerId": h1ID}}})
-	got(t, e.intake(h1, pid), "can", "editLines", true)
-	got(t, e.intake(h1, pid), "ownLines", "0", LineOffline)
-	got(t, e.intake(h2, pid), "can", "editLines", false)
-	// 被指定为负责人的人会收到通知,动态里也记一笔
-	if !hasText(e.must(h1, "GET", "/api/notifications", nil)["list"], "intake_line_assigned", "推进线「线下节点转线上」交给你负责") {
-		t.Fatalf("被指定为推进线负责人的 BH 应收到通知")
-	}
-	if _, events := e.list(pm1, base+"/events"); !hasKind(events, "intake_line_assigned") {
-		t.Fatalf("指定推进线负责人应记入动态: %+v", events)
-	}
-	// 负责人不能把推进线转给别人(换人由 PM 决定),哪怕是转回给 PM
-	e.fail(h1, "PUT", sol, map[string]any{"lines": []map[string]any{{"key": LineOffline, "ownerId": pm1ID}}}, 403, "权限")
-	e.fail(h1, "PUT", sol, map[string]any{"lines": []map[string]any{{"key": LineOffline, "ownerId": h2ID}}}, 403, "权限")
-	v = e.must(h1, "PUT", sol, map[string]any{
-		"lines": []map[string]any{{"key": LineOffline, "reason": "财务要求核对发票原件", "solution": "发票影像上传 + 电子签名"}},
-		"nodes": []map[string]any{
-			{"key": nodeKey("0", "0"), "line": LineOffline, "status": PlanPlanned, "note": "影像化后电子签名"},
-			{"key": nodeKey("0", "2"), "line": LineOffline, "status": PlanNa, "note": "纸质原件按规定留存"},
-		},
-	})
-	got(t, v, "lines", "0", "reason", "财务要求核对发票原件")
-	got(t, v, "lines", "0", "solution", "发票影像上传 + 电子签名")
-	got(t, v, "lines", "0", "ownerName", "赵倩")
-	got(t, v, "lines", "0", "updatedByName", "赵倩")
-	got(t, v, "lines", "0", "nodes", "0", "status", PlanPlanned)
-	got(t, v, "lines", "0", "nodes", "0", "note", "影像化后电子签名")
-	got(t, v, "lines", "0", "nodes", "2", "status", PlanNa)
-	got(t, v, "lines", "0", "nodes", "1", "status", PlanPending) // 没碰的节点保持待定
-	// 负责人改不了别的推进线,也改不了总述与流程完整性
-	e.fail(h1, "PUT", sol, map[string]any{"lines": []map[string]any{{"key": LineInterop, "reason": "x"}}}, 403, "权限")
-	e.fail(h1, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": nodeKey("2", "0"), "line": LineMobile, "status": PlanPlanned}}}, 403, "权限")
-	e.fail(h1, "PUT", sol, map[string]any{"completeness": Complete}, 403, "权限")
-	// 校验:推进线、处理状态要合法;节点必须确实在那条推进线的诊断结果里
-	e.fail(pm1, "PUT", sol, map[string]any{"lines": []map[string]any{{"key": "bogus"}}}, 400, "推进线")
-	e.fail(pm1, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": nodeKey("0", "0"), "line": LineOffline, "status": "done"}}}, 400, "处理状态")
-	e.fail(pm1, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": "m:4:nope", "line": LineOffline, "status": PlanPlanned}}}, 400, "诊断结果")
-	e.fail(pm1, "PUT", sol, map[string]any{"completeness": "fine"}, 400, "不合法")
-	// 同一个节点(行程预订)既不互通也不支持移动端:在两条线里各有一份处理状态,互不影响
-	t4 := nodeKey("2", "0")
+	t4 := nodeKey("2", "0") // 行程预订:既不互通也不支持移动端,双计入
 	if t4 != nodeKey("1", "0") {
 		t.Fatalf("行程预订应在系统不互通与无法移动端两条线里是同一个节点")
 	}
-	v = e.must(pm1, "PUT", sol, map[string]any{"nodes": []map[string]any{
-		{"key": t4, "line": LineMobile, "status": PlanPlanned}, {"key": t4, "line": LineInterop, "status": PlanNa},
-	}})
-	got(t, v, "lines", "2", "nodes", "0", "status", PlanPlanned)
-	got(t, v, "lines", "1", "nodes", "0", "status", PlanNa)
+
+	// ---- 方案由谁可以改:PM / CTO / 管理员能改全部;被交由的经办只能改自己节点的原因 ----
+	e.fail(outsider, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": nodeKey("0", "0"), "line": LineOffline, "reason": "x"}}}, 403, "权限")
+	e.fail(h1, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": nodeKey("0", "0"), "line": LineOffline, "reason": "x"}}}, 403, "权限")
+	e.fail(h1, "PUT", sol, map[string]any{"summary": "x"}, 403, "权限")
+	// 「交由」的对象必须是项目的参与成员
+	e.fail(pm1, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": nodeKey("0", "0"), "line": LineOffline, "assigneeId": outsiderID}}}, 400, "参与成员")
+	// 校验:节点必须在诊断结果里、实施方式要合法、同一节点一笔请求里只能出现一次
+	e.fail(pm1, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": "m:4:nope", "line": LineOffline, "reason": "x"}}}, 400, "诊断结果")
+	e.fail(pm1, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": nodeKey("0", "0"), "line": LineOffline, "impl": "both"}}}, 400, "实施方式")
+	e.fail(pm1, "PUT", sol, map[string]any{"nodes": []map[string]any{
+		{"key": nodeKey("0", "0"), "line": LineOffline, "reason": "x"}, {"key": nodeKey("0", "0"), "line": LineOffline, "reason": "y"},
+	}}, 400, "只能出现一次")
+	e.fail(pm1, "PUT", sol, map[string]any{"completeness": "fine"}, 400, "不合法")
+
+	// 把「发票粘贴与签字」交由赵倩分析:她收到通知,动态里也记一笔
+	v = e.must(pm1, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": nodeKey("0", "0"), "line": LineOffline, "assigneeId": h1ID}}})
+	got(t, v, "lines", "0", "nodes", "0", "assigneeId", h1ID)
+	got(t, v, "lines", "0", "nodes", "0", "assigneeName", "赵倩")
+	if !hasText(e.must(h1, "GET", "/api/notifications", nil)["list"], "intake_node_assigned", "「发票粘贴与签字」的原因交给你分析") {
+		t.Fatalf("被交由的 BH 应收到通知")
+	}
+	if _, events := e.list(pm1, base+"/events"); !hasKind(events, "intake_node_assigned") {
+		t.Fatalf("交由节点应记入动态: %+v", events)
+	}
+	// 赵倩改自己节点的原因:可以;别人的节点、实施方式、换人、整体字段都不行
+	v = e.must(h1, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": nodeKey("0", "0"), "line": LineOffline, "reason": "财务要求核对发票原件并手写签字"}}})
+	got(t, v, "lines", "0", "nodes", "0", "reason", "财务要求核对发票原件并手写签字")
+	got(t, v, "lines", "0", "nodes", "0", "updatedByName", "赵倩")
+	e.fail(h1, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": nodeKey("0", "1"), "line": LineOffline, "reason": "x"}}}, 403, "权限")
+	e.fail(h2, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": nodeKey("0", "0"), "line": LineOffline, "reason": "x"}}}, 403, "权限")
+	e.fail(h1, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": nodeKey("0", "0"), "line": LineOffline, "impl": ImplBranch}}}, 403, "权限")
+	e.fail(h1, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": nodeKey("0", "0"), "line": LineOffline, "assigneeId": h2ID}}}, 403, "权限")
+	e.fail(h1, "PUT", sol, map[string]any{"completeness": Complete}, 403, "权限")
+
+	// ---- 实施方式:节点属性,双计入节点跨线一致;分行实施意味着强制移交 CTO ----
+	v = e.must(pm1, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": t4, "line": LineMobile, "impl": ImplBranch}}})
+	got(t, v, "lines", "2", "nodes", "0", "impl", ImplBranch)
+	got(t, v, "lines", "1", "nodes", "0", "impl", ImplBranch) // interop 行里的行程预订同步成一致
+	v = e.must(pm1, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": t4, "line": LineMobile, "impl": ImplHQ}}})
+	got(t, v, "lines", "1", "nodes", "0", "impl", ImplHQ)
 
 	// ---- 申请 CTO 协助:PM 发起并写明事项 → 通知全部 CTO → CTO 响应 → 结束 ----
 	do := func(action, note string) map[string]any {
@@ -152,44 +145,49 @@ func TestIntakeLoop(t *testing.T) {
 	got(t, e.must(pm1, "POST", sup, do("withdraw", "")), "ctoSupport", "status", SupportNone)
 	e.fail(cto2, "POST", sup, do("join", ""), 409, "没有等待响应")
 
-	// ---- 技术点:只有项目管理者能在 PM 推进时增删改 ----
+	// ---- 技术点机制已退场:接口只对存量保留,只有项目管理者能在 PM 推进时增删 ----
 	e.fail(h1, "POST", pts, map[string]any{"title": "发票影像采集与查验"}, 403, "权限")
-	e.fail(pm1, "POST", pts, map[string]any{"title": "  "}, 400, "不能为空")
-	e.fail(pm1, "POST", pts, map[string]any{"title": "接口对接", "line": "bogus"}, 400, "推进线")
-	p1 := e.must(pm1, "POST", pts, map[string]any{"title": "发票影像采集与查验", "line": LineOffline, "note": "文字识别 + 税务查验接口"})
-	p2 := e.must(pm1, "POST", pts, map[string]any{"title": "商旅平台移动预订", "line": LineMobile})
-	p3 := e.must(pm1, "POST", pts, map[string]any{"title": "电子会计档案归档", "line": LineOffline})
-	// 修改时没传的字段保持不变
-	e.must(pm1, "PATCH", "/api/intake/points/"+p3["id"].(string), map[string]any{"note": "合规性待确认"})
-	e.fail(pm1, "PATCH", "/api/intake/points/"+p2["id"].(string), map[string]any{"title": ""}, 400, "不能为空")
-	e.fail(pm1, "PATCH", "/api/intake/points/nope", map[string]any{"note": "x"}, 404, "不存在")
-	e.must(pm1, "DELETE", "/api/intake/points/"+p2["id"].(string))
-	e.fail(pm1, "DELETE", "/api/intake/points/"+p2["id"].(string), nil, 404, "不存在")
-	v = e.intake(pm1, pid)
-	if n := len(v["points"].([]any)); n != 2 {
-		t.Fatalf("删掉一个后应剩 2 个技术点,得到 %d", n)
-	}
-	got(t, v, "points", "1", "title", "电子会计档案归档")
-	got(t, v, "points", "1", "line", LineOffline)
-	got(t, v, "points", "1", "note", "合规性待确认")
-	got(t, v, "points", "1", "createdByName", "陈昊")
+	p1 := e.must(pm1, "POST", pts, map[string]any{"title": "发票影像采集与查验", "line": LineOffline})
+	e.must(pm1, "DELETE", "/api/intake/points/"+p1["id"].(string))
+	e.fail(pm1, "DELETE", "/api/intake/points/"+p1["id"].(string), nil, 404, "不存在")
 
-	// ---- 把方案填齐并提交技术可行性评估 ----
+	// ---- 缺项提示精确到节点:t7 的原因赵倩已写,其余按线下 → 移动端的顺序列出 ----
+	e.fail(pm1, "POST", base+"/reviews", map[string]any{"summary": ""}, 400, "承接方案还不完整")
+	v = e.intake(pm1, pid)
+	wantMissing := []string{"流程还有缺口，补全并确认「结构完整」后才能提交", // 初析时标了「有缺口」
+		"「部门预算审核」的原因", "「纸质凭证归档」的原因",
+		"「行程预订」的原因", "「借款申请」的原因", "「报销单填写」的原因", "「财务复核」的原因",
+		"还没写整体线上化方案"}
+	if missing := v["missing"].([]any); len(missing) != len(wantMissing) {
+		t.Fatalf("缺项: %v", missing)
+	} else {
+		for i := range wantMissing {
+			if missing[i] != wantMissing[i] {
+				t.Fatalf("缺项[%d]: got %v want %v", i, missing[i], wantMissing[i])
+			}
+		}
+	}
+
+	// ---- 填齐并提交:有不互通节点,强制移交 CTO(wantCto 无所谓) ----
 	e.must(pm1, "PUT", sol, map[string]any{
 		"completeness": Complete, "completenessNote": "退回路径已补全",
-		"summary": "12 个节点全部线上办理并支持移动端",
-		"lines": []map[string]any{
-			{"key": LineInterop, "reason": "商旅平台没有实时接口", "solution": "单点登录与结果回写"},
-			{"key": LineMobile, "reason": "商旅平台、财务系统没有移动端", "solution": "移动待办页承接"},
+		"summary": "线下节点全部影像化并线上归档,商旅与费控由接口打通,报销与复核接入移动待办",
+		"nodes": []map[string]any{
+			{"key": nodeKey("0", "1"), "line": LineOffline, "reason": "预算员要求纸质单据逐笔核签"},
+			{"key": nodeKey("0", "2"), "line": LineOffline, "reason": "档案管理制度只收纸质凭证"},
+			{"key": nodeKey("2", "0"), "line": LineMobile, "reason": "商旅平台只有网页版"},
+			{"key": nodeKey("2", "1"), "line": LineMobile, "reason": "费控系统没有移动端"},
+			{"key": nodeKey("2", "2"), "line": LineMobile, "reason": "报销表单复杂,未做响应式布局"},
+			{"key": nodeKey("2", "3"), "line": LineMobile, "reason": "复核要对照大屏影像"},
 		},
 	})
 	v = e.intake(pm1, pid)
 	got(t, v, "completeness", Complete)
-	got(t, v, "summary", "12 个节点全部线上办理并支持移动端")
+	got(t, v, "summary", "线下节点全部影像化并线上归档,商旅与费控由接口打通,报销与复核接入移动待办")
 	if missing := v["missing"].([]any); len(missing) != 0 {
 		t.Fatalf("方案齐备后不应还有缺项: %v", missing)
 	}
-	rv := e.must(pm1, "POST", base+"/reviews", map[string]any{"summary": "方案已齐备"})
+	rv := e.must(pm1, "POST", base+"/reviews", map[string]any{"summary": "请评估商旅与费控的衔接", "wantCto": false})
 	rid := rv["id"].(string)
 	got(t, rv, "mode", ModeAny)
 	if n := len(rv["reviewers"].([]any)); n != 2 {
@@ -203,36 +201,32 @@ func TestIntakeLoop(t *testing.T) {
 	got(t, v, "can", "edit", false)
 	got(t, v, "can", "assess", false)
 	got(t, e.intake(cto1, pid), "can", "assess", true)
-	// 评估进行中:方案与技术点锁定
+	// 评估进行中:方案锁定
 	e.fail(pm1, "PUT", sol, map[string]any{"summary": "改"}, 409, "只能在 PM 推进时修改")
-	e.fail(pm1, "POST", pts, map[string]any{"title": "新技术点"}, 409, "评估进行中")
-	e.fail(pm1, "DELETE", "/api/intake/points/"+p1["id"].(string), nil, 409, "评估进行中")
 
-	// ---- CTO 逐项评估:资格、草稿、通过与替代方案 ----
+	// ---- CTO 逐节点评估:资格、草稿、缺一不能通过 ----
 	assess, decide := "/api/reviews/"+rid+"/assessment", "/api/reviews/"+rid+"/decide"
-	pt := func(id, verdict, note string) map[string]any {
-		return map[string]any{"pointId": id, "verdict": verdict, "note": note}
+	na := func(kind, key string) map[string]any {
+		return map[string]any{"kind": kind, "nodeKey": key, "conclusion": "可以衔接：接口自动同步"}
 	}
-	p1ID, p3ID := p1["id"].(string), p3["id"].(string)
 	for _, who := range []string{pm1, h1, outsider} {
-		e.fail(who, "PUT", assess, map[string]any{"points": []map[string]any{pt(p1ID, VerdictFeasible, "")}}, 403, "权限")
+		e.fail(who, "PUT", assess, map[string]any{"nodeAnalyses": []map[string]any{na(AnalysisInterop, t4)}}, 403, "权限")
 	}
 	// 无权的人拿不到评估的内容:先报权限,而不是「还没有结论」
 	e.fail(pm1, "POST", decide, map[string]any{"decision": DecisionApprove}, 403, "权限")
-	e.fail(cto1, "PUT", assess, map[string]any{"points": []map[string]any{pt(p1ID, "ok", "")}}, 400, "只能是")
-	e.fail(cto1, "PUT", assess, map[string]any{"points": []map[string]any{pt("nope", VerdictFeasible, "")}}, 400, "不存在")
-	// 先存草稿:一个可行,一个不可行但还没写替代方案
-	e.must(cto1, "PUT", assess, map[string]any{"points": []map[string]any{pt(p1ID, VerdictFeasible, ""), pt(p3ID, VerdictInfeasible, "")}})
+	e.fail(cto1, "PUT", assess, map[string]any{"nodeAnalyses": []map[string]any{{"kind": "bogus", "nodeKey": t4, "conclusion": "x"}}}, 400, "衔接结论")
+	e.fail(cto1, "PUT", assess, map[string]any{"nodeAnalyses": []map[string]any{{"kind": AnalysisBranch, "nodeKey": t4, "conclusion": "x"}}}, 400, "评估范围")
+	// 先存两个衔接结论的草稿
+	e.must(cto1, "PUT", assess, map[string]any{"nodeAnalyses": []map[string]any{na(AnalysisInterop, t4), na(AnalysisInterop, nodeKey("1", "1"))}})
 	v = e.intake(cto1, pid)
-	got(t, v, "points", "0", "assessments", "0", "verdict", VerdictFeasible)
-	got(t, v, "points", "0", "assessments", "0", "userName", "张技术")
-	got(t, v, "points", "1", "assessments", "0", "verdict", VerdictInfeasible)
-	// 不可行的技术点必须给出替代方案,否则不能通过
-	e.fail(cto1, "POST", decide, map[string]any{"decision": DecisionApprove}, 400, "替代方案")
-	// 在表决的同一笔请求里补上替代方案
+	got(t, v, "analyses", "0", "kind", AnalysisInterop)
+	got(t, v, "analyses", "0", "userName", "张技术")
+	// 还缺「付款结果回写」的衔接结论,不能通过
+	e.fail(cto1, "POST", decide, map[string]any{"decision": DecisionApprove}, 400, "衔接结论")
+	// 在表决的同一笔请求里补齐
 	got(t, e.must(cto1, "POST", decide, map[string]any{
 		"decision": DecisionApprove, "comment": "总体可行",
-		"points": []map[string]any{pt(p3ID, VerdictInfeasible, "全电发票纯电子归档，纸质原件留存")},
+		"nodeAnalyses": []map[string]any{{"kind": AnalysisInterop, "nodeKey": nodeKey("1", "2"), "conclusion": "银企直连当日回写"}},
 	}), "status", ReviewApproved)
 
 	// ---- 评估通过:不进入下一阶段,等 PMO 终审 ----
@@ -250,8 +244,8 @@ func TestIntakeLoop(t *testing.T) {
 	got(t, v, "finalPending", true)
 	got(t, v, "can", "final", true)
 	got(t, v, "can", "triage", false)
-	got(t, v, "points", "1", "assessments", "0", "note", "全电发票纯电子归档，纸质原件留存")
-	got(t, e.intake(admin, pid), "can", "final", true) // 管理员兜底
+	got(t, v, "analyses", "2", "conclusion", "银企直连当日回写") // 三处衔接结论都留在这轮评审里
+	got(t, e.intake(admin, pid), "can", "final", true)   // 管理员兜底
 	for _, who := range []string{pm1, cto1, h1, outsider} {
 		got(t, e.intake(who, pid), "can", "final", false)
 	}
@@ -269,22 +263,21 @@ func TestIntakeLoop(t *testing.T) {
 		dig(ov, "intake", "offlineAffected") != float64(1) || dig(ov, "intake", "triage") != float64(0) || dig(ov, "intake", "final") != float64(1) {
 		t.Fatalf("大屏的全池诊断不符: %+v", dig(ov, "intake"))
 	}
-	// 等终审时阶段在数据上仍是「评审中」,但导出里说成「待终审」;评估相关的通知与事件都叫「技术可行性评估」
+	// 等终审时阶段在数据上仍是「评审中」,但导出里说成「待终审」;承接的评审通知按逐节点分析来说
 	if _, _, md := e.raw(admin, base+"/export"); !strings.Contains(md, "| 待终审 |") || strings.Contains(md, "| 评审中 |") {
 		t.Fatalf("等终审的阶段在报告里应写「待终审」:\n%s", md)
 	}
-	if !hasKind(e.must(cto1, "GET", "/api/notifications", nil)["list"], "review_submitted") ||
-		!hasText(e.must(cto1, "GET", "/api/notifications", nil)["list"], "review_submitted", "提交了技术可行性评估") {
-		t.Fatalf("承接阶段的评审通知应叫「技术可行性评估」")
+	if !hasText(e.must(cto1, "GET", "/api/notifications", nil)["list"], "review_submitted", "提交了承接方案，请你逐节点分析") {
+		t.Fatalf("有不互通节点时,承接的评审通知应请 CTO 逐节点分析")
 	}
-	// 时间线:评估通过并标注「等待终审」;总体结论是有条件通过(有不可行的技术点)
+	// 时间线:评估通过并标注「等待终审」;没有技术点,总体结论按全部可行算
 	_, events := e.list(admin, base+"/events")
 	sawAwaiting := false
 	for _, raw := range events {
 		if ev := raw.(map[string]any); ev["kind"] == "review_approved" && dig(ev, "detail", "awaitingFinal") == true {
 			sawAwaiting = true
-			if dig(ev, "detail", "conclusion") != "conditional" {
-				t.Fatalf("有不可行的技术点时总体结论应为有条件通过: %+v", ev["detail"])
+			if dig(ev, "detail", "conclusion") != "pass" {
+				t.Fatalf("没有技术点时总体结论应为通过: %+v", ev["detail"])
 			}
 		}
 	}
@@ -299,7 +292,7 @@ func TestIntakeLoop(t *testing.T) {
 	e.fail(pmo, "POST", fin, map[string]any{"decision": "ok"}, 400, "不合法")
 	e.fail(pmo, "POST", fin, map[string]any{"decision": FinalReturned}, 400, "退回整改必须写明")
 	e.fail(pmo, "POST", fin, map[string]any{"decision": FinalPassedNotes}, 400, "有保留通过必须写明")
-	v = e.finalIntake(pmo, pid, FinalReturned, "替代方案牺牲了实时性，请与业务确认后再提")
+	v = e.finalIntake(pmo, pid, FinalReturned, "衔接时效满足不了报销时效，请与业务确认后再提")
 	got(t, v, "phase", PhaseAdvance)
 	got(t, v, "finalPending", false)
 	// 能力表是按请求人算的:PMO 自己不能改方案;退回后 PM 可以继续修改
@@ -312,9 +305,9 @@ func TestIntakeLoop(t *testing.T) {
 	got(t, proj, "stages", "0", "status", StageInProgress)
 	got(t, proj, "pendingOn", "pm")
 	got(t, proj, "intake", "phase", PhaseAdvance)
-	// 退回后方案、技术点与上一轮的结论都还在;没有待终审的评估
-	got(t, v, "lines", "0", "reason", "财务要求核对发票原件")
-	got(t, v, "points", "0", "assessments", "0", "verdict", VerdictFeasible)
+	// 退回后方案、上一轮的逐节点结论都还在;没有待终审的评估
+	got(t, v, "lines", "0", "nodes", "0", "reason", "财务要求核对发票原件并手写签字")
+	got(t, v, "analyses", "0", "conclusion", "可以衔接：接口自动同步")
 	e.fail(pmo, "POST", fin, map[string]any{"decision": FinalPassed}, 409, "没有等你终审")
 	for _, who := range []string{pm1, cto1} {
 		if !hasKind(e.must(who, "GET", "/api/notifications", nil)["list"], "intake_final_returned") {
@@ -322,38 +315,22 @@ func TestIntakeLoop(t *testing.T) {
 		}
 	}
 
-	// 退回后的推进里再次申请 CTO 协助:承接通过时,还在进行的协助一并结束
-	e.must(pm1, "POST", sup, do("request", "请协助确认 OA 待办的推送时效"))
-	got(t, e.must(cto1, "POST", sup, do("join", "")), "ctoSupport", "status", SupportJoined)
-
 	// ---- 按意见调整后重新提交:另起一轮评估,这一轮由另一位 CTO 表决 ----
-	e.must(pm1, "PUT", sol, map[string]any{"lines": []map[string]any{{"key": LineInterop, "solution": "单点登录与次日定时同步（业务已确认）"}}})
+	e.must(pm1, "PUT", sol, map[string]any{"summary": "商旅与费控改为次日定时同步（业务已确认时效）"})
 	rv2 := e.must(pm1, "POST", base+"/reviews", map[string]any{"summary": "已按终审意见调整"})
 	rid2 := rv2["id"].(string)
 	got(t, rv2, "round", float64(2))
 	v = e.intake(cto2, pid)
 	got(t, v, "round", float64(2))
-	// 新一轮从空白开始:视图里是这一轮的结论,上一轮的结论不再显示(仍留在历史里)
-	if n := len(dig(v, "points", "0", "assessments").([]any)); n != 0 {
+	// 新一轮从空白开始:视图里是这一轮的结论,上一轮的不再显示(仍留在历史里)
+	if n := len(v["analyses"].([]any)); n != 0 {
 		t.Fatalf("新一轮评估开始时不应带上一轮的结论,得到 %d 条", n)
 	}
-	// 上一轮的结论单独带着(prevAssessments),供 CTO 沿用
-	sawCarried := false
-	for _, raw := range dig(v, "points").([]any) {
-		for _, prev := range dig(raw, "prevAssessments").([]any) {
-			if dig(prev, "verdict") == VerdictInfeasible && strings.Contains(dig(prev, "note").(string), "纸质原件留存") {
-				sawCarried = true
-			}
-		}
-	}
-	if !sawCarried {
-		t.Fatalf("复评时应带上上一轮的结论供沿用: %+v", dig(v, "points"))
-	}
-	e.fail(cto2, "PUT", "/api/reviews/"+rid+"/assessment", map[string]any{"points": []map[string]any{pt(p1ID, VerdictFeasible, "")}}, 409, "已经结束")
-	e.fail(cto2, "POST", "/api/reviews/"+rid2+"/decide", map[string]any{"decision": DecisionApprove, "points": []map[string]any{pt(p1ID, VerdictConditional, "")}}, 400, "写明条件")
+	e.fail(cto2, "PUT", "/api/reviews/"+rid+"/assessment", map[string]any{"nodeAnalyses": []map[string]any{na(AnalysisInterop, t4)}}, 409, "已经结束")
+	e.fail(cto2, "POST", "/api/reviews/"+rid2+"/decide", map[string]any{"decision": DecisionApprove}, 400, "衔接结论")
 	got(t, e.must(cto2, "POST", "/api/reviews/"+rid2+"/decide", map[string]any{
-		"decision": DecisionApprove,
-		"points":   []map[string]any{pt(p1ID, VerdictConditional, "上线前用 200 张样本实测识别准确率"), pt(p3ID, VerdictFeasible, "")},
+		"decision": DecisionApprove, "comment": "衔接方案可落地",
+		"nodeAnalyses": e.nodeConclusions(cto2, pid),
 	}), "status", ReviewApproved)
 	v = e.finalIntake(pmo, pid, FinalPassedNotes, "影像识别准确率实测达标后复核")
 	got(t, v, "phase", PhaseDone)
@@ -378,7 +355,6 @@ func TestIntakeLoop(t *testing.T) {
 	got(t, v, "finals", "0", "decision", FinalPassedNotes)
 	got(t, v, "finals", "0", "round", float64(2))
 	got(t, v, "finals", "1", "decision", FinalReturned) // 历次结论都留着,新到旧
-	got(t, v, "points", "0", "assessments", "0", "userName", "钱技术")
 	proj = e.project(pm1, pid)
 	got(t, proj, "currentStage", float64(2))
 	got(t, proj, "stages", "0", "status", StageApproved)
@@ -404,9 +380,9 @@ func TestIntakeLoop(t *testing.T) {
 		kinds[raw.(map[string]any)["kind"].(string)] = true
 	}
 	for _, kind := range []string{
-		"intake_triaged", "intake_solution_updated", "intake_point_added", "intake_point_updated", "intake_point_deleted",
+		"intake_triaged", "intake_solution_updated", "intake_node_assigned",
 		"cto_support_requested", "cto_support_joined", "cto_support_released", "cto_support_withdrawn",
-		"intake_assessed", "intake_final_returned", "intake_final_passed",
+		"intake_node_analyzed", "intake_final_returned", "intake_final_passed",
 	} {
 		if !kinds[kind] {
 			t.Errorf("时间线应包含 %s: %v", kind, kinds)
@@ -414,44 +390,177 @@ func TestIntakeLoop(t *testing.T) {
 	}
 }
 
-// 技术点允许 0 个:方案不列任何技术点也能提交评估;CTO 不逐项评估、直接表决,总体结论按全部可行算。
-func TestIntakeZeroPoints(t *testing.T) {
+// simplePayload 三步的简单流程:线下 1(纸质签字)、移动端 1(复印登记,线上但不支持移动端),
+// 没有系统不互通——用来测跳过 CTO 与主动要求评估的两条提交路径。
+func simplePayload(name string) map[string]any {
+	blank := map[string]any{"documents": []any{}, "handlers": []any{}}
+	// 线下步骤按收集表的必填项要有一个经办部门
+	paper := map[string]any{"documents": []any{}, "handlers": []map[string]any{{"department": "行政部", "staff": []string{}}}}
+	step := func(id, name, mode string, online, offline map[string]any) map[string]any {
+		return map[string]any{"id": id, "name": name, "mode": mode, "countersign": false,
+			"online": online, "offline": offline, "parties": []any{}, "waitFor": nil, "remark": ""}
+	}
+	return map[string]any{"name": name, "description": "", "applicant": "周琳",
+		"steps": []map[string]any{
+			step("p1", "提交申请", "online", map[string]any{"systemName": "OA", "mobileSupported": true}, blank),
+			step("p2", "复印登记", "online", map[string]any{"systemName": "OA", "mobileSupported": false}, blank),
+			step("p3", "纸质签字", "offline", map[string]any{"systemName": "", "mobileSupported": nil}, paper),
+		},
+	}
+}
+
+// readyFor 把 simplePayload 的流程做完初级分析并指派 PM,返回项目 ID 与承接视图
+func (e *env) readyFor(admin, pmo, pm, pmID, name string) (string, map[string]any) {
+	e.t.Helper()
+	e.must(admin, "POST", "/api/processes", simplePayload(name))
+	pid := e.projectByName(admin, name)
+	base := "/api/projects/" + pid
+	e.must(pmo, "PUT", base+"/intake/triage", map[string]any{
+		"value": "中", "complexity": "低", "priority": "medium", "conclusion": "问题集中在纸质签字一处",
+		"completeness": Complete, "done": true,
+	})
+	e.must(pmo, "PUT", base+"/members", map[string]any{"userId": pmID, "role": RolePM, "action": "add"})
+	return pid, e.intake(pm, pid)
+}
+
+// 分析简化 v2 的提交路径(2026-11-29):没有任何强制移交的情形(无不互通、全总行)时,PM 可以跳过 CTO
+// 直接等 PMO 终审(情形 a);选了分行实施则强制移交、可行性结论必填(情形 c);终审退回后 PM 改选
+// 「不需要」重新提交,同样跳过 CTO(情形 e);PM 也可以主动要求评估——起评审但没有逐节点对象,CTO 只给总体意见。
+func TestIntakeSkipAndVoluntaryCTO(t *testing.T) {
 	e := newTestEnv(t)
 	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
 	cto, _ := e.createUser(admin, "张技术", RoleCTO)
 	pmo, _ := e.createUser(admin, "周琳", RoleViewer)
 	pm, pmID := e.createUser(admin, "陈昊", RolePM)
-	pid := e.readyForIntake(admin, pmo, pm, pmID, "零技术点的流程")
+
+	// ---- 情形 a:提交即等终审,不起评审;终审记录的轮次是 0,通过后进入阶段 2 ----
+	pid, v := e.readyFor(admin, pmo, pm, pmID, "轻改的流程")
 	base := "/api/projects/" + pid
-
-	// 三条线写齐原因与方案、总述就绪,技术点一个不列:缺项为空,可以直接提交评估
-	e.must(pm, "PUT", base+"/intake/solution", map[string]any{
-		"completeness": Complete,
-		"summary":      "全部节点线上办理并支持移动端",
-		"lines": []map[string]any{
-			{"key": LineOffline, "reason": "财务要求核对原件", "solution": "发票影像上传"},
-			{"key": LineInterop, "reason": "两套系统从未对接", "solution": "单点登录与结果回写"},
-			{"key": LineMobile, "reason": "商旅平台没有移动端", "solution": "移动待办页承接"},
-		},
-	})
-	if missing := e.intake(pm, pid)["missing"].([]any); len(missing) != 0 {
-		t.Fatalf("技术点为 0 时方案应齐备: %v", missing)
+	if got := dig(v, "asIs", "interop").([]any); len(got) != 0 {
+		t.Fatalf("这条流程不应有不互通节点: %v", got)
 	}
-	rv := e.must(pm, "POST", base+"/reviews", map[string]any{"summary": "没有需要逐项评估的技术点"})
-	rid := rv["id"].(string)
-
-	// CTO 不给任何技术点结论、直接表决通过:进入等终审,总体结论是「通过」
-	got(t, e.must(cto, "POST", "/api/reviews/"+rid+"/decide", map[string]any{"decision": DecisionApprove}), "status", ReviewApproved)
+	e.fillIntake(pm, pid)
+	sk := e.must(pm, "POST", base+"/reviews", map[string]any{"summary": "", "wantCto": false})
+	if sk["skipped"] != true {
+		t.Fatalf("无不互通且全总行、选「不需要」时应跳过 CTO: %+v", sk)
+	}
 	proj := e.project(pm, pid)
 	got(t, proj, "intake", "phase", PhaseFinal)
 	got(t, proj, "intake", "finalPending", true)
-	_, events := e.list(admin, base+"/events")
-	for _, raw := range events {
-		if ev := raw.(map[string]any); ev["kind"] == "review_approved" && dig(ev, "detail", "awaitingFinal") == true &&
-			dig(ev, "detail", "conclusion") != "pass" {
-			t.Fatalf("没有技术点时总体结论应为通过: %+v", ev["detail"])
-		}
+	got(t, proj, "stages", "0", "status", StageInReview) // 方案锁定到终审结束
+	if _, reviews := e.list(admin, base+"/reviews"); len(reviews) != 0 {
+		t.Fatalf("跳过 CTO 时不应起评审: %+v", reviews)
 	}
+	if _, events := e.list(admin, base+"/events"); !hasKind(events, "intake_submitted") {
+		t.Fatalf("跳过 CTO 的提交应记入动态")
+	}
+	if !hasText(e.must(pmo, "GET", "/api/notifications", nil)["list"], "intake_final_pending", "承接方案已提交（未申请 CTO 评估）") {
+		t.Fatalf("PMO 应收到终审待办")
+	}
+	got(t, e.intake(cto, pid), "can", "assess", false)
+	e.fail(pm, "PUT", base+"/intake/solution", map[string]any{"summary": "改"}, 409, "只能在 PM 推进时修改")
+	// 撤回只对起了评审的路径有效:没有评审,无处可撤
+	if _, p := e.list(cto, "/api/reviews/pending"); len(p) != 0 {
+		t.Fatalf("跳过 CTO 时 CTO 不应有待评审: %+v", p)
+	}
+	v = e.finalIntake(pmo, pid, FinalPassed, "方案齐备")
+	got(t, v, "finals", "0", "round", float64(0))
+	got(t, v, "finals", "0", "reviewId", "")
+	got(t, v, "phase", PhaseDone)
+	proj = e.project(pm, pid)
+	got(t, proj, "currentStage", float64(2))
+	got(t, proj, "stages", "0", "status", StageApproved)
+	// 报告里的终审对象如实写:这一单没有经过 CTO 评估
+	if _, _, md := e.raw(admin, base+"/export"); !strings.Contains(md, "直接提交") || strings.Contains(md, "第 0 轮") {
+		t.Fatalf("跳过 CTO 的终审在报告里应写「直接提交」:\n%s", md)
+	}
+
+	// ---- 情形 c:任一节点选了分行实施 → 强制移交 CTO,可行性结论必填 ----
+	pidB, v := e.readyFor(admin, pmo, pm, pmID, "分行落地的流程")
+	baseB := "/api/projects/" + pidB
+	e.fillIntake(pm, pidB)
+	branchKey := dig(v, "lines", "0", "nodes", "0", "key").(string) // 纸质签字
+	e.must(pm, "PUT", baseB+"/intake/solution", map[string]any{"nodes": []map[string]any{
+		{"key": branchKey, "line": LineOffline, "impl": ImplBranch},
+	}})
+	rvB := e.must(pm, "POST", baseB+"/reviews", map[string]any{"summary": "", "wantCto": false})
+	ridB := rvB["id"].(string)
+	if ridB == "" || rvB["skipped"] == true {
+		t.Fatalf("有分行实施节点时必须起评审: %+v", rvB)
+	}
+	// 缺「纸质签字」的可行性结论不能通过;补齐(衔接结论一个没有——这条流程无不互通)后通过
+	e.fail(cto, "POST", "/api/reviews/"+ridB+"/decide", map[string]any{"decision": DecisionApprove}, 400, "可行性结论")
+	got(t, e.must(cto, "POST", "/api/reviews/"+ridB+"/decide", map[string]any{
+		"decision": DecisionApprove, "comment": "各分行本地配置即可",
+		"nodeAnalyses": e.nodeConclusions(cto, pidB),
+	}), "status", ReviewApproved)
+
+	// ---- 情形 e:PMO 终审退回 → PM 改回总行、改选「不需要」→ 重提直接等终审 ----
+	e.finalIntake(pmo, pidB, FinalReturned, "分行落地方式再确认")
+	got(t, e.project(pm, pidB), "intake", "phase", PhaseAdvance)
+	e.must(pm, "PUT", baseB+"/intake/solution", map[string]any{"nodes": []map[string]any{
+		{"key": branchKey, "line": LineOffline, "impl": ImplHQ},
+	}})
+	sk2 := e.must(pm, "POST", baseB+"/reviews", map[string]any{"summary": "", "wantCto": false})
+	if sk2["skipped"] != true {
+		t.Fatalf("重提改选「不需要」时应跳过 CTO: %+v", sk2)
+	}
+	got(t, e.project(pm, pidB), "intake", "phase", PhaseFinal)
+	v = e.finalIntake(pmo, pidB, FinalPassed, "")
+	got(t, v, "finals", "0", "round", float64(0)) // 跳过 CTO 的终审在前(新到旧)
+	got(t, v, "finals", "1", "round", float64(1)) // 退回的那次终审对应第 1 轮评审
+	proj = e.project(pm, pidB)
+	got(t, proj, "currentStage", float64(2))
+
+	// ---- PM 主动要求评估:起评审,但没有逐节点对象——CTO 只给总体意见即可通过 ----
+	pidC, _ := e.readyFor(admin, pmo, pm, pmID, "主动请 CTO 把关的流程")
+	baseC := "/api/projects/" + pidC
+	e.fillIntake(pm, pidC)
+	rvC := e.must(pm, "POST", baseC+"/reviews", map[string]any{"summary": "请整体把关", "wantCto": true})
+	ridC := rvC["id"].(string)
+	if ridC == "" || rvC["skipped"] == true {
+		t.Fatalf("PM 主动要求时应起评审: %+v", rvC)
+	}
+	got(t, e.must(cto, "POST", "/api/reviews/"+ridC+"/decide", map[string]any{
+		"decision": DecisionApprove, "comment": "整体可行",
+	}), "status", ReviewApproved)
+	e.finalIntake(pmo, pidC, FinalPassed, "")
+}
+
+// 存量项目升级(情形 f):旧版写下的线级原因 / 方案与逐节点标注原样保留(收进只读历史),
+// 新的逐节点字段为空——把旧线级原因预填进每个节点的原因框是前端的行为,服务端不做数据搬迁。
+func TestIntakeLegacyPlanData(t *testing.T) {
+	e := newTestEnv(t)
+	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+	pmo, _ := e.createUser(admin, "周琳", RoleViewer)
+	pm, pmID := e.createUser(admin, "陈昊", RolePM)
+	pid := e.readyForIntake(admin, pmo, pm, pmID, "升级前就推进的项目")
+	base := "/api/projects/" + pid
+	sol := base + "/intake/solution"
+
+	// 旧版接口的形状:整线一条原因与方案;节点标注(三态 + 说明)
+	e.must(pm, "PUT", sol, map[string]any{
+		"summary": "旧版写的综合方案总述",
+		"lines":   []map[string]any{{"key": LineOffline, "reason": "旧版整线的原因", "solution": "旧版整线的方案"}},
+	})
+	v := e.intake(pm, pid)
+	offlineKey := dig(v, "lines", "0", "nodes", "0", "key").(string)
+	if _, err := e.st.db.Exec(`INSERT INTO intake_node_plans (project_id, line_key, node_key, status, note, updated_by, updated_at)
+		VALUES ($1, $2, $3, 'planned', '旧版标注', '', now())`, pid, LineOffline, offlineKey); err != nil {
+		t.Fatal(err)
+	}
+	// 升级后:旧数据照常读出,新字段为空
+	v = e.intake(pm, pid)
+	got(t, v, "lines", "0", "reason", "旧版整线的原因")
+	got(t, v, "lines", "0", "solution", "旧版整线的方案")
+	got(t, v, "lines", "0", "nodes", "0", "status", PlanPlanned)
+	got(t, v, "lines", "0", "nodes", "0", "note", "旧版标注")
+	got(t, v, "lines", "0", "nodes", "0", "reason", "")
+	got(t, v, "lines", "0", "nodes", "0", "impl", "")
+	got(t, v, "summary", "旧版写的综合方案总述")
+	// 旧线级接口仍然可用(存量兼容),新接口也可以继续写
+	e.must(pm, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": offlineKey, "line": LineOffline, "reason": "新版逐节点的原因"}}})
+	got(t, e.intake(pm, pid), "lines", "0", "nodes", "0", "reason", "新版逐节点的原因")
 }
 
 // 主负责 PM 的更替,以及最后一名 PM 被移除后项目回到待指派。

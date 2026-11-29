@@ -104,10 +104,10 @@ type Project struct {
 	IntakePassedAt *time.Time      `json:"-"`            // PMO 终审通过、承接完成的时间;为空 = 这个项目没走完过承接(见 intakeLegacy)
 
 	// ---- 完成核准:申请后到 PMO 处形成待办,核准通过才真正标记完成 ----
-	CompletionStatus       string     `json:"completionStatus"`       // "" | pending | approved
-	CompletionRequestedAt  *time.Time `json:"completionRequestedAt"`  // 发起申请的时间
-	CompletionRequestedBy  string     `json:"completionRequestedBy"`  // 发起人(users.id)
-	CompletionNote         string     `json:"completionNote"`         // 申请时附的说明(复盘/收尾情况)
+	CompletionStatus      string     `json:"completionStatus"`      // "" | pending | approved
+	CompletionRequestedAt *time.Time `json:"completionRequestedAt"` // 发起申请的时间
+	CompletionRequestedBy string     `json:"completionRequestedBy"` // 发起人(users.id)
+	CompletionNote        string     `json:"completionNote"`        // 申请时附的说明(复盘/收尾情况)
 
 	tpl []StageTemplate // 立项时的阶段模板快照(scanProject 解析;对外经 Stages 输出)
 }

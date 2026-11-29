@@ -16,25 +16,33 @@ func (e *env) intake(token, pid string) map[string]any {
 	return e.must(token, "GET", "/api/projects/"+pid+"/intake", nil)
 }
 
-// fillIntake 把承接方案填到可以提交评估:流程完整性、综合方案总述、三条推进线的原因与方案,
-// 再录入一个技术点。测试流程(processPayload)三类节点都有,所以三条线都要写。
+// fillIntake 把承接方案填到可以提交:流程完整性确认「结构完整」、写整体线上化方案,并给每个线下与
+// 移动端节点各写一条原因(逐节点)。测试流程(processPayload / travelPayload)三类节点都有,
+// 不互通的节点按规则不写原因。全总行实施;要测分行实施的用例自己再改 impl。
 func (e *env) fillIntake(pm, pid string) {
 	e.t.Helper()
+	v := e.intake(pm, pid)
+	nodes := []map[string]any{}
+	for _, raw := range dig(v, "lines").([]any) {
+		line := dig(raw, "key").(string)
+		if line != LineOffline && line != LineMobile {
+			continue
+		}
+		for _, nd := range dig(raw, "nodes").([]any) {
+			nodes = append(nodes, map[string]any{
+				"key": dig(nd, "key"), "line": line,
+				"reason": "「" + dig(nd, "name").(string) + "」仍是老办法的原因",
+			})
+		}
+	}
 	e.must(pm, "PUT", "/api/projects/"+pid+"/intake/solution", map[string]any{
 		"completeness": Complete, "completenessNote": "退回路径已补全",
 		"summary": "全部节点线上办理、系统互通并支持移动端",
-		"lines": []map[string]any{
-			{"key": LineOffline, "reason": "财务要求核对原件", "solution": "发票影像上传"},
-			{"key": LineInterop, "reason": "两套系统从未对接", "solution": "单点登录与结果回写"},
-			{"key": LineMobile, "reason": "合同系统没有移动端", "solution": "移动待办页承接"},
-		},
-	})
-	e.must(pm, "POST", "/api/projects/"+pid+"/intake/points", map[string]any{
-		"title": "发票影像识别准确率", "line": LineOffline, "note": "上线前用 200 张样本实测",
+		"nodes":   nodes,
 	})
 }
 
-// approveIntake 评审人给项目的每个技术点下「可行」的结论,并表决通过
+// approveIntake 评审人给全部不互通节点与分行实施节点写好结论,并表决通过
 func (e *env) approveIntake(cto, pid, reviewID string) map[string]any {
 	e.t.Helper()
 	return e.approveIntakeWith(cto, pid, reviewID, "")
@@ -44,21 +52,33 @@ func (e *env) approveIntake(cto, pid, reviewID string) map[string]any {
 func (e *env) approveIntakeWith(cto, pid, reviewID, comment string) map[string]any {
 	e.t.Helper()
 	return e.must(cto, "POST", "/api/reviews/"+reviewID+"/decide", map[string]any{
-		"decision": DecisionApprove, "comment": comment, "points": e.feasiblePoints(cto, pid),
+		"decision": DecisionApprove, "comment": comment, "nodeAnalyses": e.nodeConclusions(cto, pid),
 	})
 }
 
-// feasiblePoints 项目的每个技术点各一条「可行」结论
-func (e *env) feasiblePoints(token, pid string) []map[string]any {
+// nodeConclusions 项目的每个不互通节点与每个分行实施节点各一条结论(按情形 b/c 的口径)
+func (e *env) nodeConclusions(token, pid string) []map[string]any {
 	e.t.Helper()
-	points := []map[string]any{}
-	for _, raw := range dig(e.intake(token, pid), "points").([]any) {
-		points = append(points, map[string]any{"pointId": dig(raw, "id"), "verdict": VerdictFeasible})
+	v := e.intake(token, pid)
+	out := []map[string]any{}
+	for _, raw := range dig(v, "asIs", "interop").([]any) {
+		out = append(out, map[string]any{"kind": AnalysisInterop, "nodeKey": dig(raw, "key"), "conclusion": "可以衔接：接口自动同步"})
 	}
-	if len(points) == 0 {
-		e.t.Fatalf("项目此时应至少有一个技术点")
+	seen := map[string]bool{}
+	for _, raw := range dig(v, "lines").([]any) {
+		for _, nd := range dig(raw, "nodes").([]any) {
+			if dig(nd, "impl").(string) != ImplBranch {
+				continue
+			}
+			key := dig(nd, "key").(string)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, map[string]any{"kind": AnalysisBranch, "nodeKey": key, "conclusion": "可行：各分行本地配置"})
+		}
 	}
-	return points
+	return out
 }
 
 // finalIntake 终审人(测试里用管理员兜底)给出终审结论
@@ -163,15 +183,17 @@ func TestIntakeDiagnosisThroughAPI(t *testing.T) {
 		t.Fatalf("三条推进线: %+v", v["lines"])
 	}
 	// JSON 列表字段恒为数组
-	for _, key := range []string{"points", "finals", "missing", "ownLines"} {
+	for _, key := range []string{"points", "finals", "missing", "ownLines", "analyses"} {
 		if _, ok := v[key].([]any); !ok {
 			t.Fatalf("%s 应为数组: %#v", key, v[key])
 		}
 	}
-	// 提交评估前的缺项:与规则一致,按顺序列出(技术点允许 0 个,不在缺项里)
-	want := []string{"还没确认流程是否完整", "「线下节点转线上」还没写原因", "「线下节点转线上」还没写解决方案",
-		"「系统不互通」还没写原因", "「系统不互通」还没写解决方案", "「线上节点移动化」还没写原因", "「线上节点移动化」还没写解决方案",
-		"还没写综合方案总述", "还没评估改造价值", "还没评估复杂度"}
+	// 提交评估前的缺项(2026-11-29 分析简化 v2):完整性、每个线下与移动端节点的原因(逐节点,精确到
+	// 节点;不互通的行程预订按移动端计)、整体方案、价值与复杂度
+	want := []string{"还没确认流程是否完整",
+		"「发票粘贴与签字」的原因", "「部门预算审核」的原因", "「纸质凭证归档」的原因",
+		"「行程预订」的原因", "「借款申请」的原因", "「报销单填写」的原因", "「财务复核」的原因",
+		"还没写整体线上化方案", "还没评估改造价值", "还没评估复杂度"}
 	if missing := v["missing"].([]any); len(missing) != len(want) {
 		t.Fatalf("缺项: %v", missing)
 	} else {

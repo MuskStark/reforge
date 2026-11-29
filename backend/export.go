@@ -40,6 +40,7 @@ var (
 		"item_created": "新建工作项", "item_updated": "修改工作项", "item_status": "变更工作项状态", "item_split": "拆分工作项",
 		"item_deleted": "删除工作项", "comment_added": "发表评论",
 		"intake_triaged": "初级分析", "intake_solution_updated": "更新承接方案", "intake_line_assigned": "指定推进线负责人",
+		"intake_submitted": "提交承接方案", "intake_node_assigned": "交由节点原因", "intake_node_analyzed": "逐节点技术分析",
 		"intake_point_added": "新增技术点", "intake_point_updated": "修改技术点", "intake_point_deleted": "删除技术点",
 		"intake_assessed": "评估技术点", "intake_final_passed": "PMO 终审通过", "intake_final_returned": "PMO 终审退回",
 		"completion_requested": "申请标记完成", "completion_approved": "PMO 核准完成", "completion_rejected": "PMO 退回完成申请",
@@ -192,9 +193,10 @@ type projectExport struct {
 	Comments    []*Comment        `json:"comments"`
 	Versions    []*ProcessVersion `json:"versions"`
 	Events      []Event           `json:"events"`
-	// 需求承接:完整视图,以及历次评审里各位评审人对技术点的结论;没有承接阶段的项目两者皆为 null
-	Intake            *IntakeView              `json:"intake"`
-	IntakeAssessments []intakeAssessmentExport `json:"intakeAssessments"`
+	// 需求承接:完整视图,以及历次评审里各位评审人对技术点与节点的结论;没有承接阶段的项目皆为 null
+	Intake             *IntakeView                `json:"intake"`
+	IntakeAssessments  []intakeAssessmentExport   `json:"intakeAssessments"`
+	IntakeNodeAnalyses []intakeNodeAnalysisExport `json:"intakeNodeAnalyses"`
 }
 
 func (s *postgresStore) handleExportProject(w http.ResponseWriter, r *http.Request) {
@@ -319,6 +321,9 @@ func (s *postgresStore) collectExport(r *http.Request, id string, pr *Project) (
 	}
 	if ex.Intake != nil {
 		if ex.IntakeAssessments, err = intakeAssessmentsOf(ctx, s.db, id); err != nil {
+			return nil, err
+		}
+		if ex.IntakeNodeAnalyses, err = intakeNodeAnalysesOf(ctx, s.db, id); err != nil {
 			return nil, err
 		}
 	}
@@ -727,13 +732,23 @@ func describeEvent(ex *projectExport, e Event) string {
 	case "intake_assessed":
 		return round + "，给出 " + itoa(num("count")) + " 个技术点的结论"
 	case "intake_final_passed", "intake_final_returned":
-		s := finalLabel(str("decision")) + " · " + round + "评估"
+		object := round + "评估"
+		if num("round") == 0 {
+			object = "承接方案（直接提交）" // 跳过 CTO 的路径没有评审单
+		}
+		s := finalLabel(str("decision")) + " · " + object
 		if x := str("note"); x != "" {
 			s += "：" + x
 		}
 		return s
 	case "intake_line_assigned":
 		return "推进线「" + str("lineTitle") + "」交给 " + str("user") + " 负责"
+	case "intake_submitted":
+		return "整体流程与承接方案已交 PMO 终审（未申请 CTO 评估）"
+	case "intake_node_assigned":
+		return "节点「" + str("nodeName") + "」的原因交给 " + str("user") + " 分析"
+	case "intake_node_analyzed":
+		return round + "，给 " + itoa(num("count")) + " 个节点写了衔接 / 可行性结论"
 	case "cto_support_requested":
 		return str("note")
 	case "cto_support_joined":

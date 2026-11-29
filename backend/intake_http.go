@@ -260,9 +260,9 @@ func (s *postgresStore) handleIntakeTriage(w http.ResponseWriter, r *http.Reques
 
 // ---- PM 的承接方案 ----
 
-// handleIntakeSolution PUT /api/projects/{id}/intake/solution —— 承接方案:流程是否完整、综合方案总述、
-// 三条推进线的原因 / 解决方案 / 负责人,以及逐节点的处理状态。只传要改的部分。
-// PM、CTO、管理员能改全部;某条推进线的负责人(项目里的成员)能改自己那一条。只能在 PM 推进时修改。
+// handleIntakeSolution PUT /api/projects/{id}/intake/solution —— 承接方案:流程是否完整、整体线上化方案,
+// 逐节点的原因 / 实施方式 / 交由(按节点粒度,同一节点跨线只算一份),以及旧版的三条推进线(存量兼容,不再必填)。
+// PM、CTO、管理员能改全部;被交由的经办只能改自己节点的原因。只能在 PM 推进时修改。
 func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Request) {
 	a, ok := currentActor(w, r, s)
 	if !ok {
@@ -275,10 +275,11 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 		OwnerID  *string `json:"ownerId"`
 	}
 	type nodeIn struct {
-		Key    string  `json:"key"`
-		Line   string  `json:"line"`
-		Status string  `json:"status"`
-		Note   *string `json:"note"`
+		Key        string  `json:"key"`
+		Line       string  `json:"line"`
+		Reason     *string `json:"reason"`
+		Impl       *string `json:"impl"`
+		AssigneeID *string `json:"assigneeId"`
 	}
 	var body struct {
 		Completeness     *string  `json:"completeness"`
@@ -312,25 +313,29 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 		seenLine[l.Key] = true
 	}
 	if len(body.Nodes) > maxIntakeNodes {
-		writeError(w, http.StatusBadRequest, "一次最多修改 "+itoa(maxIntakeNodes)+" 个节点的处理状态")
+		writeError(w, http.StatusBadRequest, "一次最多修改 "+itoa(maxIntakeNodes)+" 个节点")
 		return
 	}
+	// 同一个节点在同一笔请求里只出现一次(实施方式与交由都是节点属性)
 	seenNode := map[string]bool{}
 	for _, n := range body.Nodes {
 		if !validIntakeLines[n.Line] {
 			writeError(w, http.StatusBadRequest, "节点所属的推进线不合法")
 			return
 		}
-		if !validPlanStatuses[n.Status] {
-			writeError(w, http.StatusBadRequest, "节点的处理状态不合法")
+		if n.Key == "" || seenNode[n.Key] {
+			writeError(w, http.StatusBadRequest, "同一个节点只能出现一次")
 			return
 		}
-		k := n.Line + "/" + n.Key
-		if n.Key == "" || seenNode[k] {
-			writeError(w, http.StatusBadRequest, "同一个节点的处理状态只能出现一次")
+		seenNode[n.Key] = true
+		if n.Impl != nil && !validImpls[*n.Impl] {
+			writeError(w, http.StatusBadRequest, "实施方式只能是总行实施或分行实施")
 			return
 		}
-		seenNode[k] = true
+		if n.Reason != nil {
+			t := trimRunes(*n.Reason, maxIntakeText)
+			n.Reason = &t
+		}
 	}
 	err := s.withProjectLock(r.Context(), pathID(r), func(tx *sql.Tx, pr *Project, stages []ProjectStage) error {
 		ctx := r.Context()
@@ -341,7 +346,7 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 		if _, err := intakeContextTx(pr); err != nil {
 			return err
 		}
-		// 权限:整体字段与总述要能管理项目;推进线与节点,管理者或该线的负责人。
+		// 权限:整体字段与方案要能管理项目;逐节点的数据,管理者或被交由的经办(只能改自己节点的原因)。
 		// 权限校验先于状态校验——与项目里其他接口一致
 		global := body.Completeness != nil || body.CompletenessNote != nil || body.Summary != nil
 		lines, err := loadLinesTx(ctx, tx, pr.ID)
@@ -361,15 +366,10 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 				return noPermission()
 			}
 		}
-		for _, n := range body.Nodes {
-			if !c.manage() && !owns(n.Line) {
-				return noPermission()
-			}
-		}
 		if stages[0].Status != StageInProgress {
 			return conflict("承接方案只能在 PM 推进时修改；评估进行中请先撤回评审")
 		}
-		// 负责人必须是项目的参与成员;节点必须确实在立项时的诊断结果里(已被消除的不能再标)
+		// 节点必须确实在立项时的诊断结果里(已被消除的不能再标);交由对象必须是项目的参与成员
 		asIs, _, err := asIsStepsTx(ctx, tx, pr.ID)
 		if err != nil {
 			return err
@@ -382,9 +382,31 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 				known[key][ref.Key] = true
 			}
 		}
+		merged, err := loadNodePlansTx(ctx, tx, pr.ID)
+		if err != nil {
+			return err
+		}
 		for _, n := range body.Nodes {
 			if !known[n.Line][n.Key] {
 				return badRequest("有节点不在「" + intakeLineTitle(n.Line) + "」的诊断结果里（可能已被消除），请刷新后重试")
+			}
+			if c.manage() || owns(n.Line) {
+				continue
+			}
+			// 被交由的经办:只能改自己节点的原因,实施方式与换人都归 PM
+			if n.Impl != nil || n.AssigneeID != nil || merged[n.Key].AssigneeID != a.ID {
+				return noPermission()
+			}
+		}
+		for _, n := range body.Nodes {
+			if n.AssigneeID != nil && *n.AssigneeID != "" {
+				ok, err := isProjectMemberTx(ctx, tx, pr.ID, *n.AssigneeID)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return badRequest("「交由」的对象必须是项目的参与成员（PM / BH / TH）")
+				}
 			}
 		}
 		for _, l := range body.Lines {
@@ -404,7 +426,7 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 				return err
 			}
 			if body.Summary != nil {
-				changed = append(changed, "综合方案总述")
+				changed = append(changed, "整体线上化方案")
 			}
 			if body.Completeness != nil || body.CompletenessNote != nil {
 				changed = append(changed, "流程是否完整")
@@ -434,13 +456,54 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 				}
 			}
 		}
+		// 逐节点的写入:原因、实施方式、交由。换了交由的人要通知,动态里也记一笔
+		nodeNames := nodeNames(diag, func() []string {
+			keys := make([]string, 0, len(body.Nodes))
+			for _, n := range body.Nodes {
+				keys = append(keys, n.Key)
+			}
+			return keys
+		}())
+		reasons, impls, assignees := 0, 0, 0
 		for _, n := range body.Nodes {
-			if err := savePlanTx(ctx, tx, pr.ID, n.Line, n.Key, n.Status, n.Note, a.ID); err != nil {
+			if err := saveNodeTx(ctx, tx, pr.ID, n.Line, n.Key, n.Reason, n.Impl, n.AssigneeID, a.ID); err != nil {
 				return err
 			}
+			if n.Reason != nil {
+				reasons++
+			}
+			if n.Impl != nil {
+				impls++
+			}
+			if n.AssigneeID != nil {
+				assignees++
+			}
+			after := deref(n.AssigneeID)
+			if after != "" && after != merged[n.Key].AssigneeID && after != a.ID {
+				name := nodeNames[n.Key]
+				var who string
+				if err := tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = $1`, after).Scan(&who); err != nil {
+					return err
+				}
+				if err := addEventTx(ctx, tx, pr.ID, "intake", "", a, "intake_node_assigned", map[string]any{
+					"nodeKey": n.Key, "nodeName": name, "user": who, "userId": after,
+				}); err != nil {
+					return err
+				}
+				if err := notifyTx(ctx, tx, after, "intake_node_assigned", pr.ID, "", "",
+					"「"+pr.Name+"」的节点「"+name+"」的原因交给你分析", "intake_node_assigned:"+pr.ID+":"+n.Key+":"+after+":"+timeNowKey()); err != nil {
+					return err
+				}
+			}
 		}
-		if len(body.Nodes) > 0 {
-			changed = append(changed, "节点处理状态 ×"+itoa(len(body.Nodes)))
+		if reasons > 0 {
+			changed = append(changed, "节点原因 ×"+itoa(reasons))
+		}
+		if impls > 0 {
+			changed = append(changed, "实施方式 ×"+itoa(impls))
+		}
+		if assignees > 0 {
+			changed = append(changed, "节点交由 ×"+itoa(assignees))
 		}
 		if len(changed) == 0 {
 			return nil

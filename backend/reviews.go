@@ -213,7 +213,8 @@ func advanceAfterApprovalTx(ctx context.Context, tx *sql.Tx, pr *Project, stages
 // ---- 关卡引擎 ----
 
 // submitReviewTx 提交当前阶段的评审。调用方已持有项目行锁。
-func submitReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []ProjectStage, a *actor, c caps, summary string) (*GateReview, error) {
+// 需求承接阶段:没有强制移交的情形且 PM 不需要技术支持时,不起评审(wantCto=false),返回 (nil, nil)。
+func submitReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []ProjectStage, a *actor, c caps, summary string, wantCto bool) (*GateReview, error) {
 	if pr.Status != ProjActive {
 		return nil, badRequest("项目不在进行中，无法提交评审")
 	}
@@ -231,21 +232,33 @@ func submitReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []Proje
 	if cur.Status != StageInProgress {
 		return nil, conflict("当前阶段不在进行中（已在评审或已通过）")
 	}
-	// 需求承接阶段:准入条件是承接方案齐备(流程完整性、三条推进线的原因与方案、总述;技术点允许 0 个),
-	// 代替模板里的必交付物——它们已由结构化的承接方案满足,提交时一并记为完成(见 satisfyRequiredTx)
+	// 需求承接阶段:准入条件是承接方案齐备(流程完整性确认「结构完整」、逐节点的原因、整体方案;
+	// 技术点机制已退场),代替模板里的必交付物——它们已由结构化的承接方案满足,提交时一并记为完成(见 satisfyRequiredTx)。
+	// 存在系统不互通节点、或有节点选了分行实施时必须移交 CTO;PM 也可以主动要求评估
 	intake := false
+	ctoLocked := false
 	if st, ok := pr.intakeStage(); ok && st.Seq == cur.Seq {
 		intake = true
 		asIs, _, err := asIsStepsTx(ctx, tx, pr.ID)
 		if err != nil {
 			return nil, err
 		}
+		diag := Diagnose(asIs)
 		problems, err := intakeMissingTx(ctx, tx, pr, asIs)
 		if err != nil {
 			return nil, err
 		}
 		if len(problems) > 0 {
 			return nil, badRequest("承接方案还不完整：" + strings.Join(problems, "；"))
+		}
+		merged, err := loadNodePlansTx(ctx, tx, pr.ID)
+		if err != nil {
+			return nil, err
+		}
+		ctoLocked = len(diag.Interop) > 0 || len(branchNodeKeys(diag, merged)) > 0
+		if !ctoLocked && !wantCto {
+			// 跳过 CTO:不起评审,直接进入等 PMO 终审
+			return nil, awaitFinalWithoutReviewTx(ctx, tx, pr, st, a)
 		}
 	} else {
 		missing, err := missingRequiredTx(ctx, tx, pr.ID, cur.Seq)
@@ -302,10 +315,14 @@ func submitReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []Proje
 	}); err != nil {
 		return nil, err
 	}
-	// 需求承接阶段的 G1 是逐项的技术可行性评估,通知里直接说清楚要做什么
+	// 需求承接阶段的 G1 是技术可行性评估,通知里直接说清楚要做什么:有逐节点对象(不互通 / 分行)时
+	// 请 CTO 逐节点分析,PM 主动要求而没有逐节点对象时只做整体评估
 	title := "「" + pr.Name + "」提交了 " + t.Gate + "，请你评审"
 	if intake {
-		title = "「" + pr.Name + "」提交了技术可行性评估，请你逐项评估"
+		title = "「" + pr.Name + "」提交了承接方案，请你逐节点分析"
+		if !ctoLocked {
+			title = "「" + pr.Name + "」提交了承接方案，请你评估"
+		}
 	}
 	if err := notifyManyTx(ctx, tx, userIDs(reviewers), "review_submitted", pr.ID, "", rv.ID, title, "review:"+rv.ID); err != nil {
 		return nil, err

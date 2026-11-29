@@ -45,8 +45,10 @@ func (s *postgresStore) projectOfReview(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *postgresStore) handleSubmitReview(w http.ResponseWriter, r *http.Request) {
+	// 需求承接:wantCto = PM 主动要求 CTO 评估(诊断存在不互通或分行实施节点时强制为 true,与请求无关)
 	var body struct {
 		Summary string `json:"summary"`
+		WantCto bool   `json:"wantCto"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "请求数据格式不正确")
@@ -55,20 +57,26 @@ func (s *postgresStore) handleSubmitReview(w http.ResponseWriter, r *http.Reques
 	var out *GateReview
 	if !s.inProjectLock(w, r, pathID(r), func(ctx context.Context, tx *sql.Tx, pr *Project, stages []ProjectStage, a *actor, c caps) error {
 		var err error
-		out, err = submitReviewTx(ctx, tx, pr, stages, a, c, trimRunes(body.Summary, 2000))
+		out, err = submitReviewTx(ctx, tx, pr, stages, a, c, trimRunes(body.Summary, 2000), body.WantCto)
 		return err
 	}) {
+		return
+	}
+	// 跳过 CTO 的提交没有评审单:告诉前端这次提交直接进入等终审
+	if out == nil {
+		writeJSON(w, http.StatusOK, map[string]bool{"skipped": true})
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *postgresStore) handleDecideReview(w http.ResponseWriter, r *http.Request) {
-	// 技术可行性评估可以在表决的同一笔请求里带上各技术点的结论,先存结论再表决
+	// 技术可行性评估可以在表决的同一笔请求里带上各技术点 / 各节点的结论,先存结论再表决
 	var body struct {
-		Decision string            `json:"decision"`
-		Comment  string            `json:"comment"`
-		Points   []assessmentInput `json:"points"`
+		Decision     string              `json:"decision"`
+		Comment      string              `json:"comment"`
+		Points       []assessmentInput   `json:"points"`
+		NodeAnalyses []nodeAnalysisInput `json:"nodeAnalyses"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "请求数据格式不正确")
@@ -81,8 +89,8 @@ func (s *postgresStore) handleDecideReview(w http.ResponseWriter, r *http.Reques
 	reviewID := pathID(r)
 	outcome := ""
 	if !s.inProjectLock(w, r, projectID, func(ctx context.Context, tx *sql.Tx, pr *Project, stages []ProjectStage, a *actor, c caps) error {
-		// 需求承接的技术可行性评估:表决的同一笔请求里可以带上各技术点的结论。先判资格——权限校验先于
-		// 状态校验,无权的人拿不到评估的内容;再存结论、核对是否齐备。表决本身仍走 decideReviewTx
+		// 需求承接的技术可行性评估:表决的同一笔请求里可以带上各技术点与各节点的结论。先判资格——权限校验
+		// 先于状态校验,无权的人拿不到评估的内容;再存结论、核对是否齐备。表决本身仍走 decideReviewTx
 		if st, ok := pr.intakeStage(); ok && currentStageOfIs(pr, stages, st.Seq) {
 			rv, err := reviewAccessTx(ctx, tx, pr, reviewID, a, c)
 			if err != nil {
@@ -98,18 +106,27 @@ func (s *postgresStore) handleDecideReview(w http.ResponseWriter, r *http.Reques
 			if err := saveAssessmentsTx(ctx, tx, pr, rv, a, c, body.Points); err != nil {
 				return err
 			}
-			// 要通过,每个技术点都得有结论:附条件的写明条件,不可行的给出替代方案
+			if err := saveNodeAnalysesTx(ctx, tx, pr, rv, a, c, body.NodeAnalyses); err != nil {
+				return err
+			}
+			// 要通过:这一轮里每个不互通节点与每个分行实施的节点都得有这位评审人的结论;
+			// 存量的技术点(评审开始时已存在)仍按老规矩逐个下结论
 			if body.Decision == DecisionApprove && a.ID != "" {
-				problem, err := assessmentProblemTx(ctx, tx, pr.ID, reviewID, a.ID)
-				if err != nil {
+				if problem, err := nodeAnalysisProblemTx(ctx, tx, pr, reviewID, a.ID); err != nil {
 					return err
+				} else if problem != "" {
+					return badRequest("还不能通过：" + problem)
 				}
-				if problem != "" {
+				if problem, err := assessmentProblemTx(ctx, tx, pr.ID, reviewID, a.ID); err != nil {
+					return err
+				} else if problem != "" {
 					return badRequest("还不能通过：" + problem)
 				}
 			}
 		} else if len(body.Points) > 0 {
 			return badRequest("只有技术可行性评估可以给技术点下结论")
+		} else if len(body.NodeAnalyses) > 0 {
+			return badRequest("只有技术可行性评估可以给节点下结论")
 		}
 		var err error
 		outcome, err = decideReviewTx(ctx, tx, pr, stages, reviewID, a, c, body.Decision, trimRunes(body.Comment, 2000))

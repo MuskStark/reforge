@@ -22,6 +22,40 @@ type intakeAssessmentExport struct {
 	DecidedAt time.Time `json:"decidedAt"`
 }
 
+// intakeNodeAnalysisExport 逐节点结论在某一轮评审里的记录(按轮次与节点顺序)
+type intakeNodeAnalysisExport struct {
+	Round      int       `json:"round"`
+	Kind       string    `json:"kind"`
+	NodeKey    string    `json:"nodeKey"`
+	UserName   string    `json:"userName"`
+	Conclusion string    `json:"conclusion"`
+	DecidedAt  time.Time `json:"decidedAt"`
+}
+
+// intakeNodeAnalysesOf 历次评审里各位评审人的逐节点结论(衔接 / 可行性)
+func intakeNodeAnalysesOf(ctx context.Context, q runner, projectID string) ([]intakeNodeAnalysisExport, error) {
+	out := []intakeNodeAnalysisExport{}
+	rows, err := q.QueryContext(ctx, `SELECT r.round, a.kind, a.node_key,
+		COALESCE(NULLIF(u.display_name, ''), u.username, ''), a.conclusion, a.decided_at
+		FROM intake_node_analyses a
+		JOIN gate_reviews r ON r.id = a.review_id
+		LEFT JOIN users u ON u.id = a.user_id
+		WHERE r.project_id = $1
+		ORDER BY r.round, r.submitted_at, a.kind, a.node_key, a.decided_at`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var a intakeNodeAnalysisExport
+		if err := rows.Scan(&a.Round, &a.Kind, &a.NodeKey, &a.UserName, &a.Conclusion, &a.DecidedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 // intakeAssessmentsOf 历次评审里各位评审人对技术点的结论(按轮次与录入顺序)
 func intakeAssessmentsOf(ctx context.Context, q runner, projectID string) ([]intakeAssessmentExport, error) {
 	out := []intakeAssessmentExport{}
@@ -77,7 +111,7 @@ func completenessText(status, note string) string {
 	return head
 }
 
-// nodeText 诊断出的一个节点在报告里的写法:第几步、名称、会签方、处理状态与说明
+// nodeText 诊断出的一个节点在报告里的写法:第几步、名称、会签方、实施方式、逐节点原因与说明
 func nodeText(n NodeView) string {
 	s := "第" + itoa(n.Step) + "步 " + n.Name
 	if n.Path != "" {
@@ -89,11 +123,17 @@ func nodeText(n NodeView) string {
 	if n.From != "" {
 		s += " · 与「" + n.From + "」不互通"
 	}
+	if n.Impl == ImplBranch {
+		s += "〔分行实施〕"
+	}
 	switch n.Status {
 	case PlanPlanned:
 		s += "〔方案已定〕"
 	case PlanNa:
 		s += "〔无需处理〕"
+	}
+	if strings.TrimSpace(n.Reason) != "" {
+		s += "：原因 " + mdCell(n.Reason)
 	}
 	if strings.TrimSpace(n.Note) != "" {
 		s += "：" + mdCell(n.Note)
@@ -161,7 +201,8 @@ func intakeSectionMarkdown(ex *projectExport) string {
 		fmt.Fprintf(&b, "**综合方案总述**：%s\n\n", s)
 	}
 
-	b.WriteString("三条推进线按解决顺序推进：先把线下节点转为线上，再打通系统互通，最后做线上节点的移动化。\n\n")
+	b.WriteString("三条推进线按解决顺序推进：先把线下节点转为线上，再打通系统互通，最后做线上节点的移动化。")
+	b.WriteString("原因逐节点记录（每个线下节点、每个不支持移动端的节点各写各的），实施方式按节点选总行或分行；系统不互通的节点由 CTO 给衔接结论。\n\n")
 	rows := [][]string{}
 	for i, l := range v.Lines {
 		nodes := []string{}
@@ -177,26 +218,49 @@ func intakeSectionMarkdown(ex *projectExport) string {
 	b.WriteString(mdTable([]string{"顺序", "推进线", "诊断出的节点", "原因", "解决方案", "负责人"}, rows))
 	b.WriteString("\n")
 
-	if len(v.Points) > 0 || len(ex.IntakeAssessments) > 0 {
-		b.WriteString("### 技术点与技术可行性评估\n\n")
-		if len(v.Points) > 0 {
-			prows := [][]string{}
-			for _, pt := range v.Points {
-				prows = append(prows, []string{intakeMark(pt.Line), mdCell(pt.Title), orDash(mdText(pt.Note, maxIntakeNote)), orDash(pt.CreatedByName)})
+	if len(v.Points) > 0 || len(ex.IntakeAssessments) > 0 || len(ex.IntakeNodeAnalyses) > 0 {
+		if len(ex.IntakeNodeAnalyses) > 0 {
+			names := map[string]string{}
+			for _, line := range intakeLineKeys {
+				for _, ref := range v.AsIs.refs(line) {
+					if _, ok := names[ref.Key]; !ok {
+						names[ref.Key] = ref.Name
+					}
+				}
 			}
-			b.WriteString(mdTable([]string{"推进线", "技术点", "说明", "提出人"}, prows))
+			b.WriteString("### CTO 逐节点分析\n\n")
+			nrows := [][]string{}
+			for _, a := range ex.IntakeNodeAnalyses {
+				kind := "系统不互通 · 衔接结论"
+				if a.Kind == AnalysisBranch {
+					kind = "分行实施 · 可行性结论"
+				}
+				nrows = append(nrows, []string{"第 " + itoa(a.Round) + " 轮", kind, mdCell(names[a.NodeKey]), mdCell(a.UserName), orDash(mdCell(a.Conclusion))})
+			}
+			b.WriteString(mdTable([]string{"轮次", "类别", "节点", "评估人", "结论"}, nrows))
 			b.WriteString("\n")
 		}
-		if len(ex.IntakeAssessments) > 0 {
-			arows := [][]string{}
-			for _, a := range ex.IntakeAssessments {
-				arows = append(arows, []string{"第 " + itoa(a.Round) + " 轮", intakeMark(a.Line), mdCell(a.Title),
-					mdCell(a.UserName), verdictLabel(a.Verdict), orDash(mdCell(a.Note))})
+		if len(v.Points) > 0 || len(ex.IntakeAssessments) > 0 {
+			b.WriteString("### 技术点与技术可行性评估\n\n")
+			if len(v.Points) > 0 {
+				prows := [][]string{}
+				for _, pt := range v.Points {
+					prows = append(prows, []string{intakeMark(pt.Line), mdCell(pt.Title), orDash(mdText(pt.Note, maxIntakeNote)), orDash(pt.CreatedByName)})
+				}
+				b.WriteString(mdTable([]string{"推进线", "技术点", "说明", "提出人"}, prows))
+				b.WriteString("\n")
 			}
-			b.WriteString(mdTable([]string{"轮次", "推进线", "技术点", "评估人", "结论", "条件 / 替代方案"}, arows))
-			b.WriteString("\n")
-		} else {
-			b.WriteString("还没有给出任何结论。\n\n")
+			if len(ex.IntakeAssessments) > 0 {
+				arows := [][]string{}
+				for _, a := range ex.IntakeAssessments {
+					arows = append(arows, []string{"第 " + itoa(a.Round) + " 轮", intakeMark(a.Line), mdCell(a.Title),
+						mdCell(a.UserName), verdictLabel(a.Verdict), orDash(mdCell(a.Note))})
+				}
+				b.WriteString(mdTable([]string{"轮次", "推进线", "技术点", "评估人", "结论", "条件 / 替代方案"}, arows))
+				b.WriteString("\n")
+			} else {
+				b.WriteString("还没有给出任何结论。\n\n")
+			}
 		}
 	}
 
@@ -204,8 +268,12 @@ func intakeSectionMarkdown(ex *projectExport) string {
 		b.WriteString("### PMO 终审\n\n")
 		frows := [][]string{}
 		for _, f := range v.Finals {
+			object := "第 " + itoa(f.Round) + " 轮评估"
+			if f.Round == 0 {
+				object = "承接方案（直接提交）"
+			}
 			frows = append(frows, []string{f.DecidedAt.Local().Format("2006-01-02 15:04"), mdCell(f.DecidedByName),
-				finalLabel(f.Decision), "第 " + itoa(f.Round) + " 轮评估", orDash(mdCell(f.Note))})
+				finalLabel(f.Decision), object, orDash(mdCell(f.Note))})
 		}
 		b.WriteString(mdTable([]string{"时间", "终审人", "结论", "终审对象", "意见"}, frows))
 		b.WriteString("\n")

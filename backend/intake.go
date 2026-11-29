@@ -36,11 +36,23 @@ const (
 
 var intakeLineKeys = []string{LineOffline, LineInterop, LineMobile}
 
-// 节点的处理状态
+// 节点的处理状态(2026-11-29 精简后不再写新值,只保留存量数据)
 const (
 	PlanPending = "pending" // 待定
 	PlanPlanned = "planned" // 方案已定
 	PlanNa      = "na"      // 无需处理
+)
+
+// 节点的实施方式:总行统一实施,或分行各自实施(选分行的必须移交 CTO)
+const (
+	ImplHQ     = "hq"     // 总行实施(默认)
+	ImplBranch = "branch" // 分行实施
+)
+
+// CTO 逐节点结论的两类
+const (
+	AnalysisInterop = "interop" // 系统不互通 · 衔接结论
+	AnalysisBranch  = "branch"  // 分行实施 · 可行性结论
 )
 
 // 评审人对技术点的结论
@@ -87,7 +99,8 @@ const (
 
 var (
 	validIntakeLines    = map[string]bool{LineOffline: true, LineInterop: true, LineMobile: true}
-	validPlanStatuses   = map[string]bool{PlanPending: true, PlanPlanned: true, PlanNa: true}
+	validImpls          = map[string]bool{ImplHQ: true, ImplBranch: true}
+	validAnalysisKinds  = map[string]bool{AnalysisInterop: true, AnalysisBranch: true}
 	validVerdicts       = map[string]bool{VerdictFeasible: true, VerdictConditional: true, VerdictInfeasible: true}
 	validFinalDecisions = map[string]bool{FinalPassed: true, FinalPassedNotes: true, FinalReturned: true}
 )
@@ -272,13 +285,30 @@ func parseSupport(raw []byte) CtoSupport {
 	return CtoSupport{Status: SupportNone}
 }
 
-// NodeView 诊断出的节点 + 承接方案里对它的处理状态
+// NodeView 诊断出的节点 + 承接方案里对它的处理。
+// Reason / Impl / Assignee 是逐节点的数据,按 node_key 跨线去重后填进每条线的同名节点(同一节点
+// 计入两类时,两处视图里的值相同);Status / Note 是 2026-11-29 精简前的标注,只保留存量。
 type NodeView struct {
 	NodeRef
 	Status        string     `json:"status"`
 	Note          string     `json:"note"`
+	Reason        string     `json:"reason"`
+	Impl          string     `json:"impl"`
+	AssigneeID    string     `json:"assigneeId"`
+	AssigneeName  string     `json:"assigneeName"`
 	UpdatedByName string     `json:"updatedByName"`
 	UpdatedAt     *time.Time `json:"updatedAt"`
+}
+
+// NodeAnalysis CTO 对一个节点的分析结论:系统不互通节点给衔接结论,分行实施的节点给可行性结论。
+// 每一轮评审、每位评审人各一份;结论交回后由 PM 跟进实施上线。
+type NodeAnalysis struct {
+	Kind       string    `json:"kind"` // interop | branch
+	NodeKey    string    `json:"nodeKey"`
+	UserID     string    `json:"userId"`
+	UserName   string    `json:"userName"`
+	Conclusion string    `json:"conclusion"`
+	DecidedAt  time.Time `json:"decidedAt"`
 }
 
 // LineView 一条推进线:自动诊断出的节点、原因、解决方案与负责人
@@ -372,8 +402,10 @@ type IntakeView struct {
 	Summary          string         `json:"summary"`
 	Lines            []LineView     `json:"lines"`
 	Points           []*IntakePoint `json:"points"`
-	Finals           []*IntakeFinal `json:"finals"`
-	CtoSupport       CtoSupport     `json:"ctoSupport"`
+	// 最近一轮评审里各位评审人的逐节点结论(没有评审、或这一轮还没人写时为空)
+	Analyses   []NodeAnalysis `json:"analyses"`
+	Finals     []*IntakeFinal `json:"finals"`
+	CtoSupport CtoSupport     `json:"ctoSupport"`
 	// 提交评估前还差什么(与服务端提交时的校验同一份规则)
 	Missing []string `json:"missing"`
 	// 当前登录人是哪几条推进线的负责人(能改自己那一条的原因、方案与节点状态)
@@ -469,4 +501,39 @@ func intakeLineTitle(line string) string {
 		return "线上节点移动化"
 	}
 	return line
+}
+
+// branchNodeKeys 选了分行实施的节点(按诊断顺序去重;实施方式是节点属性,同一节点跨线只算一份)。
+// 返回的是节点标识,配合 nodeNames 拿显示名。
+func branchNodeKeys(d Diagnosis, plans map[string]NodePlan) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, line := range []string{LineOffline, LineMobile, LineInterop} {
+		for _, ref := range d.refs(line) {
+			if !seen[ref.Key] && plans[ref.Key].Impl == ImplBranch {
+				seen[ref.Key] = true
+				out = append(out, ref.Key)
+			}
+		}
+	}
+	return out
+}
+
+// nodeNames 一组节点标识 → 显示名(以诊断里第一次出现的名字为准;不在诊断里跳过)
+func nodeNames(d Diagnosis, keys []string) map[string]string {
+	out := map[string]string{}
+	for _, line := range intakeLineKeys {
+		for _, ref := range d.refs(line) {
+			if _, ok := out[ref.Key]; !ok {
+				out[ref.Key] = ref.Name
+			}
+		}
+	}
+	names := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if n := out[k]; n != "" {
+			names[k] = n
+		}
+	}
+	return names
 }

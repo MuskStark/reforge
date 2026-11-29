@@ -386,7 +386,7 @@ func TestNotifyChannelsDelivery(t *testing.T) {
 	e.submit(pm, pid, "请立项")
 	deliver()
 	got := inbox()
-	if len(got) != 4 || strings.Count(got[3], "提交了技术可行性评估") != 1 || !strings.Contains(got[3], "报销流程") {
+	if len(got) != 4 || strings.Count(got[3], "提交了承接方案") != 1 || !strings.Contains(got[3], "报销流程") {
 		t.Fatalf("发给两位 CTO 的同一通知在群里应只有一行: %v", got)
 	}
 	// 停用渠道后不再转发(评估通过、等终审、终审通过这几条都不该发出去)
@@ -591,10 +591,10 @@ func TestExportAndDeleteProcess(t *testing.T) {
 	for _, want := range []string{
 		"## 需求承接", "承接完成", "结构完整：退回路径已补全", "全部节点线上办理、系统互通并支持移动端",
 		"线下节点 1、系统不互通节点 1、无法实现移动端节点 1；当前工作副本：1、1、1",
-		"第一优先 | 线下节点转线上 | 第4步 纸质归档 |",
+		"第一优先 | 线下节点转线上 | 第4步 纸质归档：原因", // 逐节点的原因写进节点的条目里
 		"第二优先 | 系统不互通 | 第3步 归档 · OA · 与「财务共享平台、合同系统」不互通 |",
-		"第三优先 | 线上节点移动化 | 第2步 合同会签（法务部） · 合同系统 |",
-		"发票影像识别准确率", "| 张技术 | 可行 |", "有保留通过", "电子签章服务的预算落实后复核",
+		"第三优先 | 线上节点移动化 | 第2步 合同会签（法务部） · 合同系统：原因",
+		"### CTO 逐节点分析", "可以衔接：接口自动同步", "有保留通过", "电子签章服务的预算落实后复核",
 	} {
 		if !strings.Contains(section, want) {
 			t.Errorf("报告的「需求承接」应包含 %q:\n%s", want, section)
@@ -644,9 +644,10 @@ func TestExportAndDeleteProcess(t *testing.T) {
 		t.Fatalf("JSON 导出不符: %+v", j)
 	}
 	if dig(j, "intake", "phase") != PhaseDone || len(dig(j, "intake", "lines").([]any)) != 3 ||
-		len(dig(j, "intake", "points").([]any)) != 1 || dig(j, "intake", "points", "0", "assessments", "0", "verdict") != VerdictFeasible ||
+		len(dig(j, "intake", "analyses").([]any)) != 1 || dig(j, "intake", "analyses", "0", "kind") != AnalysisInterop ||
+		len(dig(j, "intake", "points").([]any)) != 0 || // 技术点机制已退场:新方案不录技术点
 		len(dig(j, "intake", "finals").([]any)) != 1 || dig(j, "intake", "finals", "0", "decision") != FinalPassedNotes ||
-		len(dig(j, "intakeAssessments").([]any)) != 1 || dig(j, "intakeAssessments", "0", "round") != float64(1) {
+		len(dig(j, "intakeNodeAnalyses").([]any)) != 1 || dig(j, "intakeNodeAnalyses", "0", "round") != float64(1) {
 		t.Fatalf("JSON 导出的需求承接不符: %+v", dig(j, "intake"))
 	}
 	e.fail(pm, "GET", "/api/projects/nope/export", nil, 404, "不存在")
@@ -670,13 +671,13 @@ func TestExportAndDeleteProcess(t *testing.T) {
 		}
 		return n
 	}
-	// 技术点的评估结论挂在评审上:评审随项目删除后无法再按项目找,所以先记下评审 ID
+	// 技术点机制已退场:现在挂在评审上的是逐节点结论;评审随项目删除后无法再按项目找,所以先记下评审 ID
 	var reviewID string
 	if err := e.st.db.QueryRow(`SELECT id FROM gate_reviews WHERE project_id = $1`, pid).Scan(&reviewID); err != nil || reviewID == "" {
 		t.Fatalf("删除前应有 1 轮评审: %q %v", reviewID, err)
 	}
-	if n := count("intake_assessments WHERE review_id = $1", reviewID); n != 1 {
-		t.Fatalf("删除前应有 1 条技术点评估结论,得到 %d", n)
+	if n := count("intake_node_analyses WHERE review_id = $1", reviewID); n != 1 {
+		t.Fatalf("删除前应有 1 条逐节点结论,得到 %d", n)
 	}
 	// 一票已投、一票未投:删除时两类表决记录都要清掉
 	if n := count(`gate_reviewers gr JOIN gate_reviews r ON r.id = gr.review_id WHERE r.project_id = $1`, pid); n != 2 {
