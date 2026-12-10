@@ -855,3 +855,70 @@ func hasText(list any, kind, substr string) bool {
 	}
 	return false
 }
+
+// 管理员在后台改了流程基本信息(name / 说明 / 申报人 / 步骤)后,项目侧要读到的是最新值:
+// 项目名与申报人是提交时从流程复制的副本,必须同步(工作台、看板、大屏读的都是项目那份);
+// As-Is 基线在承接还没开始时也要刷成新定义,对比页与承接摘要都以刷新后的基线为准。
+func TestEditProcessSyncsProject(t *testing.T) {
+	e := newTestEnv(t)
+	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+
+	pid := e.submitProject(admin, "采购申请审批流程")
+	processID := e.must(admin, "GET", "/api/projects/"+pid, nil)["processId"].(string)
+	path := "/api/admin/processes/" + processID
+
+	// 提交时的基线:4 个主步骤(含 1 个线下步骤),改善指标按 6 步算(会签含 2 个子步骤)
+	cmp := e.must(admin, "GET", "/api/projects/"+pid+"/compare", nil)
+	got(t, cmp, "asIs", "metrics", "steps", float64(6))
+	proj := e.must(admin, "GET", "/api/projects/"+pid, nil)
+	got(t, proj, "intake", "offline", float64(1))
+
+	// 承接还没开始时改流程:删掉线下步骤、改名、改说明与申报人
+	body := processPayload("采购申请审批流程·改")
+	body["description"] = "压缩后的审批环节"
+	body["applicant"] = "李改单"
+	body["steps"] = body["steps"].([]map[string]any)[:3]
+	e.must(admin, "PUT", path+"?via=form", body)
+
+	// 项目名与申报人跟到新值(修前项目里还是提交时的旧名)
+	proj = e.must(admin, "GET", "/api/projects/"+pid, nil)
+	if proj["name"] != "采购申请审批流程·改" {
+		t.Fatalf("流程改名后项目名应同步,得到 %v", proj["name"])
+	}
+	if proj["applicant"] != "李改单" {
+		t.Fatalf("流程改申报人后项目的申报人应同步,得到 %v", proj["applicant"])
+	}
+	// 承接摘要(项目详情承接页与大屏全池诊断同一口径):线下节点已清零
+	got(t, proj, "intake", "offline", float64(0))
+	// As-Is 基线刷成了新定义:对比页的基准与当前工作副本一致(修前基准还是旧的 6 步)
+	cmp = e.must(admin, "GET", "/api/projects/"+pid+"/compare", nil)
+	got(t, cmp, "asIs", "metrics", "steps", float64(5))
+	got(t, cmp, "current", "steps", float64(5))
+	// 版本列表里两次 As-Is 都留痕(旧的还在,只是不再作为对比基准)
+	_, versions := e.list(admin, "/api/projects/"+pid+"/versions")
+	if len(versions) != 2 || dig(versions[0], "kind") != "as_is" || dig(versions[1], "kind") != "as_is" {
+		t.Fatalf("承接开始前改流程应留下两条 As-Is 版本: %+v", versions)
+	}
+
+	// 导出报告的改善指标对比也以刷新后的基线为基准:步骤数两列一致(修前基准还是旧的 6 步)
+	_, _, md := e.raw(admin, "/api/projects/"+pid+"/export")
+	if !strings.Contains(md, "| 步骤数 | 主步骤 + 会签内部子步骤 | 5 | 5 | — |") || strings.Contains(md, "| 6 | 5 |") {
+		t.Fatalf("导出报告的改善指标应以刷新后的 As-Is 为基准:\n%s", md)
+	}
+
+	// 承接开始后,推进监控(详情与工作台共用的 progressOf)按当前生效的基线诊断:
+	// 已删除的线下节点不应再出现在待办里(修前按提交时的旧基线诊断,已删的「纸质归档」还会催人写原因)
+	_, pmID := e.createUser(admin, "李经理", RolePM)
+	e.must(admin, "PUT", "/api/projects/"+pid+"/intake/triage", map[string]any{
+		"value": "高", "complexity": "中", "conclusion": "环节可压缩", "completeness": Complete, "done": true,
+	})
+	e.must(admin, "PUT", "/api/projects/"+pid+"/members", map[string]any{"userId": pmID, "role": "pm", "action": "add"})
+	proj = e.must(admin, "GET", "/api/projects/"+pid, nil)
+	if units, _ := dig(proj, "progress", "units").([]any); len(units) > 0 {
+		for _, raw := range units {
+			if line, _ := dig(raw, "line").(string); line == "offline" {
+				t.Fatalf("承接开始后不应再按旧基线催已删除的线下节点,得到单元: %+v", units)
+			}
+		}
+	}
+}

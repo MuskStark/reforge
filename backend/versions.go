@@ -91,9 +91,11 @@ func (s *postgresStore) handleCompare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "项目不存在")
 		return
 	}
+	// As-Is 取最新的 as_is 版本:承接开始前改过流程的话基线已刷新(见 followup.go),
+	// 对比的基准应是当前生效的基线,而不是提交时的最初版本
 	asIs, err := scanVersion(s.db.QueryRowContext(r.Context(), `SELECT `+versionCols+` FROM process_versions v
 		LEFT JOIN users u ON u.id = v.created_by
-		WHERE v.project_id = $1 AND v.kind = 'as_is' ORDER BY v.version ASC LIMIT 1`, pr.ID), false)
+		WHERE v.project_id = $1 AND v.kind = 'as_is' ORDER BY v.version DESC LIMIT 1`, pr.ID), false)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, r, err)
 		return

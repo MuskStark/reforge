@@ -201,10 +201,11 @@ func TestEditFlowPermission(t *testing.T) {
 	processID := e.must(admin, "GET", "/api/projects/"+pid, nil)["processId"].(string)
 	path := "/api/admin/processes/" + processID
 
-	// 取当前定义,改名后保存;返回状态码与保存后的流程
+	// 取当前定义,改名(顺带改申报人)后保存;返回状态码与保存后的流程
 	rename := func(token, name string) (int, map[string]any) {
 		cur := e.must(admin, "GET", path, nil)
 		cur["name"] = name
+		cur["applicant"] = "王改单"
 		return e.req(token, "PUT", path+"?via=form", cur)
 	}
 	savedName := func() string { return e.must(admin, "GET", path, nil)["name"].(string) }
@@ -230,6 +231,16 @@ func TestEditFlowPermission(t *testing.T) {
 		if savedName() != name {
 			t.Fatalf("保存后应读到新名称 %q,得到 %q", name, savedName())
 		}
+	}
+	// 流程改名后项目(工作台、看板、大屏读的那份)必须跟着改,否则后台改了名、项目里还是旧的;
+	// 申报人同样是提交时从流程复制的副本,也要一起同步
+	lastName := "采购申请审批流程·改3"
+	proj := e.must(admin, "GET", "/api/projects/"+pid, nil)
+	if got := dig(proj, "name"); got != lastName {
+		t.Fatalf("流程改名后项目名应同步为 %q,得到 %v", lastName, got)
+	}
+	if got := dig(proj, "applicant"); got != "王改单" {
+		t.Fatalf("流程改申报人后项目申报人应同步,得到 %v", got)
 	}
 	sawBH := false
 	_, events := e.list(admin, "/api/projects/"+pid+"/events")

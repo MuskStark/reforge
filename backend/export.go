@@ -606,11 +606,12 @@ func renderProjectMarkdown(ex *projectExport) string {
 
 	// 流程改善指标
 	b.WriteString("## 流程改善指标\n\n")
+	// 基线取最新的 As-Is 版本(Versions 按版本号升序,循环结束留下的即最新):
+	// 承接开始前改过流程的话基线已刷新成新版本,对比应以当前生效的基线为准(见 followup.go 的刷新逻辑)
 	asIs := (*ProcessVersion)(nil)
 	for _, v := range ex.Versions {
 		if v.Kind == "as_is" {
 			asIs = v
-			break
 		}
 	}
 	var base FlowMetrics

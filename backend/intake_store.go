@@ -124,11 +124,13 @@ CREATE INDEX IF NOT EXISTS idx_intake_finals_project ON intake_finals (project_i
 
 // ---- 立项时的流程定义(自动诊断的基准) ----
 
-// asIsStepsTx 立项时留存的流程定义(As-Is 快照)的步骤;没有快照时 ok 为 false
+// asIsStepsTx 当前生效的 As-Is 基线的步骤;没有快照时 ok 为 false。
+// 取最新的 as_is 版本(与 asIsStepsOf 同一口径):承接开始前改过流程的话,基线会被刷新成新的 as_is 版本,
+// 诊断与承接操作都应以刷新后的基线为准;更早的版本只是历史留痕(版本列表里能看到)
 func asIsStepsTx(ctx context.Context, q runner, projectID string) ([]Step, bool, error) {
 	var raw []byte
 	err := q.QueryRowContext(ctx, `SELECT steps FROM process_versions
-		WHERE project_id = $1 AND kind = 'as_is' ORDER BY version ASC LIMIT 1`, projectID).Scan(&raw)
+		WHERE project_id = $1 AND kind = 'as_is' ORDER BY version DESC LIMIT 1`, projectID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}

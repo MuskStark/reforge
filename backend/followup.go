@@ -128,7 +128,12 @@ func registerDefinitionRoutes(mux *http.ServeMux, st *postgresStore) {
 			_ = addEventTx(r.Context(), st.db, projectID, "process", p.ID, a, kind, map[string]any{
 				"steps": len(body.Steps), "name": body.Name,
 			})
-			_, _ = st.db.ExecContext(r.Context(), `UPDATE projects SET updated_at = now() WHERE id = $1`, projectID)
+			// 流程改名后项目跟着改:项目名字是提交时从流程复制的,工作台、看板、大屏读的都是项目这份,
+			// 没有单独的改名入口,所以这里必须同步,否则后台改了名、项目里还是旧的
+			if _, err := st.db.ExecContext(r.Context(), `UPDATE projects SET name = $2, updated_at = now() WHERE process_id = $1`, p.ID, body.Name); err != nil {
+				writeError(w, http.StatusInternalServerError, "保存失败: "+err.Error())
+				return
+			}
 			// 承接还没开始时,把 As-Is 基线刷成最新定义:PMO 初析与自动诊断以改后的流程为准
 			if _, _, notStarted, err := intakeFreshState(r.Context(), st.db, projectID); err == nil && notStarted {
 				_ = snapshotVersionTx(r.Context(), st.db, projectID, &body, "as_is", "承接开始前修改后的流程定义（As-Is 基线随之刷新）", a.ID)
