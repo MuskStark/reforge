@@ -8,12 +8,14 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ChevronRight, LogOut, Plus, Presentation, Settings, UserRound } from "lucide-react";
+import { ChevronRight, LogOut, Plus, Presentation, Settings, Sparkles, UserRound } from "lucide-react";
 import { AppShell, announceUser, useLogout } from "@/components/shell/app-shell";
 import { ProfileDialog } from "@/components/auth/profile-dialog";
+import { ReleaseNotesDialog } from "@/components/release-notes-dialog";
 import { Avatar } from "@/components/projects/stage-rail";
 import type { SessionUser } from "@/lib/auth";
 import { JOB_ROLE_LABEL } from "@/lib/labels";
+import { latestReleaseNote, markReleaseSeen, recentReleaseNotes } from "@/lib/release-notes";
 import { cn } from "@/lib/utils";
 
 export function MePage() {
@@ -65,6 +67,7 @@ function MeBody({ me }: { me: SessionUser }) {
   const router = useRouter();
   const logout = useLogout();
   const [profileOpen, setProfileOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
   const name = me.displayName || me.username;
 
   // 桌面端这些入口都在侧栏底部,这一页只给手机用:宽屏进来直接去工作台
@@ -112,11 +115,25 @@ function MeBody({ me }: { me: SessionUser }) {
       <p className="me-group-label">账号</p>
       <section className="glass-card me-list">
         <Row icon={<UserRound />} tone="gray" label="个人信息" sub="显示名、部门、修改密码" onClick={() => setProfileOpen(true)} />
+        <Row icon={<Sparkles />} tone="indigo" label="更新记录" sub="最近几次更新都改了什么" onClick={() => setNotesOpen(true)} />
         <Row icon={<LogOut />} label="退出登录" onClick={() => void logout()} danger />
       </section>
       <p className="mt-3 px-1 text-xs text-[color:var(--ink-3)]">登录会话 24 小时有效，退出后需要重新登录。</p>
 
       {profileOpen && <ProfileDialog me={me} onClose={() => setProfileOpen(false)} onSaved={announceUser} />}
+
+      {/* 与侧栏账号菜单里的「更新记录」同源:看完顺手记下最新一条,自动弹窗不再为它弹 */}
+      {notesOpen && (
+        <ReleaseNotesDialog
+          notes={recentReleaseNotes(5)}
+          history
+          onClose={() => {
+            setNotesOpen(false);
+            const latest = latestReleaseNote();
+            if (latest) markReleaseSeen(latest.id);
+          }}
+        />
+      )}
     </>
   );
 }

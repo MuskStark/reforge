@@ -12,13 +12,15 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { ChevronLeft, ChevronUp, LogOut, Plus, UserRound } from "lucide-react";
+import { ChevronLeft, ChevronUp, LogOut, Plus, Sparkles, UserRound } from "lucide-react";
 import { toast } from "sonner";
 import { LoginCard, BrandMark } from "@/components/auth/login-card";
 import { ProfileDialog } from "@/components/auth/profile-dialog";
+import { ReleaseNotesDialog } from "@/components/release-notes-dialog";
 import { Avatar } from "@/components/projects/stage-rail";
 import { authFetch, clearSession, getToken, getUser, type SessionUser } from "@/lib/auth";
 import { JOB_ROLE_LABEL } from "@/lib/labels";
+import { latestReleaseNote, markReleaseSeen, recentReleaseNotes } from "@/lib/release-notes";
 import { ADMIN_NAV, WORK_NAV, cachedTodoCount, cachedUnreadCount, saveTodoCount, saveUnreadCount, type ShellNavItem, type ShellSection } from "@/lib/shell-nav";
 import { computeWorkbench } from "@/lib/workbench";
 import type { PendingReview, ProjectView, WorkItem } from "@/lib/types";
@@ -117,6 +119,7 @@ export function AppShell({
   const [unread, setUnread] = useState(0);
   const [todo, setTodo] = useState(0);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [navClipped, setNavClipped] = useState(false);
   const leaving = useRef(false);
@@ -387,6 +390,17 @@ export function AppShell({
             >
               <UserRound aria-hidden="true" /> 个人信息
             </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="sb-menu-item"
+              onClick={() => {
+                setMenuOpen(false);
+                setNotesOpen(true);
+              }}
+            >
+              <Sparkles aria-hidden="true" /> 更新记录
+            </button>
             <div className="sb-menu-sep" aria-hidden="true" />
             <button
               type="button"
@@ -450,6 +464,19 @@ export function AppShell({
       {mobileTabs && tabs}
 
       {profileOpen && <ProfileDialog me={me} onClose={() => setProfileOpen(false)} onSaved={setMe} />}
+
+      {/* 更新记录:回看最近 5 条;看完顺手记下最新一条,自动弹窗不再为它弹 */}
+      {notesOpen && (
+        <ReleaseNotesDialog
+          notes={recentReleaseNotes(5)}
+          history
+          onClose={() => {
+            setNotesOpen(false);
+            const latest = latestReleaseNote();
+            if (latest) markReleaseSeen(latest.id);
+          }}
+        />
+      )}
     </main>
   );
 }

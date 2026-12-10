@@ -208,6 +208,10 @@ bash deploy.sh --down   # 停止（数据卷保留）
 > 基础镜像（golang/node/postgres/alpine）从 Docker Hub 拉取缓慢时，可先经镜像源预拉并重打标签，例如：
 > `docker pull docker.m.daocloud.io/library/golang:1.27-alpine && docker tag docker.m.daocloud.io/library/golang:1.27-alpine golang:1.27-alpine`
 
+## 发版时怎么写更新说明
+
+发版前在 `frontend/release-notes.json` 最前面加一条（`id` 用当天日期，同一天多次发版加后缀如 `"2026-12-10-2"`）。写更新说明是给非技术的 PM / BH 看的：说「这次更新对你有什么用」，不用技术词，不写提交号；一般 3～7 条，每条一句话。发版后登录用户会自动弹一次这个说明，之后随时能在账号菜单的「更新记录」里回看。
+
 ## API
 
 | 方法 | 路径 | 说明 |

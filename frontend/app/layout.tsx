@@ -9,6 +9,7 @@ import "@fontsource/jetbrains-mono/400.css";
 import "@fontsource/jetbrains-mono/600.css";
 import { AppToaster } from "@/components/app-toaster";
 import { ClientLogger } from "@/components/client-logger";
+import { ReleaseNotesPopover } from "@/components/release-notes-popover";
 import "./globals.css";
 
 /**
@@ -50,6 +51,8 @@ export default function RootLayout({
     <html lang="zh-CN">
       <body className="font-sans">
         {children}
+        {/* 登录后有没看过的更新说明就弹一次;挂在根布局这一层,Dialog 原地渲染才不会被困进页面的卡片里 */}
+        <ReleaseNotesPopover />
         <AppToaster />
         {/* 浏览器端的报错与失败的接口调用,自动上报到后端日志 */}
         <ClientLogger />
