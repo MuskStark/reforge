@@ -229,7 +229,8 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
           <Link href={p.intake ? intakeHref(p) : `/projects/${p.id}`} prefetch={false} className="act-main">
             <span className="act-title">{p.name}</span>
             <span className="act-meta">
-              {p.applicant ? `${p.applicant} 提交 · ` : ""}
+              {/* 提交人按 created_by 实时解析显示名(用户改名后跟随);存量数据解析不出账号时退回表单里的申报人文字,如实标「申报人」 */}
+              {p.createdByName ? `${p.createdByName} 提交 · ` : p.applicant ? `申报人 ${p.applicant} · ` : ""}
               {fmtDate(p.createdAt)}
               {p.intake && ` · 线下节点 ${p.intake.offline} · 系统不互通 ${p.intake.interop} · 无法移动端 ${p.intake.mobile}`}
             </span>

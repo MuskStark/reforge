@@ -546,7 +546,8 @@ func TestExportAndDeleteProcess(t *testing.T) {
 	if code != 200 || len(rows) != 2 || !strings.Contains(hdr.Get("Content-Disposition"), "attachment") {
 		t.Fatalf("清单不符: %d %q", code, body)
 	}
-	for _, want := range []string{"采购流程", "孙申报", "进行中", "2. 需求确认", "待 PM 处理", "高", "高", "中", "有风险", "李经理", "2026-12-31",
+	// 提交人一列是 admin 的实时显示名(created_by 可解析,不再用申报人文字快照)
+	for _, want := range []string{"采购流程", "rootadmin", "进行中", "2. 需求确认", "待 PM 处理", "高", "高", "中", "有风险", "李经理", "2026-12-31",
 		// 需求承接的三列追加在末尾:承接已完成;立项时诊断出线下 1、系统不互通 1、无法移动端 1
 		"承接完成", ",1,1,1"} {
 		if !strings.Contains(rows[1], want) {
@@ -741,6 +742,11 @@ func TestExportAndDeleteProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := e.st.db.Exec(`UPDATE processes SET applicant = '+SUM(1,1)' WHERE id = $1`, evilProc); err != nil {
+		t.Fatal(err)
+	}
+	// 提交人可解析时申报人一列显示账号显示名;把 created_by 指向不存在的账号(存量形态),
+	// 该列才退回申报人自由文字,注入防护对这列才有意义
+	if _, err := e.st.db.Exec(`UPDATE projects SET created_by = 'ghost' WHERE id = $1`, eviID); err != nil {
 		t.Fatal(err)
 	}
 	_, _, body = e.raw(pm, "/api/projects/export.csv")

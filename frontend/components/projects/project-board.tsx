@@ -127,7 +127,8 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
     return base
       .filter((p) => scope === "all" || (scope === "mine" ? p.members.some((m) => m.userId === myId) : p.createdBy === myId))
       .filter((p) => !pending || p.pendingOn === pending)
-      .filter((p) => !q || (p.name + " " + p.applicant).toLowerCase().includes(q));
+      // 搜索同时匹配提交人的实时显示名(createdByName)与表单里的申报人文字(applicant)
+      .filter((p) => !q || (p.name + " " + p.createdByName + " " + p.applicant).toLowerCase().includes(q));
   }, [projects, filtered, progressFilter, scope, pending, query, me?.id]);
 
   // 四颗筛选的数字(全量口径):要留意的 = 没动静 + 已超期 + 卡住了;已超期一组含卡住了
@@ -322,7 +323,7 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[color:var(--ink-3)]" />
           <input
             className="field !h-9 pl-9 !text-[13px]"
-            placeholder="搜索流程名称或申报人"
+            placeholder="搜索流程名称、提交人或申报人"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             aria-label="搜索项目"

@@ -300,7 +300,7 @@ CREATE TABLE projects (
   started_at    TIMESTAMPTZ,                       -- 指派 PM 的时间
   completed_at  TIMESTAMPTZ,
   version       INTEGER NOT NULL DEFAULT 1,
-  created_by    TEXT NOT NULL,
+  created_by    TEXT NOT NULL,                     -- 提交人;展示时按它实时解析当前显示名,解析不出(存量)才退回申报人文字
   created_at    TIMESTAMPTZ NOT NULL,
   updated_at    TIMESTAMPTZ NOT NULL
 );

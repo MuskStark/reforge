@@ -133,7 +133,9 @@ func (s *postgresStore) handleListProjects(w http.ResponseWriter, r *http.Reques
 		if wantStatus != "" && v.Status != wantStatus {
 			continue
 		}
-		if query != "" && !strings.Contains(strings.ToLower(v.Name+" "+v.Applicant), strings.ToLower(query)) {
+		// 搜索同时匹配提交人的实时显示名(created_by 解析)与表单里的申报人文字:
+		// 用户改名后按新名字也能搜到这条流程
+		if query != "" && !strings.Contains(strings.ToLower(v.Name+" "+v.CreatedByName+" "+v.Applicant), strings.ToLower(query)) {
 			continue
 		}
 		if wantProgress != "" && !progressFilterMatch(v.Progress.State, wantProgress) {

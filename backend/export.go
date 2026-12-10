@@ -125,7 +125,7 @@ func (s *postgresStore) handleExportProjectsCSV(w http.ResponseWriter, r *http.R
 	cw := csv.NewWriter(w)
 	cw.UseCRLF = true
 	_ = cw.Write([]string{
-		"项目名称", "申报人", "状态", "当前阶段", "待处理", "优先级", "改造价值", "复杂度", "健康度", "PM", "目标完成日",
+		"项目名称", "提交人 / 申报人", "状态", "当前阶段", "待处理", "优先级", "改造价值", "复杂度", "健康度", "PM", "目标完成日",
 		"工作项", "已完成", "逾期", "阻塞", "未完成必交付物",
 		"步骤数", "线下步骤占比", "断点数", "涉及系统数", "移动端支持率", "会签数", "创建时间", "完成时间",
 		// 需求承接:所在环节,以及立项时自动诊断出的三类节点数(追加在末尾,不影响此前各列的位置)
@@ -156,7 +156,7 @@ func (s *postgresStore) handleExportProjectsCSV(w http.ResponseWriter, r *http.R
 			}
 		}
 		_ = cw.Write([]string{
-			csvCell(pr.Name), csvCell(v.Applicant), label(projStatusLabel, pr.Status), csvCell(stage), label(pendingOnLabel, v.PendingOn),
+			csvCell(pr.Name), csvCell(submitterOrApplicant(v)), label(projStatusLabel, pr.Status), csvCell(stage), label(pendingOnLabel, v.PendingOn),
 			label(priorityLabel, pr.Priority), pr.Value, pr.Complexity, label(healthLabel, pr.Health), csvCell(strings.Join(pms, "、")), pr.DueDate,
 			itoa(v.Stats.Total), itoa(v.Stats.Done), itoa(v.Stats.Overdue), itoa(v.Stats.Blocked), csvCell(strings.Join(v.Stats.Missing, "、")),
 			itoa(v.Metrics.Steps), percent(v.Metrics.OfflineShare), itoa(v.Metrics.Breakpoints), itoa(v.Metrics.Systems),
@@ -181,6 +181,16 @@ func csvCell(s string) string {
 		return "'" + s
 	}
 	return s
+}
+
+// submitterOrApplicant 导出用的提交人名字:按 created_by 实时解析出的显示名优先
+// (用户改名后导出同样跟随);解析不出账号(存量数据)时退回表单里填的申报人文字。
+// 表头因此叫「提交人 / 申报人」,两种情况都不冒充。
+func submitterOrApplicant(v *ProjectView) string {
+	if v.CreatedByName != "" {
+		return v.CreatedByName
+	}
+	return v.Applicant
 }
 
 // ---- 单个项目报告 ----
@@ -422,7 +432,7 @@ func renderProjectMarkdown(ex *projectExport) string {
 	}
 	b.WriteString("## 基本信息\n\n")
 	b.WriteString(mdTable([]string{"项目", "内容"}, [][]string{
-		{"申报人", mdCell(p.Applicant)},
+		{"提交人 / 申报人", mdCell(submitterOrApplicant(p))},
 		{"状态", status},
 		{"当前阶段", mdCell(stageNameOfView(p, p.CurrentStage))},
 		{"优先级 / 改造价值 / 复杂度", label(priorityLabel, p.Priority) + " / " + orDash(p.Value) + " / " + orDash(p.Complexity)},
