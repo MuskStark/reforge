@@ -383,7 +383,8 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
               {items.length === 0 ? (
                 <div className="rounded-[22px] border border-dashed border-black/10 py-6 text-center text-xs text-[color:var(--ink-3)]">空</div>
               ) : (
-                <div className="space-y-2.5">
+                /* 卡片区高度有上限(lane-scroll):项目多了在泳道里滚动,不把整页越撑越长 */
+                <div className="lane-scroll space-y-2.5">
                   {items.map((p) => (
                     <ProjectCard
                       key={p.id}

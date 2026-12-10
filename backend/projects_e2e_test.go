@@ -789,8 +789,9 @@ func TestProjectLifecycle(t *testing.T) {
 	got(t, ov, "done", float64(1))
 	got(t, ov, "pendingReviews", float64(1))
 	got(t, ov, "overdueItems", float64(1)) // 已完成项目里的旧任务不计入
-	got(t, ov, "byStage", "0", float64(1)) // 只有「报销流程」在途,处于阶段 1
-	got(t, ov, "byStage", "6", float64(0))
+	got(t, ov, "byStage", "0", float64(0)) // 还没指派 PM、停在需求承接的:一个也没有
+	got(t, ov, "byStage", "1", float64(1)) // 只有「报销流程」在途,处于阶段 1,已指派 PM
+	got(t, ov, "byStage", "7", float64(0))
 	got(t, ov, "byHealth", "at_risk", float64(0)) // 有风险的那个项目已完成,不再计入
 
 	// "我参与的"与"待谁处理"筛选

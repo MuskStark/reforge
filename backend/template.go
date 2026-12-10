@@ -28,6 +28,12 @@ const (
 	keyAccept = "accept" // 该阶段通过时留存已发布版本;通过后才可申请/标记项目完成(完成需 PMO 核准)
 )
 
+// 大屏「阶段分布」把需求承接阶段拆成的两格(只用于展示,不是模板里的阶段)
+const (
+	keyPendingStart = "pending_start" // 在需求承接阶段、还没指派 PM
+	startedName     = "已立项 · 分析中"
+)
+
 // builtinTemplates 内置的七阶段模板:首次启动写入 stage_templates 表作为初始配置,表为空时也以它兜底。
 // expectedDays:分析立项 10、方案设计 15,其余 10
 var builtinTemplates = []StageTemplate{

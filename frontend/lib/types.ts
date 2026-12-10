@@ -834,7 +834,7 @@ export interface Overview {
   done: number;
   /** 本月完成的项目数 */
   monthlyDone: number;
-  /** 各阶段在途项目数(与 stageKeys / stageNames 一一对应,下标 0 = 第 1 个阶段) */
+  /** 各阶段在途项目数(与 stageKeys / stageNames 一一对应;第一个阶段拆成「待立项」与「已立项 · 分析中」两格,下标 0、1) */
   byStage: number[];
   /** 阶段标识:后台改过模板(改名、增减阶段)后,新旧项目的同一阶段按它归并 */
   stageKeys: string[];

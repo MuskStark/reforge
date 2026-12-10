@@ -52,7 +52,7 @@ type overview struct {
 	Cancelled      int                  `json:"cancelled"`
 	Done           int                  `json:"done"`
 	Following      int                  `json:"following"` // 兼容旧大屏:等于 active
-	ByStage        []int                `json:"byStage"`   // 与 stageKeys / stageNames 一一对应
+	ByStage        []int                `json:"byStage"`   // 与 stageKeys / stageNames 一一对应;需求承接阶段拆成「待立项」与「已立项 · 分析中」两格
 	StageKeys      []string             `json:"stageKeys"`
 	StageNames     []string             `json:"stageNames"`
 	PendingReviews int                  `json:"pendingReviews"`
@@ -181,14 +181,18 @@ func (s *postgresStore) buildOverview(ctx context.Context, full bool) (*overview
 	return ov, nil
 }
 
-// stageDistribution 在途项目的阶段分布。各项目按自己的模板快照取阶段标识,再按当前模板的顺序排列:
+// stageDistribution 在途项目的阶段分布。各项目按自己的模板快照取阶段标识,再按当前模板的顺序排列
 // 后台改过模板(改名、增减阶段)之后,新旧项目的同一个阶段仍能落在一起。
 func (s *postgresStore) stageDistribution(ctx context.Context, ov *overview) error {
 	current, err := loadStageTemplates(ctx, s.db)
 	if err != nil {
 		return err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT pr.current_stage, pr.template FROM projects pr WHERE pr.status = 'active'`)
+	// 第一个阶段(需求承接)分两格:还没指派 PM 的在「待立项」;PMO 指派了 PM 就算正式立项,记在「已立项 · 分析中」。
+	// 口径与看板一致(lib/labels.ts laneOf)
+	rows, err := s.db.QueryContext(ctx, `SELECT pr.current_stage, pr.template,
+		EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = pr.id AND m.role = $1)
+		FROM projects pr WHERE pr.status = 'active'`, RolePM)
 	if err != nil {
 		return err
 	}
@@ -203,17 +207,31 @@ func (s *postgresStore) stageDistribution(ctx context.Context, ov *overview) err
 		}
 	}
 	for _, t := range current {
-		ensure(t.Key, t.Name)
+		if t.Key == keyIntake {
+			ensure(keyPendingStart, "待立项")
+		}
+		name := t.Name
+		if t.Key == keyIntake {
+			name = startedName
+		}
+		ensure(t.Key, name)
 	}
 	for rows.Next() {
 		var seq int
 		var raw []byte
-		if err := rows.Scan(&seq, &raw); err != nil {
+		var hasPM bool
+		if err := rows.Scan(&seq, &raw, &hasPM); err != nil {
 			return err
 		}
 		key, name := fmt.Sprintf("stage_%d", seq), fmt.Sprintf("阶段 %d", seq)
 		if t, ok := templateAt(parseTemplate(raw), seq); ok {
 			key, name = t.Key, t.Name
+			if t.Key == keyIntake {
+				name = startedName
+				if !hasPM {
+					key = keyPendingStart
+				}
+			}
 		}
 		ensure(key, name)
 		counts[key]++

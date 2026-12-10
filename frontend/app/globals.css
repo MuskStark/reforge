@@ -1962,6 +1962,19 @@
   }
 }
 
+/* 看板泳道的卡片数:高度有上限,项目多了在泳道内部滚动,免得一列里堆几十张卡把整页撑得很长。
+   手机单列保持自然铺开(窄屏上再套一层滚动很难用);窄一点留出卡片阴影的位置,滚动条放在右外侧。 */
+@media (min-width: 640px) {
+  .lane-scroll {
+    max-height: min(70vh, 820px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-gutter: stable;
+    margin: -4px -12px -4px 0;
+    padding: 4px 12px 4px 0;
+  }
+}
+
 /* ============ 移动端 / 折叠屏适配(保持既有行为) ============ */
 
 /* 触屏设备:输入控件聚焦不缩放(≥16px) */

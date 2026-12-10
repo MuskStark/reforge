@@ -541,6 +541,8 @@ function stageColor(key: string) {
   switch (key) {
     case "intake":
       return C.amber;
+    case "pending_start":
+      return "rgba(255,255,255,0.34)";
     case "require":
     case "design":
       return C.indigo;

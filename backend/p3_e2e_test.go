@@ -200,7 +200,8 @@ func TestStageTemplateConfig(t *testing.T) {
 	ov := e.must(admin, "GET", "/api/overview?full=1", nil)
 	names := ov["stageNames"].([]any)
 	// 此时新旧两个项目都已通过各自的 G2,停在阶段 3
-	if len(ov["byStage"].([]any)) != 8 || names[1] != "需求评审" || dig(ov, "byStage", "2") != float64(2) || names[7] != "推广复制" {
+	// 需求承接阶段拆成「待立项」「已立项 · 分析中」两格,所以整体后移一格;两个项目都已指派 PM
+	if len(ov["byStage"].([]any)) != 9 || names[0] != "待立项" || dig(ov, "byStage", "0") != float64(0) || names[1] != "已立项 · 分析中" || names[2] != "需求评审" || dig(ov, "byStage", "3") != float64(2) || names[8] != "推广复制" {
 		t.Fatalf("阶段分布不符: %v %v", ov["byStage"], names)
 	}
 	// 最新动态只上节点性事件:刚才建过工作项、投过票,这些都不该出现在大屏上
@@ -229,7 +230,7 @@ func TestStageTemplateConfig(t *testing.T) {
 	}
 	// 基础接口不带扩展维度
 	basic := e.must(pm, "GET", "/api/overview", nil)
-	if basic["trend"] != nil || basic["pmLoad"] != nil || len(basic["byStage"].([]any)) != 8 {
+	if basic["trend"] != nil || basic["pmLoad"] != nil || len(basic["byStage"].([]any)) != 9 {
 		t.Fatalf("基础聚合不应带扩展维度: %+v", basic)
 	}
 
