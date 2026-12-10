@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -68,7 +69,35 @@ type overview struct {
 	DepartmentTop  []overviewNamedCount `json:"departmentTop"`
 	SystemTop      []overviewNamedCount `json:"systemTop"`
 	RecentEvents   []overviewEvent      `json:"recentEvents"`
-	Intake         *IntakeOverview      `json:"intake,omitempty"` // 需求承接:全池诊断与承接环节的积压(见 intake_store.go)
+	Intake         *IntakeOverview      `json:"intake,omitempty"`   // 需求承接:全池诊断与承接环节的积压(见 intake_store.go)
+	Progress       *progressOverview    `json:"progress,omitempty"` // 推进监控:大屏的三块聚合(见 progress.go)
+}
+
+// progressOverview 大屏「项目推进情况」的三块聚合:要盯的项目、每一步平均花几天、现在大家都在等谁
+type progressOverview struct {
+	Stalled            int             `json:"stalled"`            // 没动静(active 且 state=stall)的项目数
+	Late               int             `json:"late"`               // 已超期(state=late)的项目数
+	LongestStalledDays int             `json:"longestStalledDays"` // 最长的没动静天数
+	StageDays          []stageDaysStat `json:"stageDays"`
+	WaitingOn          []waitingOnStat `json:"waitingOn"`
+}
+
+// stageDaysStat 每个阶段平均花几天(已离开的在途的都算;avgDays 保留一位小数)
+type stageDaysStat struct {
+	Key          string  `json:"key"`
+	Name         string  `json:"name"`
+	AvgDays      float64 `json:"avgDays"`
+	ExpectedDays int     `json:"expectedDays"`
+	Hot          bool    `json:"hot"` // 平均天数超过预期
+}
+
+// waitingOnStat 现在大家在等谁:所有没完成、在等某个具体用户的单元,按人汇总
+type waitingOnStat struct {
+	UserID string `json:"userId"`
+	Name   string `json:"name"`
+	Role   string `json:"role"`
+	Days   int    `json:"days"`  // 等这个人的单元里最长的天数
+	Units  int    `json:"units"` // 在等这个人的单元数
 }
 
 func (s *postgresStore) handleOverview(w http.ResponseWriter, r *http.Request) {
@@ -230,6 +259,11 @@ func (s *postgresStore) overviewFull(ctx context.Context, ov *overview) error {
 	}
 	ov.Intake = pool
 
+	// 推进监控:要盯的项目、每一步平均花几天、现在大家都在等谁
+	if err := s.progressAggregates(ctx, ov); err != nil {
+		return err
+	}
+
 	// 近 6 个月:每月新收集的流程数与完成的项目数
 	trows, err := s.db.QueryContext(ctx, `WITH m AS (
 		SELECT generate_series(date_trunc('month', now()) - interval '5 months', date_trunc('month', now()), interval '1 month') AS start
@@ -333,6 +367,160 @@ func (s *postgresStore) overviewFull(ctx context.Context, ov *overview) error {
 	}
 	erows.Close()
 	return erows.Err()
+}
+
+// progressAggregates 大屏的推进监控聚合:逐个在途项目算一遍推进状态,
+// 汇总「要盯的项目」与「大家在等谁」;阶段平均天数另查(含已离开的阶段)。
+func (s *postgresStore) progressAggregates(ctx context.Context, ov *overview) error {
+	po := &progressOverview{StageDays: []stageDaysStat{}, WaitingOn: []waitingOnStat{}}
+	ov.Progress = po
+	prs, err := listProjects(ctx, s.db, `WHERE pr.status = 'active'`)
+	if err != nil {
+		return err
+	}
+	// 所有人都在等谁:owner 是具体用户的未完成 wait / late / block 单元,按人汇总
+	type wait struct {
+		units int
+		days  int
+	}
+	waiting := map[string]*wait{}
+	for _, pr := range prs {
+		p, err := progressOf(ctx, s.db, pr, actor{})
+		if err != nil {
+			return err
+		}
+		switch p.State {
+		case ProgStall:
+			po.Stalled++
+		case ProgLate:
+			po.Late++
+		}
+		if p.StalledDays > po.LongestStalledDays {
+			po.LongestStalledDays = p.StalledDays
+		}
+		for _, u := range p.Units {
+			if u.Done || u.OwnerID == "" {
+				continue
+			}
+			switch u.State {
+			case ProgWait, ProgLate, ProgBlock:
+				w := waiting[u.OwnerID]
+				if w == nil {
+					w = &wait{}
+					waiting[u.OwnerID] = w
+				}
+				w.units++
+				if u.Days > w.days {
+					w.days = u.Days
+				}
+			}
+		}
+	}
+	if len(waiting) > 0 {
+		users, err := s.ListUsers()
+		if err != nil {
+			return err
+		}
+		byID := map[string]*User{}
+		for _, u := range users {
+			byID[u.ID] = u
+		}
+		for id, w := range waiting {
+			name := ""
+			role := ""
+			if u := byID[id]; u != nil {
+				name, role = displayName(u), u.JobRole
+			}
+			po.WaitingOn = append(po.WaitingOn, waitingOnStat{UserID: id, Name: name, Role: role, Days: w.days, Units: w.units})
+		}
+		// 等得最久的在前,最多 5 人
+		sort.Slice(po.WaitingOn, func(i, j int) bool {
+			if po.WaitingOn[i].Days != po.WaitingOn[j].Days {
+				return po.WaitingOn[i].Days > po.WaitingOn[j].Days
+			}
+			return po.WaitingOn[i].Units > po.WaitingOn[j].Units
+		})
+		if len(po.WaitingOn) > 5 {
+			po.WaitingOn = po.WaitingOn[:5]
+		}
+	}
+	if po.StageDays, err = s.stageDayStats(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+// stageDayStats 每个阶段平均花几天:已离开(entered_at → exited_at)与仍在途(entered_at → now)
+// 的都算,按阶段标识归并,按当前模板的顺序排;hot = 平均天数超过这个阶段的预期天数。
+// 后台改过模板之后,新旧项目的同一个阶段仍按标识落在一起(与 stageDistribution 同一口径)。
+func (s *postgresStore) stageDayStats(ctx context.Context) ([]stageDaysStat, error) {
+	current, err := loadStageTemplates(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
+	type agg struct {
+		name       string
+		sum, count float64
+		expected   int
+	}
+	order := []string{}
+	aggs := map[string]*agg{}
+	ensure := func(key, name string, expected int) *agg {
+		if a, ok := aggs[key]; ok {
+			return a
+		}
+		a := &agg{name: name, expected: expected}
+		aggs[key] = a
+		order = append(order, key)
+		return a
+	}
+	for _, t := range current {
+		ensure(t.Key, t.Name, expectedDaysOf(t))
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT ps.seq, ps.entered_at, ps.exited_at, pr.template
+		FROM project_stages ps JOIN projects pr ON pr.id = ps.project_id
+		WHERE ps.entered_at IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	now := time.Now()
+	for rows.Next() {
+		var seq int
+		var tpl []byte
+		var entered, exited sql.NullTime
+		if err := rows.Scan(&seq, &entered, &exited, &tpl); err != nil {
+			return nil, err
+		}
+		key, name := fmt.Sprintf("stage_%d", seq), fmt.Sprintf("阶段 %d", seq)
+		expected := 10
+		if t, ok := templateAt(parseTemplate(tpl), seq); ok {
+			key, name, expected = t.Key, t.Name, expectedDaysOf(t)
+		}
+		exit := now
+		if exited.Valid {
+			exit = exited.Time
+		}
+		days := exit.Sub(entered.Time).Hours() / 24
+		if days < 0 {
+			days = 0
+		}
+		a := ensure(key, name, expected)
+		a.sum, a.count = a.sum+days, a.count+1
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]stageDaysStat, 0, len(order))
+	for _, key := range order {
+		a := aggs[key]
+		if a.count == 0 {
+			continue // 没有数据就不会误导:这一步不出现
+		}
+		avg := float64(int(a.sum/a.count*10)) / 10
+		out = append(out, stageDaysStat{Key: key, Name: a.name, AvgDays: avg, ExpectedDays: a.expected, Hot: avg > float64(a.expected)})
+	}
+	return out, nil
 }
 
 // tickerKinds 大屏"最新动态"只展示这些节点性事件。用允许名单而不是排除名单:

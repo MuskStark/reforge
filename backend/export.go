@@ -27,7 +27,7 @@ var (
 	modeLabel         = map[string]string{ModeAll: "会签", ModeAny: "或签"}
 	reviewerRoleLabel = map[string]string{RoleCTO: "CTO", RoleHandler: "BH", "admin": "管理员裁决"}
 	itemTypeLabel     = map[string]string{ItemTask: "任务", ItemDeliverable: "交付物", ItemIssue: "问题", ItemRisk: "风险", ItemChange: "变更"}
-	versionKindLabel  = map[string]string{"as_is": "立项时（As-Is）", "to_be": "To-Be 基线", "published": "已发布"}
+	versionKindLabel  = map[string]string{"as_is": "提交时（As-Is）", "to_be": "To-Be 基线", "published": "已发布"}
 	// 岗位与成员角色的显示名一律用英文缩写(BH 业务经办、TH 科技经办、PMO 项目管理办公室),与前端 lib/labels.ts 一致
 	projectRoleLabel   = map[string]string{RolePM: "PM", RoleHandler: "BH", RoleDev: "TH", RoleViewer: "PMO"}
 	projectRoleOrderBy = map[string]int{RolePM: 0, RoleHandler: 1, RoleDev: 2, RoleViewer: 3}
@@ -41,6 +41,7 @@ var (
 		"item_deleted": "删除工作项", "comment_added": "发表评论",
 		"intake_triaged": "初级分析", "intake_solution_updated": "更新承接方案", "intake_line_assigned": "指定推进线负责人",
 		"intake_submitted": "提交承接方案", "intake_node_assigned": "交由节点原因", "intake_node_analyzed": "逐节点技术分析",
+		"intake_node_confirmed": "确认节点原因", "intake_node_taken_back": "收回节点原因", "progress_reminded": "提醒推进",
 		"intake_point_added": "新增技术点", "intake_point_updated": "修改技术点", "intake_point_deleted": "删除技术点",
 		"intake_assessed": "评估技术点", "intake_final_passed": "PMO 终审通过", "intake_final_returned": "PMO 终审退回",
 		"completion_requested": "申请标记完成", "completion_approved": "PMO 核准完成", "completion_rejected": "PMO 退回完成申请",
@@ -641,7 +642,7 @@ func renderProjectMarkdown(ex *projectExport) string {
 		}
 		rows = append(rows, []string{m.name, m.hint, orDash2(asIs != nil, itoa(a)+unit), itoa(b) + unit, change})
 	}
-	b.WriteString(mdTable([]string{"指标", "口径", "立项时（As-Is）", "当前（To-Be）", "变化"}, rows))
+	b.WriteString(mdTable([]string{"指标", "口径", "提交时（As-Is）", "当前（To-Be）", "变化"}, rows))
 	if len(ex.Versions) > 0 {
 		vrows := [][]string{}
 		for _, v := range ex.Versions {
@@ -749,6 +750,12 @@ func describeEvent(ex *projectExport, e Event) string {
 		return "节点「" + str("nodeName") + "」的原因交给 " + str("user") + " 分析"
 	case "intake_node_analyzed":
 		return round + "，给 " + itoa(num("count")) + " 个节点写了衔接 / 可行性结论"
+	case "intake_node_confirmed":
+		return "确认了「" + str("nodeName") + "」的原因"
+	case "intake_node_taken_back":
+		return "把「" + str("nodeName") + "」的原因收回自己写"
+	case "progress_reminded":
+		return "提醒 " + str("owner") + "：" + str("title") + "还没完成"
 	case "cto_support_requested":
 		return str("note")
 	case "cto_support_joined":

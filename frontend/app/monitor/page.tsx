@@ -16,7 +16,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Maximize2, Minimize2 } from "lucide-react";
 import { authFetch, getToken, getUser } from "@/lib/auth";
-import type { Overview, OverviewCount, OverviewEvent, OverviewTrend } from "@/lib/types";
+import type { Overview, OverviewCount, OverviewEvent, OverviewProgress, OverviewTrend } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 const INK = "rgba(255,255,255,0.92)";
 const INK2 = "rgba(255,255,255,0.62)";
@@ -282,7 +283,7 @@ export default function MonitorPage() {
         </div>
 
         {/* 第二行:趋势 / 阶段分布 / 在途健康度。lg 以上与第三行按 3:2 分摊剩余高度 */}
-        <div className="grid gap-3 sm:gap-3.5 lg:min-h-0 lg:flex-[3] lg:grid-cols-[minmax(0,5fr)_minmax(0,4fr)_minmax(0,3fr)]">
+        <div className="grid gap-3 sm:gap-3.5 lg:min-h-0 lg:flex-[2.8] lg:grid-cols-[minmax(0,5fr)_minmax(0,4fr)_minmax(0,3fr)]">
           <Panel title="月度收集与完成趋势" accent={C.cyan} aside="近 6 个月">
             {d?.trend?.length ? <TrendChart data={d.trend} /> : <Empty />}
           </Panel>
@@ -311,6 +312,13 @@ export default function MonitorPage() {
           </Panel>
           <Panel title="需求承接 · 全池诊断" accent={C.green} aside={intakeAside}>
             {d?.intake?.projects ? <Bars rows={intakeRows} unit=" 个" wide /> : <Empty text="还没有进入需求承接的流程" />}
+          </Panel>
+        </div>
+
+        {/* 项目推进情况:要盯一下的项目 / 每一步平均花几天 / 现在大家都在等谁 */}
+        <div className="grid gap-3 sm:gap-3.5 lg:min-h-0 lg:flex-[2.2]">
+          <Panel title="项目推进情况" accent={C.amber} aside="全部在途项目 · 每 30 秒刷新">
+            <ProgressTiles p={d?.progress ?? null} />
           </Panel>
         </div>
 
@@ -584,6 +592,96 @@ function Bars({ rows, unit, color = "rgba(255,255,255,0.34)", wide }: { rows: Ba
         </li>
       ))}
     </ul>
+  );
+}
+
+/** 岗位缩写:waitingOn 里的 role 是岗位代码,上墙用缩写 */
+const ROLE_SHORT: Record<string, string> = { cto: "CTO", pm: "PM", handler: "BH", dev: "TH", viewer: "PMO" };
+
+/**
+ * 项目推进情况的三块小格:
+ *   要盯一下的项目(好几天没动 / 已经晚了) · 每一步平均花几天(黄色=比平时慢) · 现在大家都在等谁。
+ * 数字后面直接跟单位(天 / 个),不带小数、不带与平时相比的预期值。
+ */
+function ProgressTiles({ p }: { p: OverviewProgress | null }) {
+  if (!p) return <Empty text="还没有推进数据" />;
+  const stageMax = Math.max(1, ...p.stageDays.map((s) => s.avgDays));
+  return (
+    <div className="grid h-full min-h-0 gap-3 md:grid-cols-3 md:gap-3.5">
+      {/* 要盯一下的项目 */}
+      <div className="min-w-0 rounded-[18px] bg-white/5 px-4 py-3.5 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.09)]">
+        <div className="mb-2.5 text-[clamp(11px,0.72vw,13px)] font-semibold text-white/55">要盯一下的项目</div>
+        <div className="font-data text-[clamp(26px,2vw,42px)] font-bold leading-none tracking-tight text-[#ffb340]">
+          {p.stalled}
+          <small className="ml-1.5 text-[clamp(11px,0.72vw,13px)] font-medium tracking-normal text-white/55">个好几天没动</small>
+        </div>
+        <div className="font-data mt-2.5 text-[clamp(20px,1.5vw,30px)] font-bold leading-none tracking-tight text-[#ff6b61]">
+          {p.late}
+          <small className="ml-1.5 text-[clamp(11px,0.72vw,13px)] font-medium tracking-normal text-white/55">个已经晚了</small>
+        </div>
+        {p.longestStalledDays > 0 && (
+          <div className="mt-3 truncate text-[clamp(11px,0.7vw,13px)] text-white/45">最久的一个已经 {Math.round(p.longestStalledDays)} 天没动静</div>
+        )}
+      </div>
+
+      {/* 每一步平均花几天:条长按平均天数,hot(比平时慢)用黄色 */}
+      <div className="min-w-0 rounded-[18px] bg-white/5 px-4 py-3.5 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.09)]">
+        <div className="mb-3 text-[clamp(11px,0.72vw,13px)] font-semibold text-white/55">
+          每一步平均花几天 <span className="font-normal text-white/45">· 黄色=比平时慢</span>
+        </div>
+        {p.stageDays.length === 0 ? (
+          <Empty text="还没有阶段数据" />
+        ) : (
+          <ul className="grid content-start gap-2.5">
+            {p.stageDays.map((s) => (
+              <li key={s.key} className="grid grid-cols-[minmax(56px,30%)_minmax(0,1fr)_auto] items-center gap-2.5 text-[clamp(11px,0.72vw,13px)] text-white/70">
+                <span className="truncate" title={s.name}>
+                  {s.name}
+                </span>
+                <span className="h-[7px] overflow-hidden rounded-full bg-white/10">
+                  <span
+                    className="block h-full rounded-full transition-[width] duration-700 ease-out"
+                    style={{
+                      width: `${Math.max(3, Math.round((s.avgDays / stageMax) * 100))}%`,
+                      background: s.hot ? "linear-gradient(90deg,#ff9500,#ffb340)" : "linear-gradient(90deg,#2b95ff,#6fb6ff)",
+                      minWidth: s.avgDays > 0 ? 5 : 0,
+                    }}
+                  />
+                </span>
+                <b className={cn("whitespace-nowrap font-data font-semibold tabular-nums", s.hot ? "text-[#ffb340]" : "text-white")}>{Math.round(s.avgDays)} 天</b>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      {/* 现在大家都在等谁:只统计别人等了这个人几天,不是考核个人 */}
+      <div className="min-w-0 rounded-[18px] bg-white/5 px-4 py-3.5 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.09)]">
+        <div className="mb-3 text-[clamp(11px,0.72vw,13px)] font-semibold text-white/55">现在大家都在等谁</div>
+        {p.waitingOn.length === 0 ? (
+          <Empty text="现在没有在等谁" />
+        ) : (
+          <ul className="grid content-start gap-2.5">
+            {p.waitingOn.map((w) => (
+              <li key={w.userId} className="flex items-center gap-2.5 text-[clamp(11px,0.72vw,13px)] text-white/70" title={`等他处理 ${w.units} 件事`}>
+                <span
+                  className="grid size-6 shrink-0 place-items-center rounded-full text-[11px] font-semibold text-white"
+                  style={{ background: "linear-gradient(180deg,#5a6478,#3a4254)" }}
+                  aria-hidden="true"
+                >
+                  {(w.name || "?").slice(0, 1)}
+                </span>
+                <span className="min-w-0 flex-1 truncate">
+                  {w.name}
+                  {w.role && ROLE_SHORT[w.role] && <span className="ml-1 text-white/45">{ROLE_SHORT[w.role]}</span>}
+                </span>
+                <b className="whitespace-nowrap font-data font-semibold tabular-nums text-white">{w.days} 天</b>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
   );
 }
 

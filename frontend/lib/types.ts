@@ -382,6 +382,8 @@ export interface ProjectView extends Project {
   intake: IntakeSummary | null;
   /** 申请 CTO 协助的现状 */
   ctoSupport: CtoSupport;
+  /** 推进摘要:一句话说明 + 几件没做完(列表接口带 brief;详情接口带完整 Progress) */
+  progress: Progress;
   can: ProjectCaps;
 }
 
@@ -445,7 +447,7 @@ export interface IntakeSummary {
   seq: number;
   triageDone: boolean;
   finalPending: boolean;
-  /** 立项时诊断出的三类节点数 */
+  /** 提交时诊断出的三类节点数 */
   offline: number;
   interop: number;
   mobile: number;
@@ -457,6 +459,8 @@ export interface IntakeNode extends NodeRef {
   /** v2:这个节点为什么是线下 / 不支持移动端;实施方式与被交由的经办(按 node_key 跨线同一份) */
   reason: string;
   impl: ImplMode | "";
+  /** 交由别人写时约定的「几号前写完」;"YYYY-MM-DD" 或空(选填) */
+  dueDate?: string;
   assigneeId: string;
   assigneeName: string;
   updatedByName: string;
@@ -473,7 +477,7 @@ export interface IntakeLine {
   updatedByName: string;
   updatedAt: string | null;
   nodes: IntakeNode[];
-  /** 当前工作副本里仍未消除的节点数(流程定义被修改后,用来和立项时对比) */
+  /** 当前工作副本里仍未消除的节点数(流程定义被修改后,用来和提交时对比) */
   remaining: number;
 }
 
@@ -559,7 +563,7 @@ export interface IntakeView {
   leadPmId: string;
   leadPmName: string;
   finalPending: boolean;
-  /** 立项时的诊断(推进与评估的工作清单) */
+  /** 提交时的诊断(推进与评估的工作清单) */
   asIs: Diagnosis;
   /** 当前工作副本的诊断(流程定义被修改后用来对比) */
   current: Diagnosis;
@@ -580,6 +584,84 @@ export interface IntakeView {
   /** 当前登录人是哪几条推进线的负责人 */
   ownLines: IntakeLineKey[];
   can: IntakeCaps;
+}
+
+/* ============================================================
+   推进监控(progress):每个项目、每个人此刻"要做什么"。
+   状态只有五种说法(见 lib/labels.ts 的 PROGRESS_LABEL),全部是大白话;
+   每行的话(progress.reason / unit.title)由服务端生成,前端不拼术语。
+   ============================================================ */
+
+/** 一个项目的推进状态:顺利 / 在等别人 / 没动静 / 已超期 / 卡住了 */
+export type ProgressState = "ok" | "wait" | "stall" | "late" | "block";
+
+/** 一件待办属于哪类:某一步的原因、整体方案、技术支持、工作项、关卡…… */
+export type ProgressUnitKind = "node" | "impl" | "summary" | "support" | "item" | "review" | "final";
+
+/** 对这一件待办,界面上唯一的那颗按钮该做什么;"" = 不放按钮 */
+export type ProgressUnitAction = "write" | "remind" | "takeover" | "confirm" | "view" | "";
+
+/** 一件还没做完(或刚做完)的事 */
+export interface ProgressUnit {
+  key: string;
+  kind: ProgressUnitKind;
+  /** 所属的线(如 offline / mobile);节点类才有 */
+  line: string;
+  /** 节点标识(节点类才有) */
+  nodeKey: string;
+  /** 界面上直接显示的一句:「「某某」的原因」「整体方案」 */
+  title: string;
+  /** 分组名(服务端的口径,界面不直接显示) */
+  group: string;
+  ownerId: string;
+  ownerName: string;
+  /** 五种状态 + todo(还没做)/ done(已完成) */
+  state: ProgressState | "todo" | "done";
+  /** 已经几天了(等待 / 没写 / 超期,按状态取义) */
+  days: number;
+  /** "YYYY-MM-DD" 或 "" */
+  dueDate: string;
+  done: boolean;
+  /** 是不是当前登录人自己的事 */
+  mine: boolean;
+  action: ProgressUnitAction;
+}
+
+/** 项目列表里的推进摘要(GET /api/projects 每项带) */
+export interface ProgressBrief {
+  state: ProgressState;
+  /** 直接给人看的一句:「还有 4 条原因和整体方案没写」 */
+  reason: string;
+  /** 已经几天没有进展(今天有进展为 0) */
+  stalledDays: number;
+  /** 在等别人:等得最久的那件已经几天(没有在等的为 0) */
+  waitDays: number;
+  /** 已超期:晚得最久的那件晚了几天(没有超期的为 0) */
+  lateDays: number;
+  /** 还差几件 / 在等别人几件 / 要你自己写几件 / 已完成几件 */
+  todo: number;
+  waiting: number;
+  mine: number;
+  done: number;
+}
+
+/** 项目详情里的推进全貌(GET /api/projects/{id} 带) */
+export interface Progress extends ProgressBrief {
+  expectedDays: number;
+  /** 要留意的在前,done 在最后;永远为数组 */
+  units: ProgressUnit[];
+}
+
+/** 当前登录人该做、还没做完的事,跨全部在途项目(GET /api/me/progress) */
+export interface MyProgressGroup {
+  projectId: string;
+  projectName: string;
+  leadPmName: string;
+  /** 第几步 / 共几步 */
+  stageNo: number;
+  stageCount: number;
+  stageName: string;
+  units: ProgressUnit[];
 }
 
 export type ItemType = "task" | "deliverable" | "issue" | "risk" | "change";
@@ -729,6 +811,20 @@ export interface IntakeOverview {
   final: number;
 }
 
+/** 数据大屏 · 项目推进情况(?full=1 时的三块聚合) */
+export interface OverviewProgress {
+  /** 好几天没动的项目数 */
+  stalled: number;
+  /** 已经晚了的项目数 */
+  late: number;
+  /** 最久没动的那个已经几天 */
+  longestStalledDays: number;
+  /** 每一步平均花几天;hot = 比平时慢(界面上用黄色点出) */
+  stageDays: { key: string; name: string; avgDays: number; expectedDays: number; hot: boolean }[];
+  /** 现在大家在等谁:等了这个人几件事、几天 */
+  waitingOn: { userId: string; name: string; role: string; days: number; units: number }[];
+}
+
 export interface Overview {
   collected: number;
   monthlyNew: number;
@@ -762,10 +858,12 @@ export interface Overview {
   systemTop: OverviewCount[] | null;
   /** 只在 ?full=1 时返回:需求承接的全池诊断与积压 */
   intake: IntakeOverview | null;
+  /** 只在 ?full=1 时返回:项目推进情况(没动静 / 已超期 / 每步平均几天 / 在等谁) */
+  progress: OverviewProgress | null;
   recentEvents: OverviewEvent[] | null;
 }
 
-/** 阶段模板的一个阶段:后台可改,项目立项时把当时的模板快照进项目 */
+/** 阶段模板的一个阶段:后台可改,项目建立时把当时的模板快照进项目 */
 export interface StageTemplate {
   seq: number;
   /** 阶段标识,不可改;design = 通过时留存 To-Be 基线,accept = 通过时留存已发布版本且通过后才可标记项目完成 */
@@ -778,8 +876,10 @@ export interface StageTemplate {
   mode: "all" | "any" | "";
   /** 必交付物:未完成不能提交评审 */
   required: string[];
-  /** 立项时自动生成的默认任务 */
+  /** 流程提交后自动生成的默认任务 */
   tasks: string[];
+  /** 这一步一般要几天(1–365):用来算阶段截止日;过半还没动静会提醒 PM */
+  expectedDays: number;
 }
 
 export type ChannelKind = "wecom" | "dingtalk" | "feishu" | "email";

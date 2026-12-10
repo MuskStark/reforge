@@ -131,6 +131,9 @@ func runScheduledJobs(ctx context.Context, st *postgresStore) error {
 		{"评审积压", scanReviewAging},
 		{"终审积压", scanFinalAging},
 		{"简报到期", scanUpdateDue},
+		{"节点原因", scanNodeReasonAging},
+		{"没动静", scanStalledProjects},
+		{"协助请求", scanSupportAging},
 	} {
 		if err := job.run(ctx, st); err != nil {
 			return fmt.Errorf("%s: %w", job.name, err)
@@ -383,6 +386,202 @@ func scanUpdateDue(ctx context.Context, st *postgresStore) error {
 			}
 			return notifyManyTx(ctx, tx, pms, "update_due", x.pid, "", "",
 				"「"+x.pname+"」已超过 7 天没有简报，请更新进展", key(x.pid))
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---- 推进监控的每日提醒(文案全部大白话,判定与 progress.go 同一口径) ----
+
+// scanNodeReasonAging 节点原因:交出去之后还没写——满 2 天每天提醒被交由的经办,
+// 满 5 天每天同时提醒主负责 PM。交由人与节点的名字都按显示名说,不出现「节点」这类术语以外的字。
+func scanNodeReasonAging(ctx context.Context, st *postgresStore) error {
+	rows, err := st.db.QueryContext(ctx, `SELECT p.project_id, p.node_key, p.assignee_id, p.assigned_at, pr.name
+		FROM intake_node_plans p JOIN projects pr ON pr.id = p.project_id
+		WHERE pr.status = 'active' AND COALESCE(p.assignee_id, '') <> '' AND COALESCE(p.reason, '') = ''
+		  AND p.assigned_at IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	type row struct {
+		pid, key, assignee, pname string
+		assignedAt                time.Time
+	}
+	var all []row
+	for rows.Next() {
+		var x row
+		if err := rows.Scan(&x.pid, &x.key, &x.assignee, &x.assignedAt, &x.pname); err != nil {
+			rows.Close()
+			return err
+		}
+		all = append(all, x)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	byProject := map[string][]row{}
+	for _, x := range all {
+		byProject[x.pid] = append(byProject[x.pid], x)
+	}
+	now := time.Now()
+	for pid, list := range byProject {
+		err := st.withTx(ctx, func(tx *sql.Tx) error {
+			pr, err := getProject(ctx, tx, pid, false)
+			if err != nil || pr == nil {
+				return err
+			}
+			// 节点名要按立项时的诊断翻一遍(库里的 node_key 是标识,人看不懂)
+			asIs, _, err := asIsStepsTx(ctx, tx, pid)
+			if err != nil {
+				return err
+			}
+			keys := make([]string, 0, len(list))
+			for _, x := range list {
+				keys = append(keys, x.key)
+			}
+			names := nodeNames(Diagnose(asIs), keys)
+			leadID, err := leadPMIDTx(ctx, tx, pid)
+			if err != nil {
+				return err
+			}
+			leadName := ""
+			if leadID != "" {
+				if leadName, err = userNameOfTx(ctx, tx, leadID); err != nil {
+					return err
+				}
+			}
+			for _, x := range list {
+				name := names[x.key]
+				if name == "" {
+					continue // 节点已被消除:不再催
+				}
+				days := daysSinceFull(now, &x.assignedAt)
+				assigneeName, err := userNameOfTx(ctx, tx, x.assignee)
+				if err != nil {
+					return err
+				}
+				if days >= 2 {
+					who := leadName
+					if who == "" {
+						who = "PM"
+					}
+					if err := notifyTx(ctx, tx, x.assignee, "node_reason_aging", pid, "", "",
+						who+"交给你写的「"+name+"」的原因，已经 "+itoa(days)+" 天了",
+						"node_reason_aging:"+pid+":"+x.key+":"+x.assignee+":"+todayKey()); err != nil {
+						return err
+					}
+				}
+				if days >= 5 && leadID != "" {
+					if err := notifyTx(ctx, tx, leadID, "node_reason_aging", pid, "", "",
+						assigneeName+"还没写「"+name+"」的原因，已经 "+itoa(days)+" 天了",
+						"node_reason_aging_pm:"+pid+":"+x.key+":"+leadID+":"+todayKey()); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// scanStalledProjects 没动静的项目:state=stall 的每天提醒主负责 PM;
+// 停的次数超过这一步的预期天数时,同时通知全部 CTO 与 PMO 请他们过问。
+func scanStalledProjects(ctx context.Context, st *postgresStore) error {
+	prs, err := listProjects(ctx, st.db, `WHERE pr.status = 'active'`)
+	if err != nil {
+		return err
+	}
+	for _, pr := range prs {
+		p, err := progressOf(ctx, st.db, pr, actor{})
+		if err != nil {
+			return err
+		}
+		if p.State != ProgStall {
+			continue
+		}
+		err = st.withTx(ctx, func(tx *sql.Tx) error {
+			pms, err := memberUserIDsByRoleTx(ctx, tx, pr.ID, RolePM)
+			if err != nil {
+				return err
+			}
+			text := "「" + pr.Name + "」" + itoa(p.StalledDays) + " 天没动了，还差 " + itoa(p.Todo+p.Waiting) + " 件事"
+			if err := notifyManyTx(ctx, tx, pms, "progress_stalled", pr.ID, "", "", text,
+				"progress_stalled:"+pr.ID+":"+todayKey()); err != nil {
+				return err
+			}
+			if p.StalledDays < p.ExpectedDays {
+				return nil
+			}
+			ctos, err := usersWithJobTx(ctx, tx, RoleCTO)
+			if err != nil {
+				return err
+			}
+			pmos, err := usersWithJobTx(ctx, tx, RoleViewer)
+			if err != nil {
+				return err
+			}
+			return notifyManyTx(ctx, tx, uniq(append(userIDs(ctos), userIDs(pmos)...)), "progress_stalled_lead", pr.ID, "", "",
+				"「"+pr.Name+"」已经 "+itoa(p.StalledDays)+" 天没动了，超过这一步的 "+itoa(p.ExpectedDays)+" 天",
+				"progress_stalled_lead:"+pr.ID+":"+todayKey())
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// scanSupportAging 协助请求:申请了还没 CTO 加入、满 2 天,每天提醒全部 CTO(没有 CTO 时由管理员兜底)。
+func scanSupportAging(ctx context.Context, st *postgresStore) error {
+	rows, err := st.db.QueryContext(ctx, `SELECT pr.id, pr.name, (pr.cto_support->>'requestedAt')::timestamptz
+		FROM projects pr
+		WHERE pr.status = 'active' AND pr.cto_support->>'status' = 'requested' AND pr.cto_support->>'requestedAt' IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	type row struct {
+		pid, pname string
+		requested  time.Time
+	}
+	var all []row
+	for rows.Next() {
+		var x row
+		if err := rows.Scan(&x.pid, &x.pname, &x.requested); err != nil {
+			rows.Close()
+			return err
+		}
+		all = append(all, x)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	now := time.Now()
+	for _, x := range all {
+		if days := daysSinceFull(now, &x.requested); days < 2 {
+			continue
+		}
+		err := st.withTx(ctx, func(tx *sql.Tx) error {
+			to, err := usersWithJobTx(ctx, tx, RoleCTO)
+			if err != nil {
+				return err
+			}
+			if len(to) == 0 {
+				if to, err = usersWithRoleTx(ctx, tx, "admin"); err != nil {
+					return err
+				}
+			}
+			return notifyManyTx(ctx, tx, userIDs(to), "cto_support_aging", x.pid, "", "",
+				"「"+x.pname+"」的 CTO 协助请求已经 "+itoa(daysSinceFull(now, &x.requested))+" 天没人响应",
+				"cto_support_aging:"+x.pid+":"+todayKey())
 		})
 		if err != nil {
 			return err

@@ -31,6 +31,9 @@ const INTAKE_EVENTS = new Set([
   "intake_submitted",
   "intake_node_assigned",
   "intake_node_analyzed",
+  "intake_node_confirmed",
+  "intake_node_taken_back",
+  "progress_reminded",
   "intake_line_assigned",
   "intake_point_added",
   "intake_point_updated",
@@ -138,7 +141,7 @@ export function IntakeTab({ ctx }: { ctx: DetailCtx }) {
             <span className="badge badge-plain ml-auto !h-[20px] text-[11px]">按收集数据自动统计</span>
           </h2>
           <p className="mt-1.5 text-xs leading-relaxed text-[color:var(--ink-2)]">
-            流程一提交就能算出三类节点各有多少。数量按立项时的流程统计；改过流程定义后，括注当前工作副本里还剩多少。
+            流程一提交就能算出三类节点各有多少。数量按流程提交时的样子统计；改过流程定义后，括注当前工作副本里还剩多少。
           </p>
           <CountTiles lines={v.lines} className="mt-3" />
           <details className="mt-3 text-xs leading-relaxed text-[color:var(--ink-3)]">
@@ -155,7 +158,9 @@ export function IntakeTab({ ctx }: { ctx: DetailCtx }) {
         {/* 当前环节的操作面板 */}
         {early && <IntakeTriage v={v} project={project} me={me} onSaved={ctx.refresh} />}
         {assigning && early && <IntakeAssign v={v} project={project} users={users} me={me} onSaved={ctx.refresh} />}
-        {phase === "advance" && <IntakeSolution v={v} project={project} me={me} process={ctx.process} onSaved={ctx.refresh} />}
+        {phase === "advance" && (
+          <IntakeSolution v={v} project={project} me={me} process={ctx.process} onSaved={ctx.refresh} focusNode={ctx.focusNode} onFocused={() => ctx.setFocusNode(null)} />
+        )}
         {phase === "assess" && <IntakeAssessment key={v.reviewId} v={v} project={project} me={me} onSaved={ctx.refresh} />}
         {(phase === "final" || phase === "done") && <IntakeFinal v={v} project={project} me={me} onSaved={ctx.refresh} />}
         {/* 过了指派环节之后,PMO / 管理员仍可增补 PM、更换主负责 */}

@@ -44,7 +44,7 @@ export const ADMIN_SECTION_META: Record<AdminSectionKey, { title: string; lede: 
   processes: { title: "流程定义", lede: "前台提交上来的流程及其步骤构成。流程的推进与评审在「流程项目」里进行，不在这里。" },
   systems: { title: "线上系统库", lede: "前台填写流程时可选的线上系统。增删即时生效。" },
   users: { title: "用户与岗位", lede: "公开注册已关闭，账号由管理员在这里创建。岗位决定每个人能在项目里做什么。" },
-  stages: { title: "阶段模板", lede: "新立项的项目按这套阶段推进。修改只影响此后新建的项目，已立项的不变。" },
+  stages: { title: "阶段模板", lede: "新建的项目按这套阶段推进。修改只影响此后新建的项目，已有的不变。" },
   channels: { title: "通知渠道", lede: "把项目的关键动态转发到企业微信、钉钉、飞书群或邮箱。地址与密钥只显示脱敏值。" },
 };
 

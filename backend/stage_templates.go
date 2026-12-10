@@ -8,7 +8,8 @@ import (
 	"net/http"
 )
 
-// stageTemplateSchema 阶段模板表,以及项目上的模板快照列(幂等)
+// stageTemplateSchema 阶段模板表,以及项目上的模板快照列(幂等)。
+// expected_days 是推进监控用的预期天数(2026-11-30):进入阶段时按它算截止日,存量表补默认 10。
 const stageTemplateSchema = `
 CREATE TABLE IF NOT EXISTS stage_templates (
   seq           SMALLINT PRIMARY KEY,
@@ -21,9 +22,10 @@ CREATE TABLE IF NOT EXISTS stage_templates (
   tasks         JSONB NOT NULL DEFAULT '[]',
   updated_at    TIMESTAMPTZ NOT NULL
 );
-ALTER TABLE projects ADD COLUMN IF NOT EXISTS template JSONB NOT NULL DEFAULT '[]';`
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS template JSONB NOT NULL DEFAULT '[]';
+ALTER TABLE stage_templates ADD COLUMN IF NOT EXISTS expected_days INTEGER NOT NULL DEFAULT 10;`
 
-const templateCols = `key, name, gate, reviewer_role, mode, required, tasks`
+const templateCols = `key, name, gate, reviewer_role, mode, required, tasks, expected_days`
 
 // loadStageTemplates 当前生效的阶段模板(按阶段序号)。表里没有数据时用内置模板兜底。
 func loadStageTemplates(ctx context.Context, q runner) ([]StageTemplate, error) {
@@ -53,7 +55,7 @@ func loadStageTemplates(ctx context.Context, q runner) ([]StageTemplate, error) 
 func scanTemplate(sc scanner) (*StageTemplate, error) {
 	var t StageTemplate
 	var req, tasks []byte
-	if err := sc.Scan(&t.Key, &t.Name, &t.Gate, &t.ReviewerRole, &t.Mode, &req, &tasks); err != nil {
+	if err := sc.Scan(&t.Key, &t.Name, &t.Gate, &t.ReviewerRole, &t.Mode, &req, &tasks, &t.ExpectedDays); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal(req, &t.Required)
@@ -76,10 +78,14 @@ func insertStageTemplates(ctx context.Context, tx *sql.Tx, tpl []StageTemplate, 
 	for _, t := range tpl {
 		req, _ := json.Marshal(t.Required)
 		tasks, _ := json.Marshal(t.Tasks)
+		days := t.ExpectedDays
+		if days <= 0 {
+			days = 10
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO stage_templates
-			(seq, key, name, gate, reviewer_role, mode, required, tasks, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, now())`+conflict,
-			t.Seq, t.Key, t.Name, t.Gate, t.ReviewerRole, t.Mode, string(req), string(tasks)); err != nil {
+			(seq, key, name, gate, reviewer_role, mode, required, tasks, expected_days, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, now())`+conflict,
+			t.Seq, t.Key, t.Name, t.Gate, t.ReviewerRole, t.Mode, string(req), string(tasks), days); err != nil {
 			return err
 		}
 	}

@@ -4,7 +4,8 @@ import { useState } from "react";
 import { toast } from "sonner";
 import type { Health, ProjectView } from "@/lib/types";
 import { authFetch } from "@/lib/auth";
-import { HEALTH_LABEL } from "@/lib/labels";
+import { HEALTH_PLAIN } from "@/lib/labels";
+import { suggestHealth } from "@/lib/progress";
 import { Dialog, DialogActions, DialogHeader, Field } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
@@ -13,25 +14,32 @@ import type { DetailCtx } from "@/components/projects/project-detail";
 type Form = { progress: string; note: string; health: Health };
 
 /**
- * 项目简报:本期进展(必填)+ 备注(选填)+ 健康度。2026-11-29 精简:原来的固定四栏并进备注——
- * 下期计划、风险与阻塞、需要的支持写在备注里即可。健康度随每次简报更新(不是独立字段),
- * 标为「有风险 / 已偏离」时通知全部 CTO。
+ * 每周写简报(2026-12 推进监控版):标题「这周进展怎么样」,两个字段 + 健康度三选一。
+ * 三选一全是大白话:一切顺利 / 有点风险 / 问题很大(接口的 health 取值不变)。
+ * 系统按项目的推进状态预选并给一句理由;PM 觉得不对直接点另一个——与建议不同时提交带 healthOverride。
  */
 export function UpdateDialog({ ctx, onClose }: { ctx: DetailCtx; onClose: () => void }) {
   const project: ProjectView = ctx.project;
-  const [form, setForm] = useState<Form>({ progress: "", note: "", health: project.health });
+  // 系统建议:已超期且拖得不比平时久 → 有点风险;已超期且拖过了平时 → 问题很大;没动静 → 有点风险;其余 → 一切顺利
+  const suggested: Health | null = project.progress ? suggestHealth(project.progress) : null;
+  const [form, setForm] = useState<Form>(() => ({ progress: "", note: "", health: suggested ?? project.health }));
   const [busy, setBusy] = useState(false);
 
   const submit = async () => {
     if (!form.progress.trim()) {
-      toast.error("请填写本期进展");
+      toast.error("请填写这周做了什么");
       return;
     }
     setBusy(true);
     try {
-      await authFetch(`/api/projects/${project.id}/updates`, { method: "POST", body: JSON.stringify(form) });
+      // 所选与系统的建议不同:告诉服务端这是 PM 自己的判断
+      const override = suggested != null && form.health !== suggested;
+      await authFetch(`/api/projects/${project.id}/updates`, {
+        method: "POST",
+        body: JSON.stringify({ ...form, ...(override ? { healthOverride: true } : {}) }),
+      });
       toast.success("简报已发布", {
-        description: form.health === "on_track" ? undefined : `健康度标为「${HEALTH_LABEL[form.health]}」，已通知 CTO`,
+        description: form.health === "on_track" ? undefined : `项目标为「${HEALTH_PLAIN[form.health]}」，已通知 CTO`,
       });
       await ctx.refresh();
       onClose();
@@ -43,60 +51,55 @@ export function UpdateDialog({ ctx, onClose }: { ctx: DetailCtx; onClose: () => 
   };
 
   return (
-    <Dialog onClose={onClose} labelledBy="update-title" className="max-w-[640px]">
-      <DialogHeader
-        id="update-title"
-        title="写简报"
-        subtitle={`「${project.name}」· 阶段 ${project.currentStage} ${project.stages[project.currentStage - 1]?.name ?? ""}。说清这期做了什么，让 CTO 不用开会也知道项目怎么样。`}
-        onClose={onClose}
-      />
+    <Dialog onClose={onClose} labelledBy="update-title" className="max-w-[520px]">
+      <DialogHeader id="update-title" title="这周进展怎么样" subtitle={project.name} onClose={onClose} />
 
-      <div className="mt-5 grid gap-4">
-        <Field label="本期进展" hint="完成了什么" required>
+      <div className="mt-4 grid gap-4">
+        <Field label="这周做了什么" required>
           <Textarea
-            aria-label="本期进展"
+            aria-label="这周做了什么"
             value={form.progress}
             onChange={(e) => setForm((x) => ({ ...x, progress: e.target.value }))}
-            className="min-h-[64px] !text-[13px]"
-            placeholder="如：接口清单已梳理完，To-Be 流程初稿完成"
+            className="min-h-[72px] !text-[13px]"
+            placeholder="几句话就行"
           />
         </Field>
 
-        <Field label="备注" hint="选填">
+        <Field label="项目顺不顺利">
+          <div className="grid gap-2">
+            <div className="seg" role="group" aria-label="项目顺不顺利">
+              {(["on_track", "at_risk", "off_track"] as const).map((h) => (
+                <button key={h} type="button" onClick={() => setForm((x) => ({ ...x, health: h }))} aria-pressed={form.health === h} className={cn(form.health === h && "on")}>
+                  {HEALTH_PLAIN[h]}
+                </button>
+              ))}
+            </div>
+            {suggested && form.health === suggested && (
+              <p className="flex items-start gap-2.5 rounded-[14px] bg-[color:var(--amber-soft)] px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[color:var(--amber-deep)] shadow-[inset_0_0_0_0.5px_rgba(255,149,0,0.3)]">
+                <span aria-hidden="true" className="mt-0.5 shrink-0">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M12 8v4m0 4h.01" />
+                  </svg>
+                </span>
+                <span>
+                  系统帮你选了<b className="font-semibold text-neutral-900">「{HEALTH_PLAIN[suggested]}」</b>
+                  {project.progress?.reason ? `：${project.progress.reason}` : "。"}
+                  觉得不对可以改。
+                </span>
+              </p>
+            )}
+          </div>
+        </Field>
+
+        <Field label="还想说什么" hint="选填">
           <Textarea
-            aria-label="备注"
+            aria-label="还想说什么"
             value={form.note}
             onChange={(e) => setForm((x) => ({ ...x, note: e.target.value }))}
-            className="min-h-[84px] !text-[13px]"
-            placeholder="可写下期计划、风险与阻塞、需要的支持等"
+            className="min-h-[56px] !text-[13px]"
+            placeholder="下周打算、遇到的困难、需要谁帮忙"
           />
-        </Field>
-
-        <Field label="健康度" hint="随简报更新；非「正常」时通知 CTO">
-          <div className="grid grid-cols-3 gap-2">
-            {(["on_track", "at_risk", "off_track"] as const).map((h) => (
-              <button
-                key={h}
-                type="button"
-                onClick={() => setForm((x) => ({ ...x, health: h }))}
-                aria-pressed={form.health === h}
-                className={cn(
-                  "flex h-11 flex-col items-center justify-center rounded-2xl text-[14px] font-semibold transition",
-                  form.health === h
-                    ? cn(
-                        "text-white shadow-[0_6px_16px_-6px_rgba(23,42,80,0.4)]",
-                        h === "on_track" && "bg-[color:var(--green)]",
-                        h === "at_risk" && "bg-[color:var(--amber)]",
-                        h === "off_track" && "bg-[color:var(--red)]",
-                      )
-                    : "bg-white/55 text-[color:var(--ink-2)] shadow-[inset_0_0_0_0.5px_rgba(0,0,0,0.05)] hover:bg-white/80",
-                )}
-              >
-                {HEALTH_LABEL[h]}
-                <span className="text-[10px] font-normal opacity-80">{h === "on_track" ? "按计划推进" : h === "at_risk" ? "可能延期，需关注" : "明显偏离，需要介入"}</span>
-              </button>
-            ))}
-          </div>
         </Field>
       </div>
 
@@ -105,7 +108,7 @@ export function UpdateDialog({ ctx, onClose }: { ctx: DetailCtx; onClose: () => 
           取消
         </button>
         <button type="button" onClick={() => void submit()} disabled={busy} className="btn btn-primary disabled:opacity-60">
-          发布简报
+          写好了
         </button>
       </DialogActions>
     </Dialog>

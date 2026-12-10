@@ -16,6 +16,8 @@ func registerIntakeRoutes(mux *http.ServeMux, st *postgresStore) {
 	mux.HandleFunc("GET /api/projects/{id}/intake", st.handleGetIntake)
 	mux.HandleFunc("PUT /api/projects/{id}/intake/triage", st.handleIntakeTriage)
 	mux.HandleFunc("PUT /api/projects/{id}/intake/solution", st.handleIntakeSolution)
+	mux.HandleFunc("POST /api/projects/{id}/intake/nodes/confirm", st.handleIntakeNodeConfirm)
+	mux.HandleFunc("POST /api/projects/{id}/intake/nodes/takeover", st.handleIntakeNodeTakeover)
 	mux.HandleFunc("POST /api/projects/{id}/intake/cto-support", st.handleIntakeSupport)
 	mux.HandleFunc("POST /api/projects/{id}/intake/final", st.handleIntakeFinal)
 	mux.HandleFunc("POST /api/projects/{id}/intake/points", st.handleCreatePoint)
@@ -280,6 +282,7 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 		Reason     *string `json:"reason"`
 		Impl       *string `json:"impl"`
 		AssigneeID *string `json:"assigneeId"`
+		DueDate    *string `json:"dueDate"` // 这个节点原因的截止日(YYYY-MM-DD;空串清除)
 	}
 	var body struct {
 		Completeness     *string  `json:"completeness"`
@@ -330,6 +333,10 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 		seenNode[n.Key] = true
 		if n.Impl != nil && !validImpls[*n.Impl] {
 			writeError(w, http.StatusBadRequest, "实施方式只能是总行实施或分行实施")
+			return
+		}
+		if n.DueDate != nil && *n.DueDate != "" && !validDate(*n.DueDate) {
+			writeError(w, http.StatusBadRequest, "节点截止日格式应为 YYYY-MM-DD")
 			return
 		}
 		if n.Reason != nil {
@@ -464,9 +471,9 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 			}
 			return keys
 		}())
-		reasons, impls, assignees := 0, 0, 0
+		reasons, impls, assignees, dues := 0, 0, 0, 0
 		for _, n := range body.Nodes {
-			if err := saveNodeTx(ctx, tx, pr.ID, n.Line, n.Key, n.Reason, n.Impl, n.AssigneeID, a.ID); err != nil {
+			if err := saveNodeTx(ctx, tx, pr.ID, n.Line, n.Key, n.Reason, n.Impl, n.AssigneeID, n.DueDate, a.ID); err != nil {
 				return err
 			}
 			if n.Reason != nil {
@@ -477,6 +484,9 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 			}
 			if n.AssigneeID != nil {
 				assignees++
+			}
+			if n.DueDate != nil {
+				dues++
 			}
 			after := deref(n.AssigneeID)
 			if after != "" && after != merged[n.Key].AssigneeID && after != a.ID {
@@ -505,6 +515,9 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 		if assignees > 0 {
 			changed = append(changed, "节点交由 ×"+itoa(assignees))
 		}
+		if dues > 0 {
+			changed = append(changed, "节点截止日 ×"+itoa(dues))
+		}
 		if len(changed) == 0 {
 			return nil
 		}
@@ -515,6 +528,146 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.writeIntake(w, r, a, pathID(r))
+}
+
+// ---- 节点原因的确认与收回 ----
+
+// nodeActionIn 确认 / 收回某个节点原因的请求体:推进线 + 节点标识
+type nodeActionIn struct {
+	Line string `json:"line"`
+	Key  string `json:"key"`
+}
+
+// intakeNodeActionTx 确认 / 收回的公共校验:推进线与节点要合法、项目在进行中、第一个阶段是承接阶段、
+// 处于 PM 推进(阶段进行中)。权限(manage)由调用方先校验。返回合并后的节点数据与节点名。
+func intakeNodeActionTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []ProjectStage, in nodeActionIn) (NodePlan, string, error) {
+	if !validIntakeLines[in.Line] {
+		return NodePlan{}, "", badRequest("节点所属的推进线不合法")
+	}
+	if _, err := intakeContextTx(pr); err != nil {
+		return NodePlan{}, "", err
+	}
+	if stages[0].Status != StageInProgress {
+		return NodePlan{}, "", badRequest("只能在 PM 推进时确认或收回节点的原因")
+	}
+	asIs, _, err := asIsStepsTx(ctx, tx, pr.ID)
+	if err != nil {
+		return NodePlan{}, "", err
+	}
+	diag := Diagnose(asIs)
+	known := map[string]bool{}
+	for _, line := range []string{LineOffline, LineMobile} {
+		for _, ref := range diag.refs(line) {
+			known[ref.Key] = true
+		}
+	}
+	if !known[in.Key] {
+		return NodePlan{}, "", badRequest("有节点不在原因分析的诊断结果里（可能已被消除），请刷新后重试")
+	}
+	merged, err := loadNodePlansTx(ctx, tx, pr.ID)
+	if err != nil {
+		return NodePlan{}, "", err
+	}
+	name := nodeNames(diag, []string{in.Key})[in.Key]
+	return merged[in.Key], name, nil
+}
+
+// handleIntakeNodeConfirm POST /api/projects/{id}/intake/nodes/confirm —— PM 确认 BH 写的节点原因:
+// 要求已交由、原因非空、还没确认过。确认后这个节点在推进监控里就算完成。
+func (s *postgresStore) handleIntakeNodeConfirm(w http.ResponseWriter, r *http.Request) {
+	a, ok := currentActor(w, r, s)
+	if !ok {
+		return
+	}
+	var body nodeActionIn
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "请求数据格式不正确")
+		return
+	}
+	if !s.inProjectLock(w, r, pathID(r), func(ctx context.Context, tx *sql.Tx, pr *Project, stages []ProjectStage, _ *actor, c caps) error {
+		if !c.manage() {
+			return noPermission()
+		}
+		pl, name, err := intakeNodeActionTx(ctx, tx, pr, stages, body)
+		if err != nil {
+			return err
+		}
+		// 状态校验在权限之后:三种不满足都要说清差什么
+		if strings.TrimSpace(pl.Reason) == "" {
+			return badRequest("「" + name + "」的原因还没写，不用确认")
+		}
+		if pl.AssigneeID == "" {
+			return badRequest("「" + name + "」的原因是 PM 自己写的，不需要确认")
+		}
+		if pl.ConfirmedAt != nil {
+			return conflict("「" + name + "」的原因已经确认过了")
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE intake_node_plans SET confirmed_at = now(), confirmed_by = $3, updated_by = $3, updated_at = now()
+			WHERE project_id = $1 AND node_key = $2`, pr.ID, body.Key, a.ID); err != nil {
+			return err
+		}
+		var who string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = $1`, pl.AssigneeID).Scan(&who); err != nil {
+			return err
+		}
+		if err := addEventTx(ctx, tx, pr.ID, "intake", "", a, "intake_node_confirmed", map[string]any{
+			"line": body.Line, "nodeKey": body.Key, "nodeName": name, "user": who, "userId": pl.AssigneeID,
+		}); err != nil {
+			return err
+		}
+		return notifyTx(ctx, tx, pl.AssigneeID, "intake_node_confirmed", pr.ID, "", "",
+			a.name()+"已确认你写的「"+name+"」的原因", "intake_node_confirmed:"+pr.ID+":"+body.Key+":"+timeNowKey())
+	}) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleIntakeNodeTakeover POST /api/projects/{id}/intake/nodes/takeover —— PM 把交出去的节点原因收回来自己写:
+// 要求已交由、原因还没写(写了就不能收回,让 PM 直接确认)。收回后清掉交由人与截止日。
+func (s *postgresStore) handleIntakeNodeTakeover(w http.ResponseWriter, r *http.Request) {
+	a, ok := currentActor(w, r, s)
+	if !ok {
+		return
+	}
+	var body nodeActionIn
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "请求数据格式不正确")
+		return
+	}
+	if !s.inProjectLock(w, r, pathID(r), func(ctx context.Context, tx *sql.Tx, pr *Project, stages []ProjectStage, _ *actor, c caps) error {
+		if !c.manage() {
+			return noPermission()
+		}
+		pl, name, err := intakeNodeActionTx(ctx, tx, pr, stages, body)
+		if err != nil {
+			return err
+		}
+		if pl.AssigneeID == "" {
+			return badRequest("「" + name + "」的原因没有交由给经办，不用收回")
+		}
+		if strings.TrimSpace(pl.Reason) != "" {
+			return badRequest("「" + name + "」的原因已经写了，不能收回；可以直接确认")
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE intake_node_plans SET assignee_id = '', assigned_at = NULL, due_date = NULL, updated_by = $3, updated_at = now()
+			WHERE project_id = $1 AND node_key = $2`, pr.ID, body.Key, a.ID); err != nil {
+			return err
+		}
+		var who string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = $1`, pl.AssigneeID).Scan(&who); err != nil {
+			return err
+		}
+		if err := addEventTx(ctx, tx, pr.ID, "intake", "", a, "intake_node_taken_back", map[string]any{
+			"line": body.Line, "nodeKey": body.Key, "nodeName": name, "user": who, "userId": pl.AssigneeID,
+		}); err != nil {
+			return err
+		}
+		return notifyTx(ctx, tx, pl.AssigneeID, "intake_node_taken_back", pr.ID, "", "",
+			"「"+name+"」的原因"+a.name()+"收回去自己写了，你不用再写", "intake_node_taken_back:"+pr.ID+":"+body.Key+":"+timeNowKey())
+	}) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // ---- 申请 CTO 协助 ----

@@ -36,7 +36,9 @@ export function focusAnchor(id: string | null) {
   window.setTimeout(() => {
     const el = document.getElementById(id);
     if (!el) return;
-    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    // 直接滚到位(不用平滑滚动):承接页这类边加载边撑高的页面,平滑滚动会被后面的布局变化打断,目标会停在首屏之外
+    el.scrollIntoView({ behavior: "instant", block: "center" });
+    window.setTimeout(() => el.scrollIntoView({ behavior: "instant", block: "center" }), 500);
     const control = el.matches("input,select,textarea")
       ? el
       : el.querySelector<HTMLElement>("input,select,textarea") ?? el.querySelector<HTMLElement>("button");

@@ -1,17 +1,32 @@
 import type { PendingReview, ProjectView, WorkItem } from "@/lib/types";
 import { dueInfo } from "@/lib/labels";
+import { isAttentionProject } from "@/lib/progress";
+
+/** 需要关注的排序:越要紧越靠前 */
+const RISK_RANK: Record<string, number> = { late: 5, block: 4, stall: 3, wait: 2, ok: 0 };
 import { needsMyFinal, needsMyTriage } from "@/lib/intake";
 
 /**
- * 工作台的内容:把"我要做的事"归成五类,外加右栏的项目与风险。
+ * 工作台的内容:把"我要做的事"归成几类,外加右栏的项目与风险。
  * 工作台页面和外壳(侧栏「工作台」后的数字)都从这里算,保证两处的口径一致。
  *
  *   待我评审      我是当前关卡的评审人,且有等我决定的评审(含 CTO 的技术可行性评估)
  *   待我初析指派  PMO 与管理员:新流程还没有 PM,等初级分析与指派
  *   待我终审      PMO 与管理员:技术可行性评估已通过,等终审
- *   等我推进      仅 PM:我负责的项目轮到我了,或者已经逾期、阻塞
+ *   今天要做的    仅 PM:我负责的项目里没动静 / 已超期 / 在等别人的,按状态分三组(推进摘要)
  *   我的任务      所有人:分配给我的未完成任务
  */
+
+/** 「今天要做的」的三组:没动静 / 已超期(卡住了的并进这组)/ 在等别人;顺序即要紧程度 */
+export interface TodayModel {
+  stall: ProjectView[];
+  late: ProjectView[];
+  wait: ProjectView[];
+  /** 已超期组里卡住了几件(组头点出「有 N 件事卡住了」) */
+  blocked: number;
+  /** 三组合计(侧栏「工作台」后的数字里,推进占的就是这个数) */
+  total: number;
+}
 
 export interface WorkbenchModel {
   review: PendingReview[];
@@ -19,7 +34,10 @@ export interface WorkbenchModel {
   final: ProjectView[];
   /** 待我核准完成:PM 发起了完成申请,等 PMO 通过/退回 */
   completeReq: ProjectView[];
-  advance: ProjectView[];
+  /** 今天要做的(PM):没动静 / 已超期 / 在等别人 */
+  today: TodayModel;
+  /** 都顺利的项目:默认收起成一句「其他 N 个项目都顺利,不用管」 */
+  smooth: ProjectView[];
   tasks: WorkItem[];
   /** 需要关注:有风险 / 逾期 / 阻塞的在途项目 */
   risky: ProjectView[];
@@ -29,9 +47,9 @@ export interface WorkbenchModel {
   submitted: ProjectView[];
   /** 管理员 / CTO:看全局 */
   oversee: boolean;
-  /** 四类合计 */
+  /** 各组合计 */
   total: number;
-  /** 其中已经拖了的:等了 3 天以上的评审、逾期的任务与项目 */
+  /** 其中已经拖了的:等了 3 天以上的评审、逾期的任务与已超期的项目 */
   urgent: number;
 }
 
@@ -72,10 +90,20 @@ export function computeWorkbench(me: { id: string; role: string; jobRole: string
   const completeReq = active.filter((p) => p.completionStatus === "pending" && p.can.assign)
     .sort((a, b) => (a.completionRequestedAt ?? "").localeCompare(b.completionRequestedAt ?? ""));
 
-  const advance =
-    me.jobRole === "pm"
-      ? active.filter((p) => iAmPM(myId, p) && (p.pendingOn === "pm" || p.stats.overdue > 0 || p.stats.blocked > 0 || isStageOverdue(p)))
-      : [];
+  // 今天要做的(PM):按推进摘要的状态分三组;接口默认排序已是「要紧的在前」,这里只分组、不再重排。
+  // 卡住了的并进「已超期」组,行内点出;都顺利的收起来,不占地方。
+  const pmActive = me.jobRole === "pm" ? active.filter((p) => iAmPM(myId, p)) : [];
+  const stateOf = (p: ProjectView) => p.progress?.state ?? "ok";
+  const today: TodayModel = {
+    stall: pmActive.filter((p) => stateOf(p) === "stall"),
+    late: pmActive.filter((p) => stateOf(p) === "late" || stateOf(p) === "block"),
+    wait: pmActive.filter((p) => stateOf(p) === "wait"),
+    blocked: pmActive.filter((p) => stateOf(p) === "block").length,
+    total: 0,
+  };
+  today.total = today.stall.length + today.late.length + today.wait.length;
+  // 都顺利(包括暂时没有摘要的):默认收起
+  const smooth = pmActive.filter((p) => !today.stall.includes(p) && !today.late.includes(p) && !today.wait.includes(p));
 
   // 每组都把最该先做的排在最前:清单默认只露前三条,排在前面的必须是最要紧的
   // 任务:逾期 → 阻塞 → 快到期 → 没有截止日 → 还早;同档按截止日
@@ -89,16 +117,17 @@ export function computeWorkbench(me: { id: string; role: string; jobRole: string
   const openTasks = tasks
     .filter((t) => t.status !== "done" && t.status !== "cancelled")
     .sort((a, b) => taskRank(a) - taskRank(b) || (a.dueDate || "9999").localeCompare(b.dueDate || "9999"));
-  // 评审:等得久的在前;待初析:提交得早的在前;待终审:等得久的在前;等我推进:逾期、阻塞多的在前
+  // 评审:等得久的在前;待初析:提交得早的在前;待终审:等得久的在前
   const orderedReviews = [...reviews].sort((a, b) => b.waitingDays - a.waitingDays);
   const orderedAssign = [...assign].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const orderedFinal = [...final].sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
-  const orderedAdvance = [...advance].sort(
-    (a, b) => (b.stats.overdue + b.stats.blocked) - (a.stats.overdue + a.stats.blocked) || a.createdAt.localeCompare(b.createdAt),
-  );
 
-  const riskyAll = active.filter(isRisky);
-  const risky = oversee ? riskyAll : me.jobRole === "pm" ? riskyAll.filter((p) => iAmPM(myId, p)) : [];
+  // 需要关注:推进状态不顺利的(没动静 / 已超期 / 卡住了 / 在等别人)优先,其次是健康度、逾期与阻塞;
+  // 要紧的排前面,同档按几天没动降序
+  const riskyAll = active.filter((p) => isRisky(p) || isAttentionProject(p) || stateOf(p) === "wait");
+  const risky = (oversee ? riskyAll : me.jobRole === "pm" ? riskyAll.filter((p) => iAmPM(myId, p)) : []).sort(
+    (a, b) => RISK_RANK[stateOf(b)] - RISK_RANK[stateOf(a)] || b.progress?.stalledDays - a.progress?.stalledDays,
+  );
 
   // 参与的项目:我负责的排前面,其余按最近更新排
   const mine = oversee
@@ -115,7 +144,7 @@ export function computeWorkbench(me: { id: string; role: string; jobRole: string
   const urgent =
     orderedReviews.filter((r) => r.waitingDays >= 3).length +
     openTasks.filter((t) => dueInfo(t.dueDate)?.overdue).length +
-    orderedAdvance.filter((p) => p.stats.overdue > 0 || isStageOverdue(p)).length +
+    today.late.length +
     orderedAssign.filter((p) => Date.now() - new Date(p.createdAt).getTime() >= 3 * 86_400_000).length;
 
   return {
@@ -123,13 +152,14 @@ export function computeWorkbench(me: { id: string; role: string; jobRole: string
     assign: orderedAssign,
     final: orderedFinal,
     completeReq,
-    advance: orderedAdvance,
+    today,
+    smooth,
     tasks: openTasks,
     risky,
     mine,
     submitted,
     oversee,
-    total: orderedReviews.length + orderedAssign.length + orderedFinal.length + orderedAdvance.length + openTasks.length + completeReq.length,
+    total: orderedReviews.length + orderedAssign.length + orderedFinal.length + today.total + openTasks.length + completeReq.length,
     urgent,
   };
 }

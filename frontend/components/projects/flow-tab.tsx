@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 流程:立项时的 As-Is 与当前流程定义(To-Be 工作副本)并排对比,配流程改善指标。
+ * 流程:提交时的 As-Is 与当前流程定义(To-Be 工作副本)并排对比,配流程改善指标。
  * 版本快照由关卡自动触发:建项目时 As-Is;G3 通过时 To-Be 基线;G6 通过时已发布。
  */
 
@@ -109,7 +109,7 @@ export function FlowTab({ ctx, autoEdit = null, onAutoEditDone }: { ctx: DetailC
       {/* 工具行 */}
       <div className="flex flex-wrap items-center gap-2.5">
         <div className="min-w-0 flex-1 text-[13px] leading-relaxed text-[color:var(--ink-2)]">
-          左边是立项时的流程（As-Is），右边是当前的流程定义（To-Be 工作副本）。
+          左边是流程提交时的样子（As-Is），右边是当前的流程定义（To-Be 工作副本）。
           {snapshotNote(project)}
         </div>
         {process && (
@@ -162,7 +162,7 @@ export function FlowTab({ ctx, autoEdit = null, onAutoEditDone }: { ctx: DetailC
               <thead>
                 <tr className="text-left text-xs text-[color:var(--ink-3)]">
                   <th className="pb-2 pr-4 font-medium">指标</th>
-                  <th className="pb-2 pr-4 text-right font-medium">立项时（As-Is）</th>
+                  <th className="pb-2 pr-4 text-right font-medium">提交时（As-Is）</th>
                   <th className="pb-2 pr-4 text-right font-medium">当前（To-Be）</th>
                   <th className="pb-2 text-right font-medium">变化</th>
                 </tr>
@@ -199,7 +199,7 @@ export function FlowTab({ ctx, autoEdit = null, onAutoEditDone }: { ctx: DetailC
       {/* 并排流程图 */}
       <div className="grid gap-4 xl:grid-cols-2">
         <ChartPane
-          title={view ? `${KIND_LABEL[view.kind] ?? "版本"} · v${view.version}` : "立项时 · As-Is"}
+          title={view ? `${KIND_LABEL[view.kind] ?? "版本"} · v${view.version}` : "提交时 · As-Is"}
           subtitle={view ? fmtDateTime(view.createdAt) : "还没有快照"}
           source={leftSource}
         />

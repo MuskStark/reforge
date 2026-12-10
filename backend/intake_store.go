@@ -65,6 +65,14 @@ CREATE TABLE IF NOT EXISTS intake_node_plans (
 ALTER TABLE intake_node_plans ADD COLUMN IF NOT EXISTS reason      TEXT NOT NULL DEFAULT '';
 ALTER TABLE intake_node_plans ADD COLUMN IF NOT EXISTS impl        TEXT NOT NULL DEFAULT '';
 ALTER TABLE intake_node_plans ADD COLUMN IF NOT EXISTS assignee_id TEXT NOT NULL DEFAULT '';
+-- 推进监控(2026-11-30):节点的承接进度。交由时写 assigned_at、收回时清空;due_date 是这个节点
+-- 原因的截止日(没设时按所在阶段的截止日);reason_at 记原因最近一次从空变成非空的时间,
+-- 原因被改过就要重新确认(写原因时清 confirmed_at);PM 自己写的节点写完即算完成,不需要确认
+ALTER TABLE intake_node_plans ADD COLUMN IF NOT EXISTS assigned_at TIMESTAMPTZ;
+ALTER TABLE intake_node_plans ADD COLUMN IF NOT EXISTS due_date    DATE;
+ALTER TABLE intake_node_plans ADD COLUMN IF NOT EXISTS reason_at   TIMESTAMPTZ;
+ALTER TABLE intake_node_plans ADD COLUMN IF NOT EXISTS confirmed_at TIMESTAMPTZ;
+ALTER TABLE intake_node_plans ADD COLUMN IF NOT EXISTS confirmed_by TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS intake_points (
   id         TEXT PRIMARY KEY,
@@ -247,22 +255,28 @@ func loadPlansTx(ctx context.Context, q runner, projectID string) (map[string]ma
 	return out, rows.Err()
 }
 
-// NodePlan 一个节点的逐项承接数据:原因、实施方式、被交由的经办。按 node_key 跨线合并后的一份
-// (实施方式是节点属性;Status / Note 是精简前的标注,只读不写)
+// NodePlan 一个节点的逐项承接数据:原因、实施方式、被交由的经办与推进监控要用的几个时间点。
+// 按 node_key 跨线合并后的一份(实施方式是节点属性;Status / Note 是精简前的标注,只读不写)
 type NodePlan struct {
-	Status     string
-	Note       string
-	Reason     string
-	Impl       string
-	AssigneeID string
-	UpdatedBy  string
-	UpdatedAt  *time.Time
+	Status      string
+	Note        string
+	Reason      string
+	Impl        string
+	AssigneeID  string
+	AssignedAt  *time.Time // 交由给某人的时间;交给人时写、收回时清空
+	DueDate     string     // 这个节点原因的截止日(YYYY-MM-DD;空 = 按所在阶段的截止日)
+	ReasonAt    *time.Time // 原因最近一次从空变成非空的时间
+	ConfirmedAt *time.Time // PM 确认原因的时间;原因被改过就清空重认
+	ConfirmedBy string
+	UpdatedBy   string
+	UpdatedAt   *time.Time
 }
 
 // loadNodePlansTx 项目里全部节点的承接数据,按 node_key 合并:同一节点计入两类时只算一份,
-// 原因 / 实施方式 / 交由取第一个非空值,处理状态取第一个非「待定」的值
+// 原因 / 实施方式 / 交由取第一个非空值,处理状态取第一个非「待定」的值,时间点取第一个非空的
 func loadNodePlansTx(ctx context.Context, q runner, projectID string) (map[string]NodePlan, error) {
-	rows, err := q.QueryContext(ctx, `SELECT node_key, status, note, reason, impl, assignee_id, updated_by, updated_at
+	rows, err := q.QueryContext(ctx, `SELECT node_key, status, note, reason, impl, assignee_id,
+		assigned_at, COALESCE(due_date::text,''), reason_at, confirmed_at, confirmed_by, updated_by, updated_at
 		FROM intake_node_plans WHERE project_id = $1 ORDER BY line_key, node_key`, projectID)
 	if err != nil {
 		return nil, err
@@ -272,10 +286,12 @@ func loadNodePlansTx(ctx context.Context, q runner, projectID string) (map[strin
 	for rows.Next() {
 		var key string
 		var p NodePlan
-		var updated sql.NullTime
-		if err := rows.Scan(&key, &p.Status, &p.Note, &p.Reason, &p.Impl, &p.AssigneeID, &p.UpdatedBy, &updated); err != nil {
+		var assigned, reasonAt, confirmed, updated sql.NullTime
+		if err := rows.Scan(&key, &p.Status, &p.Note, &p.Reason, &p.Impl, &p.AssigneeID,
+			&assigned, &p.DueDate, &reasonAt, &confirmed, &p.ConfirmedBy, &p.UpdatedBy, &updated); err != nil {
 			return nil, err
 		}
+		p.AssignedAt, p.ReasonAt, p.ConfirmedAt = nullTimePtr(assigned), nullTimePtr(reasonAt), nullTimePtr(confirmed)
 		p.UpdatedAt = nullTimePtr(updated)
 		cur := out[key]
 		if cur.Reason == "" {
@@ -286,6 +302,18 @@ func loadNodePlansTx(ctx context.Context, q runner, projectID string) (map[strin
 		}
 		if cur.AssigneeID == "" {
 			cur.AssigneeID = p.AssigneeID
+		}
+		if cur.AssignedAt == nil {
+			cur.AssignedAt = p.AssignedAt
+		}
+		if cur.DueDate == "" {
+			cur.DueDate = p.DueDate
+		}
+		if cur.ReasonAt == nil {
+			cur.ReasonAt = p.ReasonAt
+		}
+		if cur.ConfirmedAt == nil {
+			cur.ConfirmedAt, cur.ConfirmedBy = p.ConfirmedAt, p.ConfirmedBy
 		}
 		if cur.Status == "" || cur.Status == PlanPending {
 			cur.Status = p.Status
@@ -301,19 +329,73 @@ func loadNodePlansTx(ctx context.Context, q runner, projectID string) (map[strin
 	return out, rows.Err()
 }
 
-// saveNodeTx 保存一个节点的逐项承接数据(原因 / 实施方式 / 交由;传 nil 的字段保持不变)。
-// 行按 (推进线, node_key) 落;实施方式是节点属性,写完把别的线上的同一节点同步成一样的值
-func saveNodeTx(ctx context.Context, q runner, projectID, line, nodeKey string, reason, impl, assigneeID *string, by string) error {
+// saveNodeTx 保存一个节点的逐项承接数据(原因 / 实施方式 / 交由 / 截止日;传 nil 的字段保持不变)。
+// 行按 (推进线, node_key) 落;实施方式是节点属性,写完把别的线上的同一节点同步成一样的值。
+// 推进监控的进度标记(推进监控见 progress.go):
+//   - assignee_id 从空变成非空时写 assigned_at = now();被清空时 assigned_at、due_date 一起清空
+//   - 原因从空变成非空时写 reason_at = now();写下的原因与原值不同(被改过)就清掉 confirmed_at,要求重新确认
+func saveNodeTx(ctx context.Context, q runner, projectID, line, nodeKey string, reason, impl, assigneeID, dueDate *string, by string) error {
 	if _, err := q.ExecContext(ctx, `INSERT INTO intake_node_plans (project_id, line_key, node_key, updated_by, updated_at)
 		VALUES ($1, $2, $3, $4, now()) ON CONFLICT (project_id, line_key, node_key) DO NOTHING`, projectID, line, nodeKey, by); err != nil {
 		return err
 	}
+	// 先读这一行的现状,据此推进度标记(项目行锁内串行执行,读到的是最新值)
+	var cur struct{ Reason, Impl, AssigneeID, DueDate, ConfirmedBy string }
+	var curAssigned, curReasonAt, curConfirmed, curUpdated sql.NullTime
+	if err := q.QueryRowContext(ctx, `SELECT reason, impl, assignee_id, COALESCE(due_date::text,''),
+		assigned_at, reason_at, confirmed_at, confirmed_by, updated_at
+		FROM intake_node_plans WHERE project_id = $1 AND line_key = $2 AND node_key = $3`,
+		projectID, line, nodeKey).Scan(&cur.Reason, &cur.Impl, &cur.AssigneeID, &cur.DueDate,
+		&curAssigned, &curReasonAt, &curConfirmed, &cur.ConfirmedBy, &curUpdated); err != nil {
+		return err
+	}
+	finalReason, finalImpl, finalAssignee, finalDue, finalConfirmedBy := cur.Reason, cur.Impl, cur.AssigneeID, cur.DueDate, cur.ConfirmedBy
+	if reason != nil {
+		finalReason = *reason
+	}
+	if impl != nil {
+		finalImpl = *impl
+	}
+	if assigneeID != nil {
+		finalAssignee = *assigneeID
+	}
+	if dueDate != nil {
+		finalDue = *dueDate
+	}
+	var finalAssigned, finalReasonAt, finalConfirmed any
+	if t := curAssigned.Time; curAssigned.Valid {
+		finalAssigned = t
+	}
+	if t := curReasonAt.Time; curReasonAt.Valid {
+		finalReasonAt = t
+	}
+	if t := curConfirmed.Time; curConfirmed.Valid {
+		finalConfirmed = t
+	}
+	// 交由:空 → 非空记时间;非空 → 空连同截止日一起清(收回)
+	if assigneeID != nil {
+		switch {
+		case *assigneeID != "" && cur.AssigneeID == "":
+			finalAssigned = time.Now()
+		case *assigneeID == "" && cur.AssigneeID != "":
+			finalAssigned = nil
+			finalDue = ""
+		}
+	}
+	// 原因:从空变成非空记 reason_at;写下的原因被改过(与原值不同)就要求重新确认
+	if reason != nil && strings.TrimSpace(finalReason) != "" {
+		if strings.TrimSpace(cur.Reason) == "" {
+			finalReasonAt = time.Now()
+		}
+		if strings.TrimSpace(finalReason) != strings.TrimSpace(cur.Reason) {
+			finalConfirmed, finalConfirmedBy = nil, ""
+		}
+	}
 	if _, err := q.ExecContext(ctx, `UPDATE intake_node_plans SET
-		reason      = COALESCE($4, reason),
-		impl        = COALESCE($5, impl),
-		assignee_id = COALESCE($6, assignee_id),
-		updated_by  = $7, updated_at = now()
-		WHERE project_id = $1 AND line_key = $2 AND node_key = $3`, projectID, line, nodeKey, reason, impl, assigneeID, by); err != nil {
+		reason = $4, impl = $5, assignee_id = $6, assigned_at = $7, due_date = NULLIF($8,'')::date,
+		reason_at = $9, confirmed_at = $10, confirmed_by = $11, updated_by = $12, updated_at = now()
+		WHERE project_id = $1 AND line_key = $2 AND node_key = $3`,
+		projectID, line, nodeKey, finalReason, finalImpl, finalAssignee, finalAssigned, finalDue, finalReasonAt, finalConfirmed, finalConfirmedBy, by); err != nil {
 		return err
 	}
 	if impl != nil && *impl != "" {

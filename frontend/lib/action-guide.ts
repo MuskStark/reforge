@@ -2,6 +2,7 @@ import type { SessionUser } from "@/lib/auth";
 import type { ProjectView, WorkItem } from "@/lib/types";
 import { canEditSubmission, iAmPM } from "@/lib/workbench";
 import { MODE_LABEL } from "@/lib/labels";
+import { isAttention } from "@/lib/progress";
 import { awaitingFinal, inIntakeStage, myIntakeAction } from "@/lib/intake";
 import { fmtDateTime } from "@/lib/labels";
 
@@ -98,6 +99,8 @@ export function guideFor(
   // ---- PM 推进:必交付物与评审提交(提交入口在「评审」,清单在「计划」) ----
   if (!atIntake && cur?.status === "in_progress" && cur.gate && project.hasPm && iAmPM(me.id, project)) {
     if (missingRequired.length > 0) {
+      // 还差必交付物这件事,概览的推进结论条已经在说(没动静 / 已超期 / 卡住了):同一件事只在一处出现,行动卡退出
+      if (isAttention(project.progress?.state ?? "ok")) return null;
       return {
         tone: "amber",
         icon: "list",

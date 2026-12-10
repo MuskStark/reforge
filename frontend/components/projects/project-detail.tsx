@@ -13,9 +13,10 @@ import Link from "next/link";
 import { Braces, ChevronDown, ClipboardList, Download, Eye, FileSignature, FileText, GitCompareArrows, History, Pencil, Route, UserCog, Users } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, authFetchBlob, saveBlob, type SessionUser } from "@/lib/auth";
-import type { FlowProcess, ProjectComment, ProjectView, UserDir, WorkItem } from "@/lib/types";
+import type { FlowProcess, ProgressUnit, ProjectComment, ProjectView, UserDir, WorkItem } from "@/lib/types";
 import { canEditSubmission } from "@/lib/workbench";
-import { acceptStageOf, fmtDateTime, HEALTH_LABEL, healthClass, MODE_LABEL, OVERALL, PRIORITY_LABEL, priorityClass, STATUS_LABEL, statusClass } from "@/lib/labels";
+import { acceptStageOf, fmtDateTime, HEALTH_LABEL, healthClass, MODE_LABEL, OVERALL, PROGRESS_LABEL, PRIORITY_LABEL, priorityClass, progressChipClass, progressDotColor, STATUS_LABEL, statusClass } from "@/lib/labels";
+import { unitButtonLabel, unitNote, unitTab } from "@/lib/progress";
 import { OVERALL_MODE_LABEL, countersignMode } from "@/lib/step-checks";
 import { AppShell, PageHead, StateLine } from "@/components/shell/app-shell";
 import { ActionGuideCard } from "@/components/projects/action-guide";
@@ -62,6 +63,9 @@ export interface DetailCtx {
   /** 改项目基本信息,成功后更新本地状态并返回新项目 */
   patchProject: (body: Record<string, unknown>) => Promise<ProjectView | null>;
   goTab: (t: DetailTab, opts?: { item?: string }) => void;
+  /** 承接页要滚到并聚焦的节点(工作台 / 概览的「去写」带过来;来自地址栏 node / line 参数) */
+  focusNode: { node: string; line: string } | null;
+  setFocusNode: (v: { node: string; line: string } | null) => void;
   setMembersOpen: (v: boolean) => void;
   setUpdateOpen: (v: boolean) => void;
   setFlowChartOpen: (v: boolean) => void;
@@ -83,6 +87,8 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
    *  null = 还没定(等读到项目后按承接是否走完决定默认落点) */
   const [tab, setTab] = useState<DetailTab | "gate" | null>(null);
   const [focusItem, setFocusItem] = useState<string | null>(null);
+  /** 承接页要滚到并聚焦的节点:地址栏 node / line 参数,或概览结论条里的「去写」 */
+  const [focusNode, setFocusNode] = useState<{ node: string; line: string } | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
   const [updateOpen, setUpdateOpen] = useState(false);
   const [flowChartOpen, setFlowChartOpen] = useState(false);
@@ -104,6 +110,8 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
       setFocusItem(it);
       setTab("plan");
     }
+    const nd = q.get("node");
+    if (t === "intake" && nd) setFocusNode({ node: nd, line: q.get("line") ?? "" });
   }, []);
 
   const loadAll = useCallback(async () => {
@@ -219,6 +227,8 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
     refresh: loadAll,
     patchProject,
     goTab,
+    focusNode,
+    setFocusNode,
     setMembersOpen,
     setUpdateOpen,
     setFlowChartOpen,
@@ -295,6 +305,12 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
       {/* 元信息 */}
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <span className={cn(statusClass(project.status), "!h-[24px]")}>{STATUS_LABEL[project.status]}</span>
+        {project.status === "active" && project.progress && project.progress.state !== "ok" && (
+          <span className={cn(progressChipClass(project.progress.state), "!h-[24px] !px-3 text-[12.5px]")}>
+            <i className="dot" aria-hidden="true" />
+            {PROGRESS_LABEL[project.progress.state]}
+          </span>
+        )}
         {project.status === "active" && cur && (
           <span className="badge badge-blue !h-[24px]">
             阶段 {cur.seq} · {cur.name} · {stageStatusText(project, cur.status)}
@@ -454,6 +470,207 @@ function ExportMenu({ id, name }: { id: string; name: string }) {
   );
 }
 
+/* ---------------- 推进结论条 + 需要你留意的 ---------------- */
+
+/** 结论条的四种配色:琥珀=没动静、靛蓝=在等别人、红=已超期/卡住了、绿=顺利 */
+const VERDICT_TONE: Record<"amber" | "indigo" | "red" | "green", { bg: string; bead: string; ring: string; shadow: string }> = {
+  amber: { bg: "linear-gradient(180deg, rgba(255,247,235,0.9), rgba(255,243,224,0.72))", bead: "linear-gradient(180deg,#ffb340,var(--amber))", ring: "rgba(255,149,0,0.3)", shadow: "rgba(154,98,0,0.4)" },
+  indigo: { bg: "linear-gradient(180deg, rgba(240,240,255,0.9), rgba(238,238,255,0.72))", bead: "linear-gradient(180deg,#7b79ff,var(--indigo))", ring: "rgba(88,86,214,0.3)", shadow: "rgba(70,68,200,0.4)" },
+  red: { bg: "linear-gradient(180deg, rgba(255,241,240,0.9), rgba(255,236,235,0.72))", bead: "linear-gradient(180deg,#ff7a6e,var(--red))", ring: "rgba(255,59,48,0.3)", shadow: "rgba(201,38,29,0.4)" },
+  green: { bg: "linear-gradient(180deg, rgba(238,250,241,0.9), rgba(232,248,236,0.72))", bead: "linear-gradient(180deg,#5bd97c,var(--green))", ring: "rgba(52,199,89,0.35)", shadow: "rgba(34,113,58,0.4)" },
+};
+
+const verdictToneOf = (state: ProgressUnit["state"]): "amber" | "indigo" | "red" | "green" => (state === "stall" ? "amber" : state === "wait" ? "indigo" : state === "ok" || state === "done" ? "green" : "red");
+
+/**
+ * 概览顶部的推进结论:一句话说清「这个项目现在怎么样、有什么要你处理」,下面只列要留意的几件,
+ * 其余收进折叠条。每一行只有一颗按钮,按 unit.action 给(去写 / 提醒一下 / 我自己来写 / 确认 / 去看看)。
+ */
+function ProgressPanel({ ctx }: { ctx: DetailCtx }) {
+  const { project, me, refresh, goTab, setFocusNode } = ctx;
+  const prog = project.progress;
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [foldOpen, setFoldOpen] = useState(false);
+  /** 这次打开页面里已经提醒过的单元:再点就变成「我自己来写」(催过了还没用,收回自己写) */
+  const [reminded, setReminded] = useState<Set<string>>(new Set());
+
+  if (project.status !== "active" || !prog) return null;
+
+  const atIntake = inIntakeStage(project);
+  const open = prog.units.filter((u) => !u.done);
+  const attention = open.slice(0, 6);
+  const shown = new Set(attention.map((u) => u.key));
+  const rest = prog.units.filter((u) => !shown.has(u.key));
+  const doneRest = rest.filter((u) => u.done).length;
+  const waitRest = rest.filter((u) => u.state === "wait").length;
+  const todoRest = rest.filter((u) => u.state === "todo").length;
+
+  const waitNames = [...new Set(prog.units.filter((u) => u.state === "wait").map((u) => u.ownerName).filter(Boolean))];
+  const namePair = waitNames.slice(0, 2).join("、");
+  const blockCount = prog.units.filter((u) => u.state === "block").length || prog.todo;
+
+  // 结论句:每种状态一句,数字来自服务端的推进摘要;同一件事不在行动卡与结论条里说两遍
+  const head =
+    prog.state === "stall"
+      ? prog.stalledDays > 0
+        ? `这个项目 ${prog.stalledDays} 天没动了，还差 ${prog.todo + prog.waiting} 件事`
+        : `还差 ${prog.todo + prog.waiting} 件事没做完`
+      : prog.state === "wait"
+        ? prog.stalledDays > 0
+          ? prog.waitDays > 0
+            ? `在等 ${namePair || "别人"}，已经 ${prog.waitDays} 天`
+            : `在等 ${namePair || "别人"}，已经 ${prog.stalledDays} 天`
+          : `在等 ${namePair || "别人"}`
+        : prog.state === "late"
+          ? `这一步晚了 ${prog.lateDays || prog.stalledDays} 天，还差 ${prog.todo + prog.waiting} 件事`
+          : prog.state === "block"
+            ? `有 ${blockCount} 件事卡住了`
+            : "一切顺利，没有要你处理的事";
+  const sub =
+    prog.state === "stall"
+      ? [prog.waiting > 0 ? `其中 ${prog.waiting} 件在等${namePair || "别人"}` : "", prog.mine > 0 ? `${prog.mine} 件要你自己写` : ""].filter(Boolean).join("，")
+      : prog.state === "ok"
+        ? ""
+        : prog.reason;
+
+  const tone = VERDICT_TONE[verdictToneOf(prog.state)];
+
+  /** 一行上的「去写 / 去看看」:落到对应标签;节点带 node / line 参数,打开后滚到并聚焦输入框 */
+  const goUnit = (u: ProgressUnit) => {
+    const tab = unitTab(u);
+    if (tab === "intake") {
+      if (u.nodeKey && u.line) setFocusNode({ node: u.nodeKey, line: u.line });
+      goTab("intake");
+    } else {
+      goTab(tab);
+    }
+  };
+
+  /** 「提醒一下 / 我自己来写 / 确认」:写接口 + 刷新;失败时后端给的话直接给人看 */
+  const runUnitAction = async (u: ProgressUnit) => {
+    setBusyKey(u.key);
+    try {
+      if (u.action === "remind") {
+        await authFetch(`/api/projects/${project.id}/progress/remind`, { method: "POST", body: JSON.stringify({ key: u.key }) });
+        toast.success(`已提醒 ${u.ownerName || "对方"}`, { description: u.title });
+        setReminded((prev) => new Set(prev).add(u.key));
+      } else if (u.action === "takeover") {
+        await authFetch(`/api/projects/${project.id}/intake/nodes/takeover`, { method: "POST", body: JSON.stringify({ line: u.line, key: u.nodeKey }) });
+        toast.success("已收回，由你自己写", { description: u.title });
+        setReminded((prev) => { const next = new Set(prev); next.delete(u.key); return next; });
+      } else if (u.action === "confirm") {
+        await authFetch(`/api/projects/${project.id}/intake/nodes/confirm`, { method: "POST", body: JSON.stringify({ line: u.line, key: u.nodeKey }) });
+        toast.success("已确认", { description: u.title });
+      }
+      await refresh();
+    } catch (e) {
+      toast.error("操作没成功", { description: e instanceof Error && e.message !== "UNAUTHORIZED" ? e.message : "请重试" });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  /** 行上的按钮动作:交出去还没写的原因,今天提醒过之后就换成「我自己来写」——每行始终只有一颗按钮 */
+  const actionOf = (u: ProgressUnit) =>
+    u.action === "remind" && u.kind === "node" && project.can.manage && reminded.has(u.key) ? "takeover" : u.action;
+
+  const rowButton = (u: ProgressUnit) => {
+    const action = actionOf(u);
+    const label = unitButtonLabel(action);
+    if (!label || u.done) return null;
+    if (action === "remind" || action === "takeover" || action === "confirm") {
+      return (
+        <button type="button" disabled={busyKey === u.key} onClick={() => void runUnitAction(u)} className="btn btn-glass !h-9 shrink-0 !px-4 text-[13px] disabled:opacity-50">
+          {label}
+        </button>
+      );
+    }
+    return (
+      <button type="button" onClick={() => goUnit(u)} className="btn btn-primary !h-9 shrink-0 !px-4 text-[13px]">
+        {label}
+      </button>
+    );
+  };
+
+  const row = (u: ProgressUnit) => {
+    const owner = u.ownerName && u.ownerId !== me.id ? `${u.ownerName} · ` : "";
+    return (
+      <div key={u.key} className="pm-item">
+        <span className="pm-dot" style={{ background: progressDotColor(u.state) }} aria-hidden="true" />
+        <span className="min-w-0 flex-1">
+          <b className="block text-[14.5px] font-semibold leading-snug tracking-[-0.005em] text-neutral-900">
+            {owner}
+            {u.title}
+          </b>
+          <span className="mt-0.5 block text-[12.5px] leading-relaxed text-[color:var(--ink-2)]">{u.done ? "已完成" : unitNote(u)}</span>
+        </span>
+        {rowButton(u)}
+      </div>
+    );
+  };
+
+  const restDesc = [doneRest > 0 ? `已完成 ${doneRest} 件` : "", waitRest > 0 ? `在等别人 ${waitRest} 件` : "", todoRest > 0 ? `还没轮到 ${todoRest} 件` : ""]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <>
+      {/* 一句话结论 */}
+      <div
+        role="status"
+        className="grid grid-cols-[40px_minmax(0,1fr)] items-center gap-3.5 rounded-[20px] px-4 py-3.5 sm:grid-cols-[40px_minmax(0,1fr)_auto]"
+        style={{ background: tone.bg, boxShadow: `inset 0 1px 0 rgba(255,255,255,0.85), inset 0 0 0 0.5px ${tone.ring}, 0 8px 22px -14px ${tone.shadow}` }}
+      >
+        <span
+          className="grid size-10 place-items-center rounded-[13px] text-white"
+          style={{ background: tone.bead, boxShadow: "inset 0 1px 0 rgba(255,255,255,0.35), 0 4px 10px -4px rgba(23,42,80,0.3)" }}
+          aria-hidden="true"
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            {prog.state === "ok" ? <path d="M9 12l2 2 4-4" /> : (
+              <>
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 8v4m0 4h.01" />
+              </>
+            )}
+          </svg>
+        </span>
+        <span className="min-w-0">
+          <b className="block text-[15.5px] font-semibold leading-snug tracking-[-0.01em] text-neutral-900">{head}</b>
+          {sub && <span className="mt-0.5 block break-words text-[13px] leading-relaxed text-[color:var(--ink-2)]">{sub}</span>}
+        </span>
+        {prog.state !== "ok" && (
+          <button type="button" onClick={() => (atIntake ? goTab("intake") : goTab("plan"))} className="btn btn-primary col-span-2 !h-[38px] !px-5 text-[14px] sm:col-span-1">
+            去处理
+          </button>
+        )}
+      </div>
+
+      {/* 需要你留意的:未完成的前 6 件,其余收进折叠条 */}
+      {open.length > 0 && (
+        <section className="glass-card p-5">
+          <h2 className="flex items-center gap-2 text-[15px] font-semibold text-neutral-900">
+            需要你留意的
+            <span className="badge badge-plain !h-[20px] font-data text-[11px]">{open.length}</span>
+          </h2>
+          <div className="mt-3">
+            {attention.map(row)}
+            {rest.length > 0 && (
+              <>
+                {foldOpen && rest.map(row)}
+                <button type="button" className="act-more !mt-2.5" aria-expanded={foldOpen} onClick={() => setFoldOpen((v) => !v)}>
+                  {foldOpen ? "收起" : `其他 ${rest.length} 件事都不用管${restDesc ? `：${restDesc}` : ""}`}
+                  <ChevronDown className={cn("h-4 w-4 transition-transform", foldOpen && "rotate-180")} aria-hidden="true" />
+                </button>
+              </>
+            )}
+          </div>
+        </section>
+      )}
+    </>
+  );
+}
+
 /* ---------------- 概览 ---------------- */
 
 function OverviewTab({ ctx, onStatus }: { ctx: DetailCtx; onStatus: (s: "on_hold" | "active" | "done" | "cancelled") => void }) {
@@ -548,6 +765,8 @@ function OverviewTab({ ctx, onStatus }: { ctx: DetailCtx; onStatus: (s: "on_hold
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
       <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
+        {/* 推进结论条 + 需要你留意的(行动卡下方、阶段进度上方) */}
+        <ProgressPanel ctx={ctx} />
         {/* 阶段进度 */}
         <section className="glass-card p-5">
           <h2 className="flex items-center gap-2 text-[15px] font-semibold text-neutral-900">阶段进度</h2>
@@ -662,7 +881,7 @@ function OverviewTab({ ctx, onStatus }: { ctx: DetailCtx; onStatus: (s: "on_hold
           {process ? (
             <ul className="mt-3 grid gap-1">
               {process.steps.map((s, i) => (
-                <li key={s.id} className="flex items-center gap-3 rounded-2xl bg-white/50 px-3.5 py-2.5 text-[14px] shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
+                <li key={s.id || i} className="flex items-center gap-3 rounded-2xl bg-white/50 px-3.5 py-2.5 text-[14px] shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
                   <span
                     className={cn(
                       "grid h-6 w-6 shrink-0 place-items-center text-[11px] font-bold",
@@ -900,7 +1119,10 @@ function OverviewTab({ ctx, onStatus }: { ctx: DetailCtx; onStatus: (s: "on_hold
               </div>
             </>
           )}
-          <p className="mt-3 text-xs leading-relaxed text-[color:var(--ink-3)]">创建于 {fmtDateTime(project.createdAt)} · 申报人提交后自动立项</p>
+          <p className="mt-3 text-xs leading-relaxed text-[color:var(--ink-3)]">
+            提交于 {fmtDateTime(project.createdAt)}
+            {project.startedAt ? <> · 立项于 {fmtDateTime(project.startedAt)}（PMO 指派 PM）</> : project.status === "active" ? " · 等 PMO 指派 PM 后正式立项" : null}
+          </p>
         </section>
       </aside>
 

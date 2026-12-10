@@ -10,13 +10,14 @@
  * PM / CTO / 管理员能改全部;被交由的经办只能改自己节点的原因。申请 CTO 协助的入口在右栏团队卡片(intake-support.tsx)。
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FileSignature, PencilLine } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, type SessionUser } from "@/lib/auth";
 import type { FlowProcess, IntakeAssessment, IntakeLineKey, IntakePoint, IntakeView, ProjectView, Verdict } from "@/lib/types";
-import { VERDICT_LABEL, fmtDateTime, verdictClass } from "@/lib/labels";
+import { VERDICT_LABEL, fmtDateTime, isPastDay, mdDate, verdictClass } from "@/lib/labels";
 import { ctoDemand, completenessText, nodePlanOf, problemNodes, reasonRows, summaryTemplate } from "@/lib/intake";
+import { focusAnchor } from "@/lib/form-focus";
 import { NodeChip, lineMeta } from "@/components/projects/intake-bits";
 import { putSolution, useAction } from "@/components/projects/intake-action";
 import { EditProcessModal } from "@/components/followup/edit-process-modal";
@@ -30,6 +31,8 @@ export function IntakeSolution({
   me,
   process,
   onSaved,
+  focusNode,
+  onFocused,
 }: {
   v: IntakeView;
   project: ProjectView;
@@ -37,6 +40,10 @@ export function IntakeSolution({
   /** 当前工作副本的流程定义;「去补全」打开编辑器用 */
   process: FlowProcess | null;
   onSaved: () => Promise<void>;
+  /** 从工作台 / 概览的「去写」带来的节点:打开后滚到并聚焦它的原因输入框 */
+  focusNode?: { node: string; line: string } | null;
+  /** 聚焦完成后通知调用方清掉(免得切回来又跳一次) */
+  onFocused?: () => void;
 }) {
   const [editOpen, setEditOpen] = useState(false);
   const [submitOpen, setSubmitOpen] = useState(false);
@@ -45,6 +52,18 @@ export function IntakeSolution({
   const canEdit = v.can.edit;
   // 被 PMO 终审退回:退回意见放在最上面
   const returned = v.phase === "advance" && v.finals[0]?.decision === "returned" ? v.finals[0] : null;
+
+  // 「去写」直达:等面板渲染完,滚到那个节点并聚焦原因输入框(再闪一下标出位置)
+  useEffect(() => {
+    if (!focusNode) return;
+    const t = window.setTimeout(() => {
+      focusAnchor(`intake-node-${focusNode.node}`);
+      onFocused?.();
+    }, 350);
+    return () => window.clearTimeout(t);
+    // 只跟着 focusNode 走:onFocused 是清理回调,不参与触发
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusNode]);
 
   return (
     <div className="grid gap-4">
@@ -67,7 +86,7 @@ export function IntakeSolution({
           <SupportCard v={v} demand={demand} />
         </>
       ) : (
-        <IntakeReadonly v={v} me={me} demand={demand} projectId={project.id} onSaved={onSaved} />
+        <IntakeReadonly v={v} project={project} me={me} demand={demand} projectId={project.id} onSaved={onSaved} />
       )}
 
       {/* 提交 */}
@@ -251,20 +270,23 @@ function ReasonGroup({
       </p>
       <div className="mt-1.5 grid gap-1.5">
         {rows.map((r) => (
-          <ReasonRow key={r.node.key} v={v} projectId={project.id} me={me} row={r} handlers={handlers} onSaved={onSaved} />
+          <ReasonRow key={r.node.key} v={v} projectId={project.id} me={me} row={r} handlers={handlers} project={project} onSaved={onSaved} />
         ))}
       </div>
     </div>
   );
 }
 
-/** 一行原因:存量项目把旧线级原因预填进输入框(用户可改),保存后落到逐节点的数据上 */
+/** 一行原因:存量项目把旧线级原因预填进输入框(用户可改),保存后落到逐节点的数据上。
+ *  PM 交由时可以顺手定「几号前写完」;被交由的人看到自己的截止日,过截止日标红;
+ *  对方写完的,PM 这里出现「等你确认」。 */
 function ReasonRow({
   v,
   projectId,
   me,
   row,
   handlers,
+  project,
   onSaved,
 }: {
   v: IntakeView;
@@ -272,11 +294,13 @@ function ReasonRow({
   me: SessionUser;
   row: ReturnType<typeof reasonRows>[number];
   handlers: ProjectView["members"];
+  project?: ProjectView;
   onSaved: () => Promise<void>;
 }) {
   const plan = nodePlanOf(v, row.node.key);
   const legacy = v.lines.find((l) => l.key === row.line)?.reason ?? "";
   const [reason, setReason] = useState(plan?.reason || legacy);
+  const [due, setDue] = useState(plan?.dueDate ?? "");
   const { busy, run } = useAction(onSaved);
   const canWriteReason = v.can.edit || (!!plan?.assigneeId && plan.assigneeId === me.id);
   const saveReason = () => {
@@ -286,8 +310,22 @@ function ReasonRow({
   };
   const assign = (assigneeId: string) =>
     run("保存失败", () => putSolution(projectId, { nodes: [{ key: row.node.key, line: row.line, assigneeId }] }), assigneeId ? "已交由分析" : undefined);
+  /** 「几号前写完」:选填;收回给自己写时清掉 */
+  const saveDue = (value: string) => {
+    if (value !== (plan?.dueDate ?? "")) {
+      void run("保存失败", () => putSolution(projectId, { nodes: [{ key: row.node.key, line: row.line, dueDate: value }] }), value ? "已记录写完的日子" : undefined);
+    }
+  };
+  // 对方写完了:推进摘要里这件的按钮是「确认」,PM 点一下就算过
+  const confirmUnit = project?.progress?.units.find((u) => u.nodeKey === row.node.key && u.line === row.line);
+  const canConfirm = v.can.edit && !!plan?.assigneeId && confirmUnit?.action === "confirm";
+  const confirm = () =>
+    run("操作没成功", () => authFetch(`/api/projects/${projectId}/intake/nodes/confirm`, { method: "POST", body: JSON.stringify({ line: row.line, key: row.node.key }) }), "已确认");
+  // 被交由的人:自己的截止日,过截止日用红字
+  const mineDue = plan?.assigneeId === me.id && plan?.dueDate ? plan.dueDate : "";
+  const mineOverdue = !!mineDue && isPastDay(mineDue);
   return (
-    <div className={cn("flex flex-wrap items-center gap-2 rounded-xl bg-white/45 px-2 py-1.5", !canWriteReason && "opacity-80")}>
+    <div id={`intake-node-${row.node.key}`} className={cn("flex flex-wrap items-center gap-2 rounded-xl bg-white/45 px-2 py-1.5", !canWriteReason && "opacity-80")}>
       <NodeChip node={row.node} line={row.line} />
       {row.alsoInterop && (
         <span className="badge !h-[19px] text-[10.5px]" style={{ background: lineMeta("interop").soft, color: lineMeta("interop").deep }}>
@@ -303,6 +341,19 @@ function ReasonRow({
         aria-label={`「${row.node.name}」的原因`}
         className="field !h-8 min-w-[140px] flex-1 !px-2.5 !text-[12.5px] disabled:opacity-60"
       />
+      {mineDue && (
+        <span className={cn("shrink-0 text-[11px] tabular-nums", mineOverdue ? "font-semibold text-[color:var(--red-deep)]" : "text-[color:var(--indigo-deep)]")}>
+          {mineOverdue ? `本来 ${mdDate(mineDue)} 要写完 · 已经晚了` : `${mdDate(mineDue)}前写完`}
+        </span>
+      )}
+      {canConfirm && (
+        <>
+          <span className="badge badge-amber shrink-0 !h-[19px] text-[10.5px]">等你确认</span>
+          <button type="button" disabled={busy} onClick={() => void confirm()} className="btn btn-primary shrink-0 !h-8 !px-3.5 text-[12.5px] disabled:opacity-50">
+            确认
+          </button>
+        </>
+      )}
       {v.can.edit && (
         <label className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-[color:var(--ink-2)]">
           交由
@@ -320,6 +371,22 @@ function ReasonRow({
               </option>
             ))}
           </select>
+        </label>
+      )}
+      {v.can.edit && plan?.assigneeId && (
+        <label className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-[color:var(--ink-2)]">
+          几号前写完
+          <input
+            type="date"
+            value={due}
+            disabled={busy}
+            onChange={(e) => {
+              setDue(e.target.value);
+              saveDue(e.target.value);
+            }}
+            aria-label={`「${row.node.name}」几号前写完`}
+            className="field !h-8 w-auto !px-2 !text-[12px] disabled:opacity-60"
+          />
         </label>
       )}
       {plan?.assigneeName && !v.can.edit && <span className="shrink-0 text-[11px] text-[color:var(--ink-3)]">交由 {plan.assigneeName}</span>}
@@ -455,7 +522,21 @@ function SupportCard({ v, demand }: { v: IntakeView; demand: ReturnType<typeof c
 }
 
 /** 没有管理权的人(被交由的经办、PMO 成员等)看到只读的四问现状;自己被交由的节点在原因区可写 */
-function IntakeReadonly({ v, me, demand, projectId, onSaved }: { v: IntakeView; me: SessionUser; demand: ReturnType<typeof ctoDemand>; projectId: string; onSaved: () => Promise<void> }) {
+function IntakeReadonly({
+  v,
+  project,
+  me,
+  demand,
+  projectId,
+  onSaved,
+}: {
+  v: IntakeView;
+  project: ProjectView;
+  me: SessionUser;
+  demand: ReturnType<typeof ctoDemand>;
+  projectId: string;
+  onSaved: () => Promise<void>;
+}) {
   const rows = reasonRows(v);
   const mine = rows.filter((r) => nodePlanOf(v, r.node.key)?.assigneeId === me.id);
   return (
@@ -480,7 +561,7 @@ function IntakeReadonly({ v, me, demand, projectId, onSaved }: { v: IntakeView; 
           <p className="mt-1 text-xs leading-relaxed text-[color:var(--ink-2)]">这些节点的原因交给你写;方案、完整性与提交由 PM 负责。</p>
           <div className="mt-2.5 grid gap-1.5">
             {mine.map((r) => (
-              <ReasonRow key={r.node.key} v={v} projectId={projectId} me={me} row={r} handlers={[]} onSaved={onSaved} />
+              <ReasonRow key={r.node.key} v={v} projectId={projectId} me={me} row={r} handlers={[]} project={project} onSaved={onSaved} />
             ))}
           </div>
         </section>

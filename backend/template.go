@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// StageTemplate 阶段模板:一个阶段的出口关卡、评审规则、必交付物与默认任务。
+// StageTemplate 阶段模板:一个阶段的出口关卡、评审规则、必交付物、默认任务与预期天数。
 // 模板存于 stage_templates 表,可在后台修改;项目立项时把当时的模板快照进 projects.template,
 // 此后引擎只认项目自己的快照——所以模板改动只影响新建项目。
 type StageTemplate struct {
@@ -19,6 +19,7 @@ type StageTemplate struct {
 	Mode         string   `json:"mode"`         // all = 会签;any = 或签
 	Required     []string `json:"required"`     // 必交付物:未完成不能提交评审
 	Tasks        []string `json:"tasks"`        // 默认任务
+	ExpectedDays int      `json:"expectedDays"` // 预期天数:进入阶段时按它算截止日(没设截止日的话);推进监控的「没动静」也按它判断
 }
 
 // 两个带语义的阶段标识(标识不可改,名称与规则都可以改)
@@ -27,29 +28,37 @@ const (
 	keyAccept = "accept" // 该阶段通过时留存已发布版本;通过后才可申请/标记项目完成(完成需 PMO 核准)
 )
 
-// builtinTemplates 内置的七阶段模板:首次启动写入 stage_templates 表作为初始配置,表为空时也以它兜底
+// builtinTemplates 内置的七阶段模板:首次启动写入 stage_templates 表作为初始配置,表为空时也以它兜底。
+// expectedDays:分析立项 10、方案设计 15,其余 10
 var builtinTemplates = []StageTemplate{
 	{1, "intake", "分析立项", "G1 立项评审", RoleCTO, ModeAny,
 		[]string{"分析报告"},
-		[]string{"现状分析", "价值 / 复杂度 / 优先级评估", "初步方案与收益"}},
+		[]string{"现状分析", "价值 / 复杂度 / 优先级评估", "初步方案与收益"},
+		10},
 	{2, "require", "需求确认", "G2 需求基线", RoleHandler, ModeAll,
 		[]string{"现状核对记录", "需求清单", "KPI 基线"},
-		[]string{"现状走查", "痛点与需求梳理"}},
+		[]string{"现状走查", "痛点与需求梳理"},
+		10},
 	{3, keyDesign, "方案设计", "G3 方案评审", RoleCTO, ModeAll,
 		[]string{"To-Be 流程", "系统改造方案", "实施计划"},
-		[]string{"接口 / 数据互通方案", "移动端方案", "计划与资源"}},
+		[]string{"接口 / 数据互通方案", "移动端方案", "计划与资源"},
+		15},
 	{4, "build", "系统改造", "G4 上线准备", RoleCTO, ModeAny,
 		[]string{"测试报告", "上线与回滚方案", "培训材料"},
-		[]string{"开发 / 配置", "联调", "测试", "培训"}},
+		[]string{"开发 / 配置", "联调", "测试", "培训"},
+		10},
 	{5, "trial", "试运行", "G5 试运行结论", RoleHandler, ModeAll,
 		[]string{"UAT 结果", "问题清单（闭环）"},
-		[]string{"UAT 执行", "问题跟踪"}},
+		[]string{"UAT 执行", "问题跟踪"},
+		10},
 	{6, keyAccept, "验收上线", "G6 验收", RoleCTO, ModeAll,
 		[]string{"验收报告"},
-		[]string{"发布流程", "复盘"}},
+		[]string{"发布流程", "复盘"},
+		10},
 	{7, "operate", "运营优化", "", "", "",
 		nil,
-		[]string{"运营指标记录", "指标跟踪", "优化项（可再次立项）"}},
+		[]string{"运营指标记录", "指标跟踪", "优化项（可再次立项）"},
+		10},
 }
 
 // defaultStageTemplates 内置模板的副本(切片是独立拷贝,调用方可以放心修改)
@@ -89,6 +98,29 @@ func parseTemplate(raw []byte) []StageTemplate {
 		tpl[i].Seq = i + 1
 	}
 	return tpl
+}
+
+// expectedDaysOf 一个阶段的预期天数:快照里没带(旧项目的快照没有这个字段)时按内置模板里
+// 同一标识的阶段,再不行按 10 天兜底。推进监控的截止日与「没动静」判断都走这里,一处归一。
+func expectedDaysOf(t StageTemplate) int {
+	if t.ExpectedDays > 0 {
+		return t.ExpectedDays
+	}
+	for _, b := range builtinTemplates {
+		if b.Key == t.Key && b.ExpectedDays > 0 {
+			return b.ExpectedDays
+		}
+	}
+	return 10
+}
+
+// expectedDaysAt 项目模板里第 seq 个阶段的预期天数
+func (pr *Project) expectedDaysAt(seq int) int {
+	t, ok := pr.stageAt(seq)
+	if !ok {
+		return 10
+	}
+	return expectedDaysOf(t)
 }
 
 // templateJSON 模板的 JSON 存储形式(恒为数组)
@@ -195,6 +227,14 @@ func normalizeStageTemplates(in []StageTemplate) ([]StageTemplate, error) {
 		}
 		if t.Tasks, err = cleanTitleList(t.Tasks, "「"+t.Name+"」的默认任务"); err != nil {
 			return nil, err
+		}
+		// 预期天数:传了就要是 1–365;没传(0)时按同一标识的内置阶段取(方案设计 15、分析立项 10、其余 10)——
+		// 旧客户端与新加的阶段都不带这个字段,不能一律写成 10,否则内置的 15 天会被冲掉
+		if t.ExpectedDays < 0 || t.ExpectedDays > 365 {
+			return nil, badRequest("「" + t.Name + "」的预期天数应在 1–365 天之间")
+		}
+		if t.ExpectedDays == 0 {
+			t.ExpectedDays = expectedDaysOf(t)
 		}
 		// 同一条既是必交付物又是任务时只留必交付物
 		required := map[string]bool{}

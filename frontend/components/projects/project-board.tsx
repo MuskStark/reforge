@@ -3,9 +3,11 @@
 /**
  * 流程项目组合:看板(按阶段分组)与列表两种视图。
  * 各阶段归并成五条在途泳道,已搁置 / 取消 / 完成的进「已结束」;筛选结果可导出为 CSV。
+ * 顶部按推进状态筛选:全部 / 要留意的 / 在等别人 / 已超期,默认停在「要留意的」(有内容时);
+ * 接口的筛选参数只有单值——要留意的传 attention,在等别人传 wait,已超期传 attention 再在前端按状态过滤。
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Download, Route, Search, Users } from "lucide-react";
 import { toast } from "sonner";
@@ -13,6 +15,7 @@ import { authFetch, authFetchBlob, saveBlob, type SessionUser } from "@/lib/auth
 import type { Overview, ProjectView, UserDir } from "@/lib/types";
 import { DIAGNOSIS_LABEL, INTAKE_LINES, LANES, PENDING_ON_LABEL, laneOf } from "@/lib/labels";
 import { inIntakeStage, intakeHref, poolDiagnosis } from "@/lib/intake";
+import { isAttention } from "@/lib/progress";
 import { AppShell, PageHead, StateLine } from "@/components/shell/app-shell";
 import { ProjectCard } from "@/components/projects/project-card";
 import { lineMeta } from "@/components/projects/intake-bits";
@@ -20,6 +23,14 @@ import { MembersDialog } from "@/components/projects/members-dialog";
 import { cn } from "@/lib/utils";
 
 type PendingFilter = "" | "cto" | "handler" | "pm" | "admin" | "pmo";
+/** 推进状态筛选:已超期一组 = 已超期 + 卡住了 */
+type ProgressFilter = "all" | "attention" | "wait" | "overdue";
+
+const PROGRESS_MATCH: Record<Exclude<ProgressFilter, "all">, string[]> = {
+  attention: ["stall", "late", "block"],
+  wait: ["wait"],
+  overdue: ["late", "block"],
+};
 
 export function ProjectBoard() {
   return <AppShell active="projects">{(me) => <ProjectBoardBody me={me} />}</AppShell>;
@@ -27,6 +38,10 @@ export function ProjectBoard() {
 
 function ProjectBoardBody({ me }: { me: SessionUser }) {
   const [projects, setProjects] = useState<ProjectView[] | null>(null);
+  /** 选中推进筛选时按契约参数拉回来的那份(接口默认排序已是「要紧的在前」) */
+  const [filtered, setFiltered] = useState<ProjectView[] | null>(null);
+  const [progressFilter, setProgressFilter] = useState<ProgressFilter>("all");
+  const defaulted = useRef(false);
   const [users, setUsers] = useState<UserDir[]>([]);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [scope, setScope] = useState<"all" | "mine" | "submitted">("all");
@@ -64,14 +79,66 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
     if (v === "mine" || v === "submitted") setScope(v);
   }, []);
 
+  // 默认停在「要留意的」:有内容才停,没有就停在「全部」(只定一次,之后不把人拽走)
+  useEffect(() => {
+    if (!projects || defaulted.current) return;
+    defaulted.current = true;
+    const n = projects.filter((p) => p.status === "active" && isAttention(p.progress?.state ?? "ok")).length;
+    if (n > 0) setProgressFilter("attention");
+  }, [projects]);
+
+  // 选中推进筛选:按契约传单值参数(要留意的 / 已超期 → attention,在等别人 → wait);已超期再在前端按状态过滤
+  const fetchedParam = useRef("");
+  useEffect(() => {
+    if (progressFilter === "all") {
+      setFiltered(null);
+      fetchedParam.current = "";
+      return;
+    }
+    const param = progressFilter === "wait" ? "wait" : "attention";
+    // 「要留意的」和「已超期」传的是同一个参数,同一份数据不必拉两遍
+    if (param === fetchedParam.current) return;
+    fetchedParam.current = param;
+    let live = true;
+    authFetch<ProjectView[]>(`/api/projects?progress=${param}`, { cache: "no-store" })
+      .then((ps) => {
+        if (live) setFiltered(ps);
+      })
+      .catch(() => {
+        if (live) setFiltered(null);
+      });
+    return () => {
+      live = false;
+    };
+  }, [progressFilter]);
+
   const shown = useMemo(() => {
     const myId = me?.id ?? "";
     const q = query.trim().toLowerCase();
-    return (projects ?? [])
+    let base: ProjectView[];
+    if (progressFilter === "all" || !projects) {
+      base = projects ?? [];
+    } else if (filtered) {
+      base = progressFilter === "overdue" ? filtered.filter((p) => PROGRESS_MATCH.overdue.includes(p.progress?.state ?? "ok")) : filtered;
+    } else {
+      // 按状态的筛选还没回来(或失败了):先在前端按同一口径过滤
+      base = projects.filter((p) => p.status === "active" && PROGRESS_MATCH[progressFilter].includes(p.progress?.state ?? "ok"));
+    }
+    return base
       .filter((p) => scope === "all" || (scope === "mine" ? p.members.some((m) => m.userId === myId) : p.createdBy === myId))
       .filter((p) => !pending || p.pendingOn === pending)
       .filter((p) => !q || (p.name + " " + p.applicant).toLowerCase().includes(q));
-  }, [projects, scope, pending, query, me?.id]);
+  }, [projects, filtered, progressFilter, scope, pending, query, me?.id]);
+
+  // 四颗筛选的数字(全量口径):要留意的 = 没动静 + 已超期 + 卡住了;已超期一组含卡住了
+  const progressCounts = useMemo(() => {
+    const active = (projects ?? []).filter((p) => p.status === "active");
+    return {
+      attention: active.filter((p) => isAttention(p.progress?.state ?? "ok")).length,
+      wait: active.filter((p) => p.progress?.state === "wait").length,
+      overdue: active.filter((p) => p.progress?.state === "late" || p.progress?.state === "block").length,
+    };
+  }, [projects]);
 
   const lanes = useMemo(
     () =>
@@ -101,7 +168,7 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
     }
   };
 
-  // 全池诊断:全部已收集流程立项时诊断出的三类节点合计
+  // 全池诊断:全部已收集流程提交时诊断出的三类节点合计
   const pool = useMemo(() => poolDiagnosis(projects ?? []), [projects]);
 
   // 从项目详情返回(指派完成)后刷新
@@ -171,7 +238,7 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
               </div>
             ))}
           </div>
-          <p className="mt-2.5 text-xs leading-relaxed text-[color:var(--ink-3)]">解决顺序：① 线下节点转线上 → ② 系统不互通 → ③ 线上节点移动化。数量按每条流程立项时的诊断合计；同一节点可能计入两类。</p>
+          <p className="mt-2.5 text-xs leading-relaxed text-[color:var(--ink-3)]">解决顺序：① 线下节点转线上 → ② 系统不互通 → ③ 线上节点移动化。数量按每条流程提交时的诊断合计；同一节点可能计入两类。</p>
         </section>
       )}
 
@@ -195,7 +262,7 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
       {/* 没有承接阶段的项目:指派提示,管理员看得到 */}
       {waitingAssign.length > 0 && projects.some((p) => p.can.assign) && (
         <div className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl bg-[color:var(--amber-soft)] px-4 py-3 text-[13px] text-[color:var(--amber-deep)] shadow-[inset_0_0_0_0.5px_rgba(255,149,0,0.25)]">
-          <span className="font-semibold">{waitingAssign.length} 个流程等待立项指派</span>
+          <span className="font-semibold">{waitingAssign.length} 个流程等待 PMO 指派 PM（指派后正式立项）</span>
           <span className="text-[color:var(--ink-2)]">指派 PM 后项目正式启动</span>
           <button type="button" onClick={() => setAssignOf(waitingAssign[0])} className="btn btn-glass ml-auto !h-9 !px-3.5 text-[13px]">
             <Users className="h-3.5 w-3.5" /> 去指派 {waitingAssign[0].name}
@@ -203,7 +270,7 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
         </div>
       )}
 
-      {/* 工具条。纯提交人只有自己提交的需求,不显示范围筛选 */}
+      {/* 工具条。纯提交人只有自己提交的需求,不显示范围与推进筛选 */}
       <div className="mb-4 flex flex-wrap items-center gap-2.5">
         {!jobless && (
           <div className="seg seg-mini">
@@ -216,6 +283,23 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
             ).map(([v, label]) => (
               <button key={v} type="button" onClick={() => setScope(v)} className={scope === v ? "on" : undefined}>
                 {label}
+              </button>
+            ))}
+          </div>
+        )}
+        {/* 按推进状态筛:大白话,默认停在「要留意的」 */}
+        {!jobless && (
+          <div className="seg seg-mini" role="group" aria-label="按推进状态筛选">
+            {(
+              [
+                ["all", "全部", projects?.length ?? 0],
+                ["attention", "要留意的", progressCounts.attention],
+                ["wait", "在等别人", progressCounts.wait],
+                ["overdue", "已超期", progressCounts.overdue],
+              ] as const
+            ).map(([v, label, n]) => (
+              <button key={v} type="button" onClick={() => setProgressFilter(v)} className={progressFilter === v ? "on" : undefined}>
+                {label} <span className="font-data text-[11px] opacity-70">{n}</span>
               </button>
             ))}
           </div>
@@ -271,7 +355,7 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
         <section className="glass-card p-10 text-center">
           <h2 className="text-[17px] font-semibold">还没有流程项目</h2>
           <p className="mx-auto mt-2 max-w-md text-[13px] leading-relaxed text-[color:var(--ink-2)]">
-            流程在前台提交后会自动立项并出现在这里。
+            流程在前台提交后先进入「待立项」；PMO 指派 PM 后正式立项，开始推进。
           </p>
         </section>
       ) : shown.length === 0 ? (
@@ -334,7 +418,7 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
               <li key={p.id} className="flex flex-wrap items-center gap-3 border-b border-[color:var(--sep)] px-3 py-2.5 last:border-b-0">
                 <LinkName p={p} />
                 <span className="hidden text-xs text-[color:var(--ink-2)] sm:block">
-                  阶段 {p.currentStage} · {p.stages[p.currentStage - 1]?.name}
+                  第 {p.currentStage} 步 · {p.stages[p.currentStage - 1]?.name}
                 </span>
                 {inIntakeStage(p) && p.intake && (
                   <span className="hidden font-data text-xs text-[color:var(--ink-2)] md:block">

@@ -33,11 +33,12 @@ const emptyStage = (): StageTemplate => ({
   mode: "",
   required: [],
   tasks: [],
+  expectedDays: 10,
 });
 
 /**
  * 后台 · 阶段模板:流程项目从立项到运营经过哪些阶段、出口关卡由谁按什么规则评审、必交付物与默认任务。
- * 模板只影响此后新建的项目;已立项的项目沿用立项时的模板快照,不随这里的改动变化。
+ * 模板只影响此后新建的项目;已有的项目沿用建立时的模板快照,不随这里的改动变化。
  * 每个阶段先以摘要卡示人(关卡 / 评审 / 交付物),点开才编辑。
  */
 export function StageTemplates() {
@@ -50,7 +51,7 @@ export function StageTemplates() {
   const [openIdx, setOpenIdx] = useState<number | null>(null);
 
   const normalize = (list: StageTemplate[]) =>
-    (list ?? []).map((t, i) => ({ ...t, seq: i + 1, required: t.required ?? [], tasks: t.tasks ?? [] }));
+    (list ?? []).map((t, i) => ({ ...t, seq: i + 1, required: t.required ?? [], tasks: t.tasks ?? [], expectedDays: t.expectedDays || 10 }));
 
   const load = useCallback(async () => {
     try {
@@ -244,7 +245,20 @@ export function StageTemplates() {
 
                         <div className="mt-3 grid gap-3 md:grid-cols-2">
                           <TagInput label="必交付物（未完成不能提交评审）" placeholder="输入后回车添加" tags={t.required} onChange={(tags) => patch(i, { required: tags })} />
-                          <TagInput label="默认任务（立项时自动生成）" placeholder="输入后回车添加" tags={t.tasks} onChange={(tags) => patch(i, { tasks: tags })} />
+                          <TagInput label="默认任务（流程提交后自动生成）" placeholder="输入后回车添加" tags={t.tasks} onChange={(tags) => patch(i, { tasks: tags })} />
+                        </div>
+
+                        <div className="mt-3 md:max-w-[260px]">
+                          <Field label="这一步一般要几天" hint="用来算截止日；过半还没动静会提醒 PM">
+                            <Input
+                              type="number"
+                              min={1}
+                              max={365}
+                              value={t.expectedDays}
+                              aria-label={`「${t.name || "这个阶段"}」一般要几天`}
+                              onChange={(e) => patch(i, { expectedDays: Math.max(0, Math.min(365, Math.round(Number(e.target.value)))) })}
+                            />
+                          </Field>
                         </div>
 
                         <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[color:var(--sep)] pt-3">
@@ -337,7 +351,7 @@ export function StageTemplates() {
 
       {askReset && (
         <Dialog onClose={() => setAskReset(false)} labelledBy="tpl-reset-title">
-          <DialogHeader id="tpl-reset-title" title="载入内置模板？" subtitle="七个阶段的内置模板会替换上面的内容，点「保存模板」后才生效。已立项的项目不受影响。" onClose={() => setAskReset(false)} />
+          <DialogHeader id="tpl-reset-title" title="载入内置模板？" subtitle="七个阶段的内置模板会替换上面的内容，点「保存模板」后才生效。已有的项目不受影响。" onClose={() => setAskReset(false)} />
           <DialogActions>
             <button type="button" onClick={() => setAskReset(false)} className="btn btn-glass">
               取消
@@ -354,7 +368,7 @@ export function StageTemplates() {
           <DialogHeader
             id="tpl-remove-title"
             title={`移除阶段「${removing.name || `第 ${removing.seq} 个`}」？`}
-            subtitle="保存后，新建的项目将不再有这个阶段。已立项的项目不受影响。"
+            subtitle="保存后，新建的项目将不再有这个阶段。已有的项目不受影响。"
             onClose={() => setAskRemove(null)}
           />
           <DialogActions>

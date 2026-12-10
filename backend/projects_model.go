@@ -310,4 +310,6 @@ type ProjectView struct {
 	// 需求承接的摘要(所处环节与三类节点数);项目的第一个阶段不是承接阶段时为 nil
 	Intake *IntakeSummary  `json:"intake"`
 	Can    map[string]bool `json:"can"`
+	// 推进监控的摘要(列表接口填;详情接口在响应顶层给完整版 progress)
+	Progress *ProgressBrief `json:"progress,omitempty"`
 }

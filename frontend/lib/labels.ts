@@ -8,6 +8,7 @@ import type {
   JobRole,
   PlanStatus,
   Priority,
+  ProgressState,
   ProjectRole,
   ProjectStatus,
   ProjectView,
@@ -79,6 +80,13 @@ export const HEALTH_LABEL: Record<Health, string> = {
   on_track: "正常",
   at_risk: "有风险",
   off_track: "已偏离",
+};
+
+/** 健康度的三种大白话说法(写简报的三选一用这组,不用上面的术语) */
+export const HEALTH_PLAIN: Record<Health, string> = {
+  on_track: "一切顺利",
+  at_risk: "有点风险",
+  off_track: "问题很大",
 };
 
 export const STATUS_LABEL: Record<ProjectStatus, string> = {
@@ -170,6 +178,8 @@ export function laneOf(p: ProjectView): Lane {
   if (p.status !== "active") return LANES[5];
   const stages = p.stages;
   const cur = stages[p.currentStage - 1];
+  // 分析立项这一步分两种:还没指派 PM 的在「待立项」;PMO 指派了 PM 就算正式立项,归到「需求与方案」接着推进
+  if (cur?.key === "intake") return p.hasPm ? LANES[1] : LANES[0];
   const byKey = LANES.find((l) => l.key === LANE_OF_KEY[cur?.key ?? ""]);
   if (byKey) return byKey;
   // 模板里新增、没有约定标识的阶段:最后一个阶段归"运营优化",最后一个带关卡的阶段归"验收",其余归"改造实施"
@@ -363,4 +373,72 @@ export function verdictClass(verdict: Verdict | ""): string {
 
 export function finalClass(decision: FinalDecision): string {
   return cn("badge !h-[20px] text-[11px]", decision === "passed" && "badge-ok", decision === "passed_with_notes" && "badge-amber", decision === "returned" && "badge-warn");
+}
+
+/* ---- 推进监控 ---- */
+
+/**
+ * 推进状态的七种说法,全部是大白话;颜色沿用站内语义:
+ * 绿=顺利、靛蓝=在等别人、琥珀=没动静、红=已超期 / 卡住了;还没做=灰、已完成=绿。
+ */
+export const PROGRESS_LABEL: Record<ProgressState | "todo" | "done", string> = {
+  ok: "顺利",
+  wait: "在等别人",
+  stall: "没动静",
+  late: "已超期",
+  block: "卡住了",
+  todo: "还没做",
+  done: "已完成",
+};
+
+/** 状态胶囊的配色(badge 系) */
+export function progressChipClass(state: ProgressState | "todo" | "done"): string {
+  switch (state) {
+    case "ok":
+    case "done":
+      return "badge badge-ok";
+    case "wait":
+      return "badge badge-indigo";
+    case "stall":
+      return "badge badge-amber";
+    case "late":
+    case "block":
+      return "badge badge-warn";
+    default:
+      return "badge badge-plain";
+  }
+}
+
+/** 清单行左侧圆点的颜色(与胶囊同色系) */
+export function progressDotColor(state: ProgressState | "todo" | "done"): string {
+  switch (state) {
+    case "ok":
+    case "done":
+      return "var(--green)";
+    case "wait":
+      return "var(--indigo)";
+    case "stall":
+      return "var(--amber)";
+    case "late":
+    case "block":
+      return "var(--red)";
+    default:
+      return "var(--ink-3)";
+  }
+}
+
+/** "12-04" → "12月4日" */
+export function mdDate(iso?: string | null): string {
+  if (!iso || iso.length < 10) return "";
+  const [m, d] = iso.slice(5, 10).split("-");
+  if (!m || !d) return "";
+  return `${Number(m)}月${Number(d)}日`;
+}
+
+/** 一个日期(YYYY-MM-DD)是否已经过了(相对今天) */
+export function isPastDay(iso?: string | null): boolean {
+  if (!iso || iso.length < 10) return false;
+  const end = new Date(iso + "T23:59:59").getTime();
+  if (Number.isNaN(end)) return false;
+  return end < Date.now();
 }

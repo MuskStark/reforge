@@ -409,7 +409,7 @@ func createProjectTx(ctx context.Context, tx *sql.Tx, p *Process, a *actor, l *l
 	for i := range stageStatus {
 		stageStatus[i] = StagePending
 	}
-	note := "立项时的流程定义（As-Is）"
+	note := "流程提交时的定义（As-Is）"
 
 	if a != nil {
 		byID = a.ID
@@ -585,6 +585,47 @@ func (s *postgresStore) withTx(ctx context.Context, fn func(tx *sql.Tx) error) e
 		return err
 	}
 	return tx.Commit()
+}
+
+// EnsureStageDueDates 存量迁移(幂等):升级前就在途的阶段没有截止日的,
+// 按「进入日的日期 + 该阶段预期天数」补一次,推进监控的「已超期」对老项目同样成立。
+// 已经设过截止日的(比如迁移时带过来的目标完成日)不动。
+func (s *postgresStore) EnsureStageDueDates(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT ps.id, pr.template, ps.seq
+		FROM project_stages ps JOIN projects pr ON pr.id = ps.project_id
+		WHERE ps.status IN ('in_progress','in_review') AND ps.due_date IS NULL AND ps.entered_at IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	type row struct {
+		id  string
+		tpl []byte
+		seq int
+	}
+	var list []row
+	for rows.Next() {
+		var x row
+		if err := rows.Scan(&x.id, &x.tpl, &x.seq); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, x)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, x := range list {
+		days := 10
+		if t, ok := templateAt(parseTemplate(x.tpl), x.seq); ok {
+			days = expectedDaysOf(t)
+		}
+		if _, err := s.db.ExecContext(ctx, `UPDATE project_stages SET due_date = (entered_at::date + make_interval(days => $2))
+			WHERE id = $1 AND due_date IS NULL`, x.id, days); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CreateProjectForProcess 流程提交后自动立项(新提交流程进入阶段 1,等待指派项目经理)。

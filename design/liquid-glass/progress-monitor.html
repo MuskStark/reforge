@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReForge · Liquid Glass — 推进监控 · Progress Monitor</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<style>
+  .page { max-width: 1040px; margin: 0 auto; padding: 26px 28px 70px; }
+
+  .scene { margin-top: 44px; }
+  .scene-head { display: flex; align-items: baseline; gap: 10px; margin: 0 4px 12px; }
+  .scene-head .no { font: 700 12px/1 var(--font); color: var(--tint-deep); letter-spacing: .12em; }
+  .scene-head h2 { font: var(--t-title3); letter-spacing: -0.015em; }
+  .scene-head .who { margin-left: auto; }
+  .note { margin: 12px 4px 0; padding: 10px 15px; border-radius: 14px; background: rgba(120,120,128,0.08); font: 400 12px/1.6 var(--font); color: var(--ink-2); overflow-wrap: anywhere; }
+  .note b { color: var(--ink); font-weight: 600; }
+  .note code { font: 600 11px/1 var(--font); color: var(--tint-deep); background: rgba(0,113,227,0.08); padding: 2px 6px; border-radius: 6px; }
+
+  /* —— 五种状态,一律用大白话;颜色沿用站内语义 —— */
+  .st { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 11px; border-radius: 980px; font: 600 12.5px/1 var(--font); white-space: nowrap; }
+  .st i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .st.ok    { background: var(--green-soft);  color: var(--green-deep); }
+  .st.wait  { background: var(--indigo-soft); color: var(--indigo-deep); }
+  .st.stall { background: var(--amber-soft);  color: var(--amber-deep); }
+  .st.late  { background: var(--red-soft);    color: var(--red-deep); }
+  .st.plain { background: var(--fill);        color: var(--ink-2); }
+  .muted { color: var(--ink-3); font-weight: 500; }
+
+  /* —— 清单:一行 = 一件事 + 一个按钮 —— */
+  .card { padding: 20px 22px 14px; }
+  .card.wide { max-width: 720px; }
+  .card h3 { font: 600 17px/1.3 var(--font); letter-spacing: -.01em; display: flex; align-items: center; gap: 10px; }
+  .card h3 .cnt { font: 700 13px/1 var(--font); color: #fff; background: var(--tint); height: 22px; min-width: 22px; padding: 0 7px; border-radius: 980px; display: inline-grid; place-items: center; }
+  .card > p.hint { font: var(--t-footnote); color: var(--ink-3); margin: 4px 0 6px; }
+  .grp { margin-top: 10px; }
+  .grp-h { display: flex; align-items: center; gap: 9px; padding: 8px 10px 6px; font: var(--t-footnote); color: var(--ink-3); }
+  .item { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center; gap: 13px; padding: 13px 12px; border-radius: 16px; background: rgba(255,255,255,.5); box-shadow: inset 0 0 0 .5px rgba(255,255,255,.8), 0 1px 3px -1px rgba(23,42,80,.1); }
+  .item + .item { margin-top: 7px; }
+  .item .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--c, var(--ink-3)); justify-self: center; }
+  .item.ok .dot { --c: var(--green); } .item.wait .dot { --c: var(--indigo); } .item.stall .dot { --c: var(--amber); } .item.late .dot { --c: var(--red); }
+  .item .tx { min-width: 0; }
+  .item .tx b { display: block; font: 600 15px/1.35 var(--font); letter-spacing: -.005em; }
+  .item .tx span { display: block; font: 400 13px/1.5 var(--font); color: var(--ink-2); margin-top: 2px; }
+  .item .tx span u { text-decoration: none; color: var(--ink); font-weight: 600; }
+  .item .tx span em { font-style: normal; color: var(--amber-deep); }
+  .item .btn { height: 36px; padding: 0 17px; font-size: 14px; flex-shrink: 0; }
+  .item .btn.quiet { background: linear-gradient(180deg, rgba(255,255,255,.7), rgba(255,255,255,.5)); color: var(--ink); box-shadow: inset 0 1px 0 rgba(255,255,255,.95), inset 0 0 0 .5px rgba(255,255,255,.6), 0 3px 10px -5px rgba(23,42,80,.2); }
+  .fold { display: block; width: 100%; text-align: center; padding: 12px 0 4px; font: var(--t-footnote); color: var(--tint); background: none; border: none; cursor: pointer; }
+
+  /* —— 一句话结论 —— */
+  .verdict { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 13px; align-items: center; padding: 15px 17px; border-radius: 20px; margin-top: 16px; background: linear-gradient(180deg, rgba(255,247,235,.9), rgba(255,243,224,.72)); box-shadow: inset 0 1px 0 rgba(255,255,255,.85), inset 0 0 0 .5px rgba(255,149,0,.3), 0 8px 22px -14px rgba(154,98,0,.4); }
+  .verdict .ic { width: 40px; height: 40px; border-radius: 13px; display: grid; place-items: center; color: #fff; background: linear-gradient(180deg, #ffb340, var(--amber)); box-shadow: inset 0 1px 0 rgba(255,255,255,.35), 0 4px 10px -4px rgba(255,149,0,.6); }
+  .verdict .tx b { display: block; font: 600 16px/1.4 var(--font); }
+  .verdict .tx span { display: block; font: 400 13.5px/1.5 var(--font); color: var(--ink-2); margin-top: 2px; }
+  .verdict .btn { height: 38px; padding: 0 19px; font-size: 14px; }
+
+  /* —— 项目卡 —— */
+  .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 820px) { .cards { grid-template-columns: 1fr; } }
+  .pc { padding: 16px 18px 15px; border-radius: 22px; position: relative; }
+  .pc::before { content: ""; position: absolute; left: 0; top: 18px; bottom: 18px; width: 4px; border-radius: 0 4px 4px 0; background: var(--c, transparent); }
+  .pc.stall { --c: var(--amber); } .pc.late { --c: var(--red); } .pc.wait { --c: var(--indigo); } .pc.ok { --c: var(--green); }
+  .pc-h { display: flex; align-items: center; gap: 8px; }
+  .pc-h b { flex: 1; min-width: 0; font: 600 15.5px/1.35 var(--font); }
+  .pc .who { font: var(--t-caption); color: var(--ink-3); margin-top: 3px; }
+  .pc .say { margin-top: 12px; font: 400 13.5px/1.55 var(--font); color: var(--ink-2); min-height: 42px; }
+  .pc .say b { color: var(--ink); font-weight: 600; }
+
+  /* —— 大屏(暗色玻璃) —— */
+  .dark { border-radius: 28px; padding: 22px; color: #e8ecf4; background: linear-gradient(180deg, rgba(22,26,38,.72), rgba(14,17,26,.6)); -webkit-backdrop-filter: blur(28px) saturate(160%); backdrop-filter: blur(28px) saturate(160%); box-shadow: inset 0 1px 0 rgba(255,255,255,.12), inset 0 0 0 .5px rgba(255,255,255,.1), 0 30px 70px -30px rgba(5,8,16,.7); }
+  .dark .dh { display: flex; align-items: baseline; gap: 10px; margin-bottom: 16px; }
+  .dark .dh b { font: 600 15px/1 var(--font); color: #fff; }
+  .dark .dh span { font: var(--t-caption); color: rgba(232,236,244,.5); }
+  .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 760px) { .tiles { grid-template-columns: 1fr; } }
+  .tile { border-radius: 18px; padding: 16px 18px; background: rgba(255,255,255,.05); box-shadow: inset 0 0 0 .5px rgba(255,255,255,.09); min-width: 0; }
+  .tile .k { font: var(--t-caption-bold); color: rgba(232,236,244,.55); margin-bottom: 10px; }
+  .bignum { font: 700 42px/1 var(--font); letter-spacing: -.03em; font-variant-numeric: tabular-nums; color: #fff; }
+  .bignum.a { color: #ffb340; } .bignum.r { color: #ff6b61; }
+  .bignum small { font: 500 13px/1 var(--font); color: rgba(232,236,244,.55); letter-spacing: 0; margin-left: 6px; }
+  .bignum + .bignum { margin-top: 10px; font-size: 30px; }
+  .hbar { display: grid; grid-template-columns: 66px minmax(0, 1fr) 48px; align-items: center; gap: 10px; font: var(--t-footnote); color: rgba(232,236,244,.72); }
+  .hbar + .hbar { margin-top: 10px; }
+  .hbar .t { height: 7px; border-radius: 980px; background: rgba(255,255,255,.08); overflow: hidden; }
+  .hbar .t i { display: block; height: 100%; width: var(--w); border-radius: 980px; background: linear-gradient(90deg, #2b95ff, #6fb6ff); }
+  .hbar.hot .t i { background: linear-gradient(90deg, #ff9500, #ffb340); }
+  .hbar b { text-align: right; font-variant-numeric: tabular-nums; color: #fff; font-weight: 600; }
+  .hbar.hot b { color: #ffb340; }
+  .who { display: flex; align-items: center; gap: 9px; font: var(--t-footnote); color: rgba(232,236,244,.75); }
+  .who + .who { margin-top: 10px; }
+  .who .av { width: 24px; height: 24px; border-radius: 50%; display: inline-grid; place-items: center; font: 600 11px/1 var(--font); color: #fff; background: linear-gradient(180deg, #5a6478, #3a4254); flex-shrink: 0; }
+  .who span { flex: 1; min-width: 0; }
+  .who b { color: #fff; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  /* —— 简报 —— */
+  .sheet { max-width: 520px; margin: 0 auto; padding: 20px 22px; border-radius: 24px; }
+  .sheet h4 { font: var(--t-title3); margin-bottom: 4px; }
+  .sheet p.s { font: var(--t-footnote); color: var(--ink-3); margin-bottom: 14px; }
+  .sheet .ta { width: 100%; min-height: 72px; border: none; border-radius: var(--r-field); background: rgba(255,255,255,.6); box-shadow: inset 0 0 0 .5px rgba(0,0,0,.11); font: var(--t-subhead); color: var(--ink); padding: 10px 13px; outline: none; resize: none; margin-bottom: 13px; }
+  .suggest { display: flex; align-items: center; gap: 11px; padding: 11px 14px; border-radius: 14px; background: var(--amber-soft); box-shadow: inset 0 0 0 .5px rgba(255,149,0,.3); margin-bottom: 12px; }
+  .suggest svg { color: var(--amber-deep); flex-shrink: 0; }
+  .suggest .tx { font: var(--t-footnote); color: var(--amber-deep); line-height: 1.5; }
+  .suggest .tx b { font-weight: 600; color: var(--ink); }
+  .sheet .acts { display: flex; justify-content: flex-end; gap: 9px; margin-top: 16px; }
+  .sheet .acts .btn { height: 40px; padding: 0 22px; font-size: 15px; }
+</style>
+</head>
+<body>
+<div class="wallpaper" aria-hidden="true">
+  <div class="orb orb-1"></div><div class="orb orb-2"></div>
+  <div class="orb orb-3"></div><div class="orb orb-4"></div>
+  <div class="orb orb-5"></div><div class="orb orb-6"></div>
+</div>
+
+<div class="stage">
+  <div class="page">
+    <header class="topbar lg-clear">
+      <button class="nav-action" style="margin-left:-4px">
+        <svg class="ic" style="font-size:15px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 6l-6 6 6 6"/></svg>
+        返回总览
+      </button>
+      <div class="spacer"></div>
+      <span class="footnote">概念稿 · 推进监控 · 6 场景</span>
+    </header>
+
+    <section class="hero large-title">
+      <div class="kicker">Progress Monitor · 推进监控</div>
+      <h1>该我做什么，一打开就看得出</h1>
+      <p class="lede">给 PM 和业务经办用的推进监控。不出现百分比、预期天数这类要解释的数字，每个页面只回答一个问题：我现在要做什么。状态只有五种说法，都是大白话：<b>顺利</b>、<b>在等别人</b>、<b>没动静</b>、<b>已超期</b>、<b>卡住了</b>。每一行只放一个按钮，点了就到要操作的地方。</p>
+    </section>
+
+    <!-- ============ 01 ============ -->
+    <section class="scene">
+      <div class="scene-head">
+        <span class="no">01</span><h2>PM 打开工作台</h2>
+        <span class="badge blue who"><span class="dot"></span>李经理 · PM</span>
+      </div>
+      <div class="lg-card card">
+        <h3>今天要做的 <span class="cnt">4</span></h3>
+        <p class="hint">最要紧的排在最上面，做完一条少一条</p>
+
+        <div class="grp">
+          <div class="grp-h"><span class="st stall"><i></i>没动静</span>这几个项目好几天没人管了</div>
+          <div class="item stall">
+            <span class="dot"></span>
+            <span class="tx"><b>采购申请审批流程</b><span>还有 <u>4 条原因</u>和<u>整体方案</u>没写</span></span>
+            <button class="btn btn-primary">去写</button>
+          </div>
+        </div>
+
+        <div class="grp">
+          <div class="grp-h"><span class="st late"><i></i>已超期</span>说好做完的日子已经过了</div>
+          <div class="item late">
+            <span class="dot"></span>
+            <span class="tx"><b>员工入职办理流程</b><span>这一步晚了 3 天，还差 <u>2 份材料</u></span></span>
+            <button class="btn btn-primary">去看看</button>
+          </div>
+        </div>
+
+        <div class="grp">
+          <div class="grp-h"><span class="st wait"><i></i>在等别人</span>球不在你这边，可以催一下</div>
+          <div class="item wait">
+            <span class="dot"></span>
+            <span class="tx"><b>合同用印审批流程</b><span>王经办还没写「用印登记」的原因，已经 <em>4 天</em></span></span>
+            <button class="btn quiet">提醒一下</button>
+          </div>
+          <div class="item wait">
+            <span class="dot"></span>
+            <span class="tx"><b>设备采购申请流程</b><span>张技术还没回复你的协助请求，已经 2 天</span></span>
+            <button class="btn quiet">提醒一下</button>
+          </div>
+        </div>
+        <button class="fold">其他 10 个项目都顺利，不用管 ▾</button>
+      </div>
+      <div class="note"><b>实现要点</b>：原来的「等我推进」是一长串项目名，现在按<b>没动静 / 已超期 / 在等别人</b>分组，顺利的默认收起。每行的话由服务端生成（<code>progress.reason</code>），只有「谁 + 什么事 + 几天」三个要素。按钮最多一个：「去写」「去看看」直达操作页，「提醒一下」给对方补发一条通知。</div>
+    </section>
+
+    <!-- ============ 02 ============ -->
+    <section class="scene">
+      <div class="scene-head">
+        <span class="no">02</span><h2>BH 打开工作台</h2>
+        <span class="badge indigo who"><span class="dot"></span>王经办 · BH</span>
+      </div>
+      <div class="lg-card card wide">
+        <h3>李经理请你帮忙的 <span class="cnt">2</span></h3>
+        <p class="hint">每条写一两句话就行：这个步骤为什么只能线下办</p>
+        <div class="item late">
+          <span class="dot"></span>
+          <span class="tx"><b>用印登记</b><span>属于「合同用印审批流程」· 本来 12-04 要写完 <em>· 已经晚了</em></span></span>
+          <button class="btn btn-primary">去写</button>
+        </div>
+        <div class="item stall">
+          <span class="dot"></span>
+          <span class="tx"><b>纸质归档</b><span>属于「采购申请审批流程」· 12-08 前写完</span></span>
+          <button class="btn btn-primary">去写</button>
+        </div>
+        <button class="fold">已经写完的 5 条 ▾</button>
+      </div>
+      <div class="note"><b>实现要点</b>：BH 不需要理解「承接」「节点」「推进线」这些词，界面只说「李经理请你帮忙的」。写完后这一条自动消失，PM 那边出现「等李经理确认」。卡片标了截止日，超期用红字点出来。</div>
+    </section>
+
+    <!-- ============ 03 ============ -->
+    <section class="scene">
+      <div class="scene-head">
+        <span class="no">03</span><h2>点进一个项目</h2>
+        <span class="badge plain who"><span class="dot"></span>项目概览顶部</span>
+      </div>
+      <div class="lg-card" style="padding:18px 22px 20px">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <h3 style="font:700 19px/1.25 var(--font);letter-spacing:-.02em">采购申请审批流程</h3>
+          <span class="st stall"><i></i>没动静</span>
+        </div>
+        <div style="font:400 13px/1.4 var(--font);color:var(--ink-3);margin-top:4px">李经理负责 · 第 1 步 分析立项（共 7 步）</div>
+
+        <div class="verdict">
+          <span class="ic">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg>
+          </span>
+          <span class="tx">
+            <b>这个项目 6 天没动了，还差 5 件事</b>
+            <span>其中 2 件在等王经办、赵经办，3 件要你自己写</span>
+          </span>
+          <button class="btn btn-primary">去处理</button>
+        </div>
+
+        <div class="card" style="padding:18px 4px 6px">
+          <h3 style="font-size:15px">需要你留意的</h3>
+          <div class="item wait" style="margin-top:10px">
+            <span class="dot"></span>
+            <span class="tx"><b>赵经办 · 「财务复核登记」的原因</b><span>交给他 6 天了，本来 12-01 要写完</span></span>
+            <button class="btn quiet">我自己来写</button>
+          </div>
+          <div class="item wait">
+            <span class="dot"></span>
+            <span class="tx"><b>王经办 · 「纸质归档」的原因</b><span>交给他 4 天了</span></span>
+            <button class="btn quiet">提醒一下</button>
+          </div>
+          <div class="item stall">
+            <span class="dot"></span>
+            <span class="tx"><b>整体方案</b><span>6 天没写了，写完才能提交</span></span>
+            <button class="btn btn-primary">去写</button>
+          </div>
+          <div class="item stall">
+            <span class="dot"></span>
+            <span class="tx"><b>「移动查询」的原因</b><span>6 天没写了</span></span>
+            <button class="btn btn-primary">去写</button>
+          </div>
+          <button class="fold">其他 12 件事都不用管：写完 8 件 · 在等李经理确认 1 件 · 还没轮到 3 件 ▾</button>
+        </div>
+      </div>
+      <div class="note"><b>实现要点</b>：上一版这里是一张 15 行、6 列的表和四个统计数，现在换成<b>一句话结论 + 只列要留意的</b>。结论句的模板：「这个项目 N 天没动了，还差 M 件事 / 其中 X 件在等（人名），Y 件要你自己写」。顺利的单元默认收起，点开才看明细。「我自己来写」把节点收回给 PM，省得来回沟通。</div>
+    </section>
+
+    <!-- ============ 04 ============ -->
+    <section class="scene">
+      <div class="scene-head">
+        <span class="no">04</span><h2>全部项目一览</h2>
+        <span class="badge plain who"><span class="dot"></span>流程项目页</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap">
+        <div class="seg mini"><button>全部 18</button><button class="on">要留意的 4</button><button>在等别人 6</button><button>已超期 3</button></div>
+        <span style="margin-left:auto;font:var(--t-footnote);color:var(--ink-3)">左边色条 = 状态 · 要紧的排前面</span>
+      </div>
+      <div class="cards">
+        <div class="lg-card pc stall">
+          <div class="pc-h"><b>采购申请审批流程</b><span class="st stall"><i></i>没动静</span></div>
+          <div class="who">李经理 · 第 1 步 分析立项</div>
+          <div class="say"><b>6 天没动了。</b>还差 4 条原因和整体方案没写</div>
+        </div>
+        <div class="lg-card pc late">
+          <div class="pc-h"><b>员工入职办理流程</b><span class="st late"><i></i>已超期</span></div>
+          <div class="who">陈经理 · 第 4 步 系统改造</div>
+          <div class="say">这一步<b>晚了 3 天</b>，还差 2 份材料，有 1 件卡在接口上</div>
+        </div>
+        <div class="lg-card pc wait">
+          <div class="pc-h"><b>供应商准入流程</b><span class="st wait"><i></i>在等别人</span></div>
+          <div class="who">周经理 · 第 2 步 需求确认</div>
+          <div class="say">在等 <b>赵经办、钱经办</b>确认需求，已经 6 天</div>
+        </div>
+        <div class="lg-card pc ok">
+          <div class="pc-h"><b>合同用印审批流程</b><span class="st ok"><i></i>顺利</span></div>
+          <div class="who">李经理 · 第 1 步 分析立项</div>
+          <div class="say">昨天有新进展，还有 1 条原因在等王经办</div>
+        </div>
+      </div>
+      <div class="note"><b>实现要点</b>：卡片去掉了进度条和百分比，只留<b>一句人话</b>。筛选默认停在「要留意的」（没动静 + 已超期 + 卡住），这样 PMO 和 CTO 一进来就只看到要盯的几个。阶段一律写成「第 N 步 + 名称」，不单说术语。</div>
+    </section>
+
+    <!-- ============ 05 ============ -->
+    <section class="scene">
+      <div class="scene-head">
+        <span class="no">05</span><h2>数据大屏</h2>
+        <span class="badge plain who"><span class="dot"></span>给 PMO、CTO 看全局</span>
+      </div>
+      <div class="dark">
+        <div class="dh"><b>项目推进情况</b><span>全部在途项目 · 每 30 秒刷新</span></div>
+        <div class="tiles">
+          <div class="tile">
+            <div class="k">要盯一下的项目</div>
+            <div class="bignum a">4<small>个好几天没动</small></div>
+            <div class="bignum r">3<small>个已经晚了</small></div>
+          </div>
+          <div class="tile">
+            <div class="k">每一步平均花几天 <span style="font-weight:400">· 黄色=比平时慢</span></div>
+            <div class="hbar hot"><span>分析立项</span><span class="t" style="--w:100%"><i></i></span><b>14 天</b></div>
+            <div class="hbar"><span>需求确认</span><span class="t" style="--w:48%"><i></i></span><b>7 天</b></div>
+            <div class="hbar hot"><span>方案设计</span><span class="t" style="--w:78%"><i></i></span><b>11 天</b></div>
+            <div class="hbar"><span>系统改造</span><span class="t" style="--w:38%"><i></i></span><b>5 天</b></div>
+            <div class="hbar"><span>试运行</span><span class="t" style="--w:22%"><i></i></span><b>3 天</b></div>
+            <div class="hbar"><span>验收上线</span><span class="t" style="--w:16%"><i></i></span><b>2 天</b></div>
+          </div>
+          <div class="tile">
+            <div class="k">现在大家都在等谁</div>
+            <div class="who"><span class="av">赵</span><span>赵经办</span><b>6 天</b></div>
+            <div class="who"><span class="av">钱</span><span>钱经办</span><b>6 天</b></div>
+            <div class="who"><span class="av">王</span><span>王经办</span><b>4 天</b></div>
+            <div class="who"><span class="av">李</span><span>李经理</span><b>3 天</b></div>
+            <div class="who"><span class="av">张</span><span>张技术</span><b>2 天</b></div>
+          </div>
+        </div>
+      </div>
+      <div class="note"><b>实现要点</b>：三块标题都改成问句式的大白话，数字后面直接跟单位（天 / 个），不带小数、不带预期值对比。数据口径与上一版相同（<code>/api/overview?full=1</code> 增加三块聚合），只是说法变了。「现在大家都在等谁」只统计别人等了这个人几天，不是考核个人。</div>
+    </section>
+
+    <!-- ============ 06 ============ -->
+    <section class="scene">
+      <div class="scene-head">
+        <span class="no">06</span><h2>每周写简报</h2>
+        <span class="badge blue who"><span class="dot"></span>李经理 · PM</span>
+      </div>
+      <div class="sheet lg-card">
+        <h4>这周进展怎么样</h4>
+        <p class="s">采购申请审批流程</p>
+        <div class="field-label">这周做了什么<span class="req">*</span></div>
+        <textarea class="ta" placeholder="几句话就行"></textarea>
+        <div class="field-label">项目顺不顺利</div>
+        <div class="suggest">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg>
+          <span class="tx">系统帮你选了 <b>「有点风险」</b>：项目 6 天没动了，还有 4 条原因没写。觉得不对可以改。</span>
+        </div>
+        <div class="seg" style="display:grid;grid-template-columns:repeat(3,1fr)">
+          <button>一切顺利</button><button class="on">有点风险</button><button>问题很大</button>
+        </div>
+        <div class="field-label" style="margin-top:13px">还想说什么<span class="opt">选填</span></div>
+        <textarea class="ta" style="min-height:56px" placeholder="下周打算、遇到的困难、需要谁帮忙"></textarea>
+        <div class="acts">
+          <button class="btn btn-glass">取消</button>
+          <button class="btn btn-primary">写好了</button>
+        </div>
+      </div>
+      <div class="note"><b>实现要点</b>：两个输入框、一个三选一。健康度三档改成「一切顺利 / 有点风险 / 问题很大」，系统按推进状态预选并说明理由，PM 觉得不对直接点另一个即可，不强制写原因（上一版要求写）。按钮叫「写好了」而不是「发布简报」。</div>
+    </section>
+
+    <p style="font:400 12px/1.6 var(--font);color:var(--ink-3);margin:46px 4px 0">Liquid Glass · 推进监控概念稿 —— 给非技术的 PM 与业务经办：每页一个问题、每行一个按钮、状态五种大白话。灰色小字是给开发看的实现说明，不会出现在正式界面。</p>
+  </div>
+</div>
+</body>
+</html>

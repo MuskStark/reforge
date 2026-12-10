@@ -1,119 +1,76 @@
 "use client";
 
+/**
+ * 流程项目卡片(看板 / 列表用):左侧色条按推进状态,右上角一颗大白话状态胶囊,
+ * 副标题「{主负责 PM} · 第 N 步 {阶段名}」,下面一句服务端给的话(progress.reason)。
+ * 没有百分比、没有进度条;整卡可点进详情,底部可带一个操作(如「指派 PM」)。
+ */
+
 import Link from "next/link";
 import type { ProjectView } from "@/lib/types";
-import { DIAGNOSIS_LABEL, HEALTH_LABEL, INTAKE_LINES, INTAKE_PHASE, PRIORITY_LABEL, STATUS_LABEL, dueInfo, healthClass, pct, statusClass } from "@/lib/labels";
-import { inIntakeStage, stageStatusText } from "@/lib/intake";
-import { MixBar } from "@/components/projects/intake-bits";
+import { PROGRESS_LABEL, PRIORITY_LABEL, STATUS_LABEL, progressChipClass, progressDotColor, statusClass } from "@/lib/labels";
+import { inIntakeStage } from "@/lib/intake";
+import { ReasonText } from "@/components/projects/progress-bits";
 import { PendingOnBadge } from "@/components/projects/stage-rail";
 import { cn } from "@/lib/utils";
 
-/** 看板 / 列表里的项目卡片:整卡可点进详情;底部可带一个操作(如「指派 PM」) */
 export function ProjectCard({ p, dense, footer }: { p: ProjectView; dense?: boolean; footer?: React.ReactNode }) {
   const stage = p.stages[p.currentStage - 1];
-  const due = dueInfo(p.dueDate);
-  const progress = pct(p.stats.done, p.stats.total);
-  const pms = p.members.filter((m) => m.role === "pm");
-  const risky = p.status === "active" && p.health !== "on_track";
-  // 还停在承接阶段:卡片上显示自动诊断出的三类节点,而不是工作项完成度(这一段的准入条件是承接方案)
+  const active = p.status === "active";
+  const prog = active ? p.progress : undefined;
+  const st = prog?.state;
+  // 还停在承接阶段的项目:卡片下方的操作由看板按角色给(初级分析与指派)
   const atIntake = inIntakeStage(p);
+  const who = p.leadPmName || "";
 
   return (
-    <div
-      className={cn(
-        "glass-card transition",
-        risky &&
-          "shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_1.5px_rgba(255,149,0,0.35),0_28px_64px_-28px_rgba(23,42,80,0.28)]",
+    <div className="glass-card overflow-hidden transition">
+      {/* 左侧色条 = 推进状态 */}
+      {st && (
+        <span
+          aria-hidden="true"
+          className="absolute left-0 top-[18px] bottom-[18px] w-1 rounded-r-full"
+          style={{ background: progressDotColor(st) }}
+        />
       )}
-    >
-      <Link href={`/projects/${p.id}`} prefetch={false} className={cn("block transition hover:-translate-y-0.5", dense ? "p-3.5" : "p-4", footer && "pb-3")}>
-        <div className="flex items-start gap-2">
+      <Link href={`/projects/${p.id}`} prefetch={false} className={cn("block transition hover:-translate-y-0.5", dense ? "p-3.5" : "p-4", footer && "pb-3", st && "pl-[18px]")}>
+        <div className="flex items-center gap-2">
           <span className="min-w-0 flex-1 truncate text-[15px] font-semibold leading-snug text-neutral-900" title={p.name}>
             {p.name}
           </span>
           {p.priority === "high" && <span className="badge badge-warn shrink-0 !h-[19px] !px-1.5 text-[10px]">优先 {PRIORITY_LABEL.high}</span>}
-        </div>
-
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          {p.status === "active" ? (
-            <>
-              <span className="badge badge-blue !h-[20px] text-[11px]">
-                阶段 {p.currentStage} · {stage?.name ?? ""}
-              </span>
-              <span className="badge badge-plain !h-[20px] text-[11px]">{stage ? stageStatusText(p, stage.status) : ""}</span>
-              <PendingOnBadge on={p.pendingOn} />
-              {atIntake && p.intake && <span className="text-[11px] text-[color:var(--ink-3)]">承接 · {INTAKE_PHASE[p.intake.phase].label}</span>}
-            </>
-          ) : (
-            <span className={cn(statusClass(p.status), "!h-[20px] text-[11px]")}>{STATUS_LABEL[p.status]}</span>
+          {st && (
+            <span className={cn(progressChipClass(st), "shrink-0 !h-[22px] !px-2.5 text-[11.5px]")}>
+              <i className="dot" aria-hidden="true" />
+              {PROGRESS_LABEL[st]}
+            </span>
           )}
         </div>
 
-        {p.status === "active" && atIntake && p.intake && (
-          <div className="mt-2">
-            <div className="flex flex-wrap gap-1.5">
-              {INTAKE_LINES.map(({ key, soft, deep }) => (
-                <span key={key} className="badge !h-[20px] !px-2 text-[11px]" style={{ background: soft, color: deep }}>
-                  {DIAGNOSIS_LABEL[key]} <b className="ml-0.5 font-data">{p.intake ? p.intake[key] : 0}</b>
-                </span>
-              ))}
-            </div>
-            <div className="mt-2">
-              <MixBar offline={p.intake.offline} interop={p.intake.interop} mobile={p.intake.mobile} />
-            </div>
+        <div className="mt-1.5 truncate text-[11.5px] text-[color:var(--ink-3)]">
+          {who ? `${who} · ` : ""}
+          {active ? `第 ${p.currentStage} 步 ${stage?.name ?? ""}` : STATUS_LABEL[p.status]}
+        </div>
+
+        {prog?.reason ? (
+          <p className="mt-2.5 text-[13px] leading-relaxed text-[color:var(--ink-2)]">
+            <ReasonText text={prog.reason} />
+          </p>
+        ) : active ? (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <span className="badge badge-plain !h-[20px] text-[11px]">第 {p.currentStage} 步 · {stage?.name ?? ""}</span>
+            <PendingOnBadge on={p.pendingOn} />
+            {atIntake && !st && <span className="text-[11px] text-[color:var(--ink-3)]">先做初级分析与指派，然后逐项写原因和方案</span>}
+          </div>
+        ) : null}
+        {/* 在等 PMO、CTO 或经办处理时点明:这几类人扫一眼就知道哪些在等自己 */}
+        {active && p.pendingOn && p.pendingOn !== "pm" && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <PendingOnBadge on={p.pendingOn} />
           </div>
         )}
-
-        {p.status === "active" && !atIntake && (
-          <div className="mt-2.5 flex items-center gap-2">
-            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[rgba(120,120,128,0.14)]">
-              <div
-                className="h-full rounded-full bg-[color:var(--tint)] transition-all"
-                style={{ width: `${progress}%` }}
-                role="progressbar"
-                aria-valuenow={progress}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-label="工作项完成度"
-              />
-            </div>
-            <span className="font-data shrink-0 text-[11px] tabular-nums text-[color:var(--ink-2)]">
-              {p.stats.done}/{p.stats.total}
-            </span>
-          </div>
-        )}
-
-        <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[color:var(--ink-2)]">
-          {p.status === "active" && (
-            <span className={cn("inline-flex items-center gap-1 font-medium", p.health === "on_track" ? "text-[color:var(--green-deep)]" : "text-[color:var(--amber-deep)]")}>
-              <span className={cn("size-1.5 rounded-full", p.health === "on_track" ? "bg-[color:var(--green)]" : "bg-[color:var(--amber)]")} />
-              {HEALTH_LABEL[p.health]}
-            </span>
-          )}
-          {pms.length > 0 ? (
-            <span className="truncate">PM {pms.map((m) => (m.userId === p.leadPmId ? `${m.displayName}（主负责）` : m.displayName)).join("、")}</span>
-          ) : p.status === "active" ? (
-            <span className="text-[color:var(--amber-deep)]">{p.intake && !p.intake.triageDone ? "待 PMO 初级分析后指派" : "尚未指派 PM"}</span>
-          ) : null}
-          {due && (
-            <span className={cn("font-data tabular-nums", due.overdue ? "font-semibold text-[color:var(--red-deep)]" : undefined)}>
-              {due.overdue ? due.label : `目标 ${p.dueDate.slice(5).replace("-", "/")}`}
-            </span>
-          )}
-          {p.stats.overdue > 0 && (
-            <span className="font-data font-semibold tabular-nums text-[color:var(--red-deep)]">{p.stats.overdue} 项逾期</span>
-          )}
-          {p.stats.blocked > 0 && <span className="font-data tabular-nums text-[color:var(--red-deep)]">{p.stats.blocked} 项阻塞</span>}
-        </div>
-
-        {!dense && p.applicant && <p className="mt-1.5 truncate text-[11px] text-[color:var(--ink-3)]">申报人 {p.applicant}</p>}
       </Link>
       {footer && <div className="border-t border-[color:var(--sep)] px-3.5 py-2.5">{footer}</div>}
     </div>
   );
-}
-
-/** 按健康度 / 状态给出的一行摘要色 */
-export function healthTextClass(p: ProjectView): string {
-  return p.status === "active" && p.health !== "on_track" ? healthClass(p.health) : "badge badge-plain";
 }

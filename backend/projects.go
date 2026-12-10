@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -109,6 +110,7 @@ func (s *postgresStore) handleListProjects(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	wantPending, wantStatus, query := r.URL.Query().Get("pending"), r.URL.Query().Get("status"), strings.TrimSpace(r.URL.Query().Get("q"))
+	wantProgress := r.URL.Query().Get("progress")
 	out := []*ProjectView{}
 	for _, pr := range projects {
 		c, err := loadCaps(r.Context(), s.db, pr.ID, a)
@@ -117,6 +119,14 @@ func (s *postgresStore) handleListProjects(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		v := bundle.view(pr, nil, c)
+		// 推进监控的摘要:每个项目都算一份(判定规则只在 progress.go 一处)
+		p, err := progressOf(r.Context(), s.db, pr, *a)
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		brief := p.brief()
+		v.Progress = &brief
 		if wantPending != "" && v.PendingOn != wantPending {
 			continue
 		}
@@ -126,7 +136,27 @@ func (s *postgresStore) handleListProjects(w http.ResponseWriter, r *http.Reques
 		if query != "" && !strings.Contains(strings.ToLower(v.Name+" "+v.Applicant), strings.ToLower(query)) {
 			continue
 		}
+		if wantProgress != "" && !progressFilterMatch(v.Progress.State, wantProgress) {
+			continue
+		}
 		out = append(out, v)
+	}
+	// 不按状态筛选时,要紧的排前面:状态严重度(late, block, stall, wait, ok)优先,
+	// 其次没动静的天数多的在前,最后按创建时间
+	if wantStatus == "" {
+		sort.SliceStable(out, func(i, j int) bool {
+			bi, bj := out[i].Progress, out[j].Progress
+			if bi == nil || bj == nil {
+				return bj == nil && bi != nil
+			}
+			if ri, rj := progRank(bi.State), progRank(bj.State); ri != rj {
+				return ri < rj
+			}
+			if bi.StalledDays != bj.StalledDays {
+				return bi.StalledDays > bj.StalledDays
+			}
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -160,7 +190,16 @@ func (s *postgresStore) handleGetProject(w http.ResponseWriter, r *http.Request)
 		writeErr(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, bundle.view(pr, users, c))
+	// 详情带完整的推进状态(单元按「要留意的在前」排序,见 progress.go)
+	p, err := progressOf(r.Context(), s.db, pr, *a)
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		*ProjectView
+		Progress *Progress `json:"progress"`
+	}{bundle.view(pr, users, c), &p})
 }
 
 // ---- 修改 ----
@@ -171,11 +210,12 @@ func (s *postgresStore) handlePatchProject(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var body struct {
-		Priority   *string         `json:"priority"`
-		Value      *string         `json:"value"`
-		Complexity *string         `json:"complexity"`
-		DueDate    *string         `json:"dueDate"`
-		Analysis   json.RawMessage `json:"analysis"`
+		Priority     *string         `json:"priority"`
+		Value        *string         `json:"value"`
+		Complexity   *string         `json:"complexity"`
+		DueDate      *string         `json:"dueDate"`
+		StageDueDate *string         `json:"stageDueDate"` // 当前阶段的截止日(YYYY-MM-DD;空串清除)
+		Analysis     json.RawMessage `json:"analysis"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "请求数据格式不正确")
@@ -195,6 +235,10 @@ func (s *postgresStore) handlePatchProject(w http.ResponseWriter, r *http.Reques
 	}
 	if body.DueDate != nil && *body.DueDate != "" && !validDate(*body.DueDate) {
 		writeError(w, http.StatusBadRequest, "目标完成日格式应为 YYYY-MM-DD")
+		return
+	}
+	if body.StageDueDate != nil && *body.StageDueDate != "" && !validDate(*body.StageDueDate) {
+		writeError(w, http.StatusBadRequest, "阶段截止日格式应为 YYYY-MM-DD")
 		return
 	}
 	analysis := ""
@@ -245,6 +289,14 @@ func (s *postgresStore) handlePatchProject(w http.ResponseWriter, r *http.Reques
 				return err
 			}
 			changed = append(changed, "目标完成日")
+		}
+		if body.StageDueDate != nil {
+			// 当前阶段的截止日:推进监控「这一步晚了几天」的基准
+			if _, err := tx.ExecContext(r.Context(), `UPDATE project_stages SET due_date = NULLIF($3,'')::date WHERE project_id = $1 AND seq = $2`,
+				pr.ID, pr.CurrentStage, *body.StageDueDate); err != nil {
+				return err
+			}
+			changed = append(changed, "阶段截止日")
 		}
 		if analysis != "" {
 			if _, err := tx.ExecContext(r.Context(), `UPDATE projects SET analysis = $2::jsonb WHERE id = $1`, pr.ID, analysis); err != nil {
@@ -640,9 +692,14 @@ func (s *postgresStore) handleMembers(w http.ResponseWriter, r *http.Request) {
 				isLead = lead == u.ID
 			}
 		}
-		// 第一位项目经理到岗:项目正式启动,阶段 1 进入进行中
-		if body.Role == RolePM && pr.CurrentStage == 1 && stages[0].Status == StagePending {
+		// 第一位项目经理到岗 = 正式立项(PMO 指派 PM 的那一刻):阶段 1 进入进行中,记下立项时间。
+		// 事件里带上 started,时间线据此写成「正式立项」而不是普通的「加入项目」
+		started := body.Role == RolePM && pr.CurrentStage == 1 && stages[0].Status == StagePending
+		if started {
 			if err := setStageStatusTx(ctx, tx, pr.ID, 1, StageInProgress); err != nil {
+				return err
+			}
+			if err := setStageDueOnEnterTx(ctx, tx, pr, 1); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE projects SET started_at = COALESCE(started_at, now()) WHERE id = $1`, pr.ID); err != nil {
@@ -650,7 +707,7 @@ func (s *postgresStore) handleMembers(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err := addEventTx(ctx, tx, pr.ID, "member", u.ID, a, "member_added", map[string]any{
-			"user": displayName(u), "role": roleLabel, "lead": isLead,
+			"user": displayName(u), "role": roleLabel, "lead": isLead, "started": started,
 		}); err != nil {
 			return err
 		}
@@ -717,6 +774,10 @@ func (s *postgresStore) handleStageEnter(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		if err := setStageStatusTx(r.Context(), tx, pr.ID, seq, StageInProgress); err != nil {
+			return err
+		}
+		// 回退重做也要有截止日:之前没设过的按这次进入日补上
+		if err := setStageDueOnEnterTx(r.Context(), tx, pr, seq); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(r.Context(), `UPDATE projects SET current_stage = $2 WHERE id = $1`, pr.ID, seq); err != nil {

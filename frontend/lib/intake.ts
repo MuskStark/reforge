@@ -19,7 +19,7 @@ export const countOf = (d: Diagnosis | null | undefined, line: IntakeLineKey): n
 export const diagnosisTotal = (d: Diagnosis | null | undefined): number =>
   countOf(d, "offline") + countOf(d, "interop") + countOf(d, "mobile");
 
-/** 流程定义被改过之后,当前工作副本的诊断与立项时不一样了 */
+/** 流程定义被改过之后,当前工作副本的诊断与提交时不一样了 */
 export const diagnosisChanged = (asIs: Diagnosis, current: Diagnosis): boolean =>
   INTAKE_LINES.some(({ key }) => countOf(asIs, key) !== countOf(current, key));
 
@@ -288,7 +288,7 @@ export function myIntakeAction(p: ProjectView): string {
   return "";
 }
 
-/** 全池诊断:一组项目立项时诊断出的三类节点合计 */
+/** 全池诊断:一组项目提交时诊断出的三类节点合计 */
 export interface PoolDiagnosis {
   projects: number;
   offline: number;

@@ -187,7 +187,7 @@ func intakeSectionMarkdown(ex *projectExport) string {
 		{"当前环节", phaseLabel(v.Phase)},
 		{"初级分析（PMO）", triage + "；改造价值 " + orDash(p.Value) + " · 复杂度 " + orDash(p.Complexity) + " · 优先级 " + label(priorityLabel, p.Priority)},
 		{"初级分析结论", orDash(mdText(an.Conclusion, maxIntakeText))},
-		{"自动诊断", fmt.Sprintf("立项时：线下节点 %d、系统不互通节点 %d、无法实现移动端节点 %d；当前工作副本：%d、%d、%d",
+		{"自动诊断", fmt.Sprintf("提交时：线下节点 %d、系统不互通节点 %d、无法实现移动端节点 %d；当前工作副本：%d、%d、%d",
 			len(v.AsIs.Offline), len(v.AsIs.Interop), len(v.AsIs.Mobile), len(v.Current.Offline), len(v.Current.Interop), len(v.Current.Mobile))},
 		{"流程是否完整", completenessText(v.Completeness, v.CompletenessNote)},
 		{"主负责 PM", orDash(v.LeadPmName)},

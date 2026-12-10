@@ -1,0 +1,697 @@
+package main
+
+// 推进监控(2026-11-30):给非技术的 PM 与业务经办回答「现在该做什么」。
+// 界面原则见设计稿 design/liquid-glass/progress-monitor.html:状态只有五种大白话——
+// 顺利 ok、在等别人 wait、没动静 stall、已超期 late、卡住了 block;
+// 每个单元一行,只带「谁 + 什么事 + 几天」三个要素。
+// 判定逻辑只写在 computeProgress 这一处:列表、详情、工作台、大屏与提醒共用。
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"sort"
+	"strings"
+	"time"
+)
+
+// 推进状态的取值(项目级与单元级共用一套词)
+const (
+	ProgOK    = "ok"
+	ProgWait  = "wait"
+	ProgStall = "stall"
+	ProgLate  = "late"
+	ProgBlock = "block"
+	// 单元级独有:该写了(todo)与已完成(done);ok 只出现在项目级
+	ProgTodo = "todo"
+	ProgDone = "done"
+)
+
+// ProgressUnit 一个要留意(或已经完成)的单元
+type ProgressUnit struct {
+	Key       string `json:"key"`       // 项目内唯一: "node:<line>:<nodeKey>" | "impl" | "summary" | "support" | "item:<id>" | "review" | "final"
+	Kind      string `json:"kind"`      // node | impl | summary | support | item | review | final
+	Line      string `json:"line"`      // 仅 node: offline | interop | mobile
+	NodeKey   string `json:"nodeKey"`   // 仅 node
+	Title     string `json:"title"`     // 大白话标题,如 「纸质归档」的原因 / 整体方案 / 实施方式 / 测试报告
+	Group     string `json:"group"`     // 原因 | 线上化方案 | 协助 | 材料 | 评审
+	OwnerID   string `json:"ownerId"`   // 现在该动的人;空 = 还没轮到具体的人
+	OwnerName string `json:"ownerName"` // 显示名
+	State     string `json:"state"`     // ok | wait | stall | late | block | todo | done
+	Days      int    `json:"days"`      // 在当前状态下待了几天
+	DueDate   string `json:"dueDate"`   // YYYY-MM-DD 或 ""
+	Done      bool   `json:"done"`
+	Mine      bool   `json:"mine"`   // 当前登录人就是该动的人
+	Action    string `json:"action"` // write | remind | takeover | confirm | view | ""
+}
+
+// Progress 一个项目的完整推进状态(详情接口)
+type Progress struct {
+	State        string         `json:"state"`        // 项目级: ok | wait | stall | late | block,严重度 late > block > stall > wait > ok
+	Reason       string         `json:"reason"`       // 一句话,如 "还有 4 条原因和整体方案没写"
+	StalledDays  int            `json:"stalledDays"`  // 几天没有进展;今天有进展为 0
+	ExpectedDays int            `json:"expectedDays"` // 当前阶段的 expectedDays
+	WaitDays     int            `json:"waitDays"`     // 在等的单元里等得最久的天数(没有则 0)
+	LateDays     int            `json:"lateDays"`     // 已超期的单元里过了截止日几天(最多那个;没有则 0)
+	Todo         int            `json:"todo"`         // 还没完成、该 PM 自己做的单元数
+	Waiting      int            `json:"waiting"`      // 在等别人的单元数
+	Mine         int            `json:"mine"`         // 其中该当前登录人做的
+	Done         int            `json:"done"`         // 已完成单元数
+	Units        []ProgressUnit `json:"units"`        // 要留意的在前(late, block, stall, wait),todo 其后,done 最后;永远非 nil
+}
+
+// ProgressBrief 列表场景的摘要(详情给完整版)
+type ProgressBrief struct {
+	State       string `json:"state"`
+	Reason      string `json:"reason"`
+	StalledDays int    `json:"stalledDays"`
+	WaitDays    int    `json:"waitDays"`
+	LateDays    int    `json:"lateDays"`
+	Todo        int    `json:"todo"`
+	Waiting     int    `json:"waiting"`
+	Mine        int    `json:"mine"`
+	Done        int    `json:"done"`
+}
+
+// brief 摘要
+func (p Progress) brief() ProgressBrief {
+	return ProgressBrief{State: p.State, Reason: p.Reason, StalledDays: p.StalledDays,
+		WaitDays: p.WaitDays, LateDays: p.LateDays,
+		Todo: p.Todo, Waiting: p.Waiting, Mine: p.Mine, Done: p.Done}
+}
+
+// ---- 日期小工具(全部按服务器本地日期算整天,向下取整) ----
+
+// daysSinceFull 从 t 到 now 过去了几个整天;today - yesterday = 1,today - today = 0
+func daysSinceFull(now time.Time, t *time.Time) int {
+	if t == nil || t.IsZero() {
+		return 0
+	}
+	return dayDiff(now, *t)
+}
+
+// dayDiff now 与 t 之间的整天差(now 的日期更晚为正)
+func dayDiff(now, t time.Time) int {
+	a := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	b := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
+	d := int(a.Sub(b).Hours() / 24)
+	if d < 0 {
+		return 0
+	}
+	return d
+}
+
+// daysPastDate 距 YYYY-MM-DD 已经过去了几天(过了为正,当天为 0);格式不合法返回 -1
+func daysPastDate(now time.Time, due string) int {
+	if due == "" {
+		return -1
+	}
+	t, err := time.ParseInLocation("2006-01-02", due, now.Location())
+	if err != nil {
+		return -1
+	}
+	return dayDiff(now, t)
+}
+
+// daysBetween 一段时间用了几天(有起止才算,算不出填 0)
+func daysBetween(from, to *time.Time) int {
+	if from == nil || to == nil {
+		return 0
+	}
+	d := dayDiff(*to, *from)
+	if d < 0 {
+		return 0
+	}
+	return d
+}
+
+// stallThreshold 「没动静」的天数门槛:ceil(预期天数 / 2),至少 1 天
+func stallThreshold(expectedDays int) int {
+	t := (expectedDays + 1) / 2
+	if t < 1 {
+		t = 1
+	}
+	return t
+}
+
+// unitRank 单元排序的严重度:要留意的在前(late, block, stall, wait),todo 其后,done 最后
+func unitRank(state string) int {
+	switch state {
+	case ProgLate:
+		return 0
+	case ProgBlock:
+		return 1
+	case ProgStall:
+		return 2
+	case ProgWait:
+		return 3
+	case ProgTodo:
+		return 4
+	}
+	return 5
+}
+
+// progRank 项目级严重度:late > block > stall > wait > ok
+func progRank(state string) int {
+	switch state {
+	case ProgLate:
+		return 0
+	case ProgBlock:
+		return 1
+	case ProgStall:
+		return 2
+	case ProgWait:
+		return 3
+	}
+	return 4
+}
+
+// sortUnits 稳定排序:同严重度里保持业务顺序(诊断顺序、工作项顺序)
+func sortUnits(units []ProgressUnit) {
+	sort.SliceStable(units, func(i, j int) bool { return unitRank(units[i].State) < unitRank(units[j].State) })
+}
+
+// progressFilterMatch ?progress= 筛选:ok|wait|stall|late|block;attention = 没动静 + 已超期 + 卡住了
+func progressFilterMatch(state, want string) bool {
+	if want == "attention" {
+		return state == ProgStall || state == ProgLate || state == ProgBlock
+	}
+	return state == want
+}
+
+// ---- 纯计算 ----
+
+// progressInput progressOf 从库里取出的那份现状。拆成纯数据是为了把规则单元测试到:不连库也能跑
+type progressInput struct {
+	Now          time.Time
+	MeID         string       // 当前登录人(纯函数用它判断 Mine;不放 actor,免得测试里造空字段)
+	Stage        ProjectStage // 当前阶段现状(数据异常时为零值)
+	StageOK      bool         // 当前阶段行是否存在
+	ExpectedDays int          // 当前阶段的预期天数
+	HasPM        bool
+	LeadID       string // 主负责 PM
+	LeadName     string
+	AsIs         []Step // 立项时的流程(自动诊断的基准)
+	Row          intakeRow
+	Plans        map[string]NodePlan
+	Names        map[string]string // userID → 显示名
+	Review       *GateReview       // 当前阶段最近一轮评审(没有则 nil)
+	ReviewMine   bool              // 我是这一轮还没表决的评审人
+	Items        []*WorkItem       // 在途的工作项(todo / in_progress / blocked / in_review)
+	LastProgress *time.Time        // 最近一条进展事件的时间(没有则 nil)
+	Caps         caps              // 当前登录人在这个项目里的能力
+}
+
+// nodeKeyDup 是否问题节点(三类里任一类出现即算,按 node_key 跨线去重)
+func problemKeys(d Diagnosis) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, line := range intakeLineKeys {
+		for _, ref := range d.refs(line) {
+			if !seen[ref.Key] {
+				seen[ref.Key] = true
+				out = append(out, ref.Key)
+			}
+		}
+	}
+	return out
+}
+
+// intakeNodeUnits 承接阶段的逐节点单元(线下 + 移动端,口径与 intakeMissing 一致;系统不互通不算)
+func intakeNodeUnits(d Diagnosis, plans map[string]NodePlan, in progressInput) []ProgressUnit {
+	out := []ProgressUnit{}
+	for _, line := range []string{LineOffline, LineMobile} {
+		for _, ref := range d.refs(line) {
+			pl := plans[ref.Key]
+			u := ProgressUnit{
+				Key: "node:" + line + ":" + ref.Key, Kind: "node", Line: line, NodeKey: ref.Key,
+				Group: "原因", Title: "「" + ref.Name + "」的原因",
+			}
+			// 没给节点单独设截止日时,按所在阶段的截止日
+			if due := pl.DueDate; due != "" {
+				u.DueDate = due
+			} else {
+				u.DueDate = in.Stage.DueDate
+			}
+			confirmed := pl.ConfirmedAt != nil
+			reasonEmpty := strings.TrimSpace(pl.Reason) == ""
+			switch {
+			case reasonEmpty && pl.AssigneeID == "":
+				// 还没交由:该主负责 PM 自己写
+				u.State, u.OwnerID, u.OwnerName = ProgTodo, in.LeadID, in.LeadName
+				u.Days = daysSinceFull(in.Now, in.Stage.EnteredAt)
+				if in.LeadID != "" && in.LeadID == in.MeID {
+					u.Mine, u.Action = true, "write"
+				}
+			case reasonEmpty:
+				// 交出去了还没写:等被交由的经办;过了截止日就是已超期
+				u.State = ProgWait
+				if d := daysPastDate(in.Now, u.DueDate); d > 0 {
+					u.State = ProgLate
+				}
+				u.OwnerID, u.OwnerName = pl.AssigneeID, in.Names[pl.AssigneeID]
+				u.Days = daysSinceFull(in.Now, pl.AssignedAt)
+				switch {
+				case in.MeID == pl.AssigneeID:
+					u.Mine, u.Action = true, "write"
+				case in.Caps.manage():
+					u.Action = "remind"
+				}
+			case pl.AssigneeID != "" && !confirmed:
+				// 写完了等 PM 确认
+				u.State, u.OwnerID, u.OwnerName = ProgWait, in.LeadID, in.LeadName
+				u.Title = "确认「" + ref.Name + "」的原因"
+				u.Days = daysSinceFull(in.Now, pl.ReasonAt)
+				if in.Caps.manage() {
+					u.Action = "confirm"
+				}
+				if in.LeadID != "" && in.LeadID == in.MeID {
+					u.Mine = true
+				}
+			default:
+				// PM 自己写的,或已确认的:完成。Days 填用了几天
+				u.State, u.Done = ProgDone, true
+				start := pl.AssignedAt
+				if start == nil {
+					start = in.Stage.EnteredAt
+				}
+				u.Days = daysBetween(start, pl.ReasonAt)
+			}
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// intakePlanUnits 承接阶段的实施方式与整体方案两条单元
+func intakePlanUnits(d Diagnosis, in progressInput) []ProgressUnit {
+	out := []ProgressUnit{}
+	impl := ProgressUnit{Key: "impl", Kind: "impl", Group: "线上化方案", Title: "实施方式"}
+	if !d.hasAny() {
+		impl.State, impl.Done = ProgDone, true
+	} else {
+		missing := false
+		for _, key := range problemKeys(d) {
+			if in.Plans[key].Impl == "" {
+				missing = true
+				break
+			}
+		}
+		if missing {
+			impl.State = ProgTodo
+			impl.OwnerID, impl.OwnerName = in.LeadID, in.LeadName
+			impl.Days = daysSinceFull(in.Now, in.Stage.EnteredAt)
+			if in.LeadID != "" && in.LeadID == in.MeID {
+				impl.Mine, impl.Action = true, "write"
+			}
+		} else {
+			impl.State, impl.Done = ProgDone, true
+		}
+	}
+	out = append(out, impl)
+	summary := ProgressUnit{Key: "summary", Kind: "summary", Group: "线上化方案", Title: "整体方案"}
+	if strings.TrimSpace(in.Row.Summary) == "" {
+		summary.State = ProgTodo
+		summary.OwnerID, summary.OwnerName = in.LeadID, in.LeadName
+		summary.Days = daysSinceFull(in.Now, in.Stage.EnteredAt)
+		if in.LeadID != "" && in.LeadID == in.MeID {
+			summary.Mine, summary.Action = true, "write"
+		}
+	} else {
+		summary.State, summary.Done = ProgDone, true
+		summary.Days = daysBetween(in.Stage.EnteredAt, in.Row.UpdatedAt)
+	}
+	return append(out, summary)
+}
+
+// intakeSupportUnit CTO 协助请求:已申请、还没人加入才算一条
+func intakeSupportUnit(pr *Project, in progressInput) []ProgressUnit {
+	sup := parseSupport(pr.CtoSupport)
+	if sup.Status != SupportRequested {
+		return nil
+	}
+	u := ProgressUnit{Key: "support", Kind: "support", Group: "协助", State: ProgWait,
+		Title: "协助请求：" + trimRunesKeep(sup.Reason, 20), OwnerName: "CTO"}
+	u.Days = daysSinceFull(in.Now, sup.RequestedAt)
+	return []ProgressUnit{u}
+}
+
+// reviewUnit 当前阶段有待决评审:等关卡评审人表态。intake 的是技术可行性评估,说法不同
+func reviewUnit(pr *Project, in progressInput) []ProgressUnit {
+	if in.Review == nil || in.Review.Status != ReviewPending {
+		return nil
+	}
+	role := "CTO"
+	title := "等 CTO 回复技术评估"
+	if !pr.intakeReview(in.Review.StageSeq) {
+		switch in.Review.ReviewerRole {
+		case RoleHandler:
+			role = "业务经办"
+		case RoleCTO:
+			role = "CTO"
+		default:
+			role = "评审人"
+		}
+		title = "等" + role + "评审"
+	}
+	u := ProgressUnit{Key: "review", Kind: "review", Group: "评审", State: ProgWait,
+		Title: title, OwnerName: role, DueDate: in.Stage.DueDate}
+	u.Days = daysSinceFull(in.Now, &in.Review.SubmittedAt)
+	if in.ReviewMine {
+		u.Mine, u.Action = true, "view"
+	}
+	return []ProgressUnit{u}
+}
+
+// finalUnit 等 PMO 终审(承接阶段特有)
+func finalUnit(pr *Project, in progressInput) []ProgressUnit {
+	if pr.FinalStatus != FinalPending {
+		return nil
+	}
+	u := ProgressUnit{Key: "final", Kind: "final", Group: "评审", State: ProgWait,
+		Title: "等 PMO 终审", OwnerName: "PMO", DueDate: in.Stage.DueDate}
+	// 从评估通过(或直接提交)算起:有评审单用它的定论时间,跳过 CTO 的从阶段进入评审起算
+	start := in.Stage.EnteredAt
+	if in.Review != nil && in.Review.DecidedAt != nil {
+		start = in.Review.DecidedAt
+	}
+	u.Days = daysSinceFull(in.Now, start)
+	if in.Caps.finalReview() {
+		u.Mine, u.Action = true, "view"
+	}
+	return []ProgressUnit{u}
+}
+
+// itemUnits 工作项单元:当前阶段的必交付物逐条一条;其余在途的只在阻塞或过截止日时才算
+func itemUnits(in progressInput) []ProgressUnit {
+	out := []ProgressUnit{}
+	if !in.StageOK || (in.Stage.Status != StageInProgress && in.Stage.Status != StageInReview) {
+		return out
+	}
+	for _, it := range in.Items {
+		required := it.Required && it.StageSeq == in.Stage.Seq
+		overdue := daysPastDate(in.Now, it.DueDate) > 0
+		if !required && it.Status != ItemBlocked && !overdue {
+			continue
+		}
+		u := ProgressUnit{Key: "item:" + it.ID, Kind: "item", Group: "材料", Title: it.Title, DueDate: it.DueDate}
+		switch {
+		case it.Status == ItemBlocked:
+			u.State = ProgBlock
+		case overdue:
+			u.State = ProgLate
+		default:
+			u.State = ProgTodo
+		}
+		u.OwnerID = it.AssigneeID
+		if u.OwnerID == "" {
+			u.OwnerID = in.LeadID
+		}
+		u.OwnerName = in.Names[u.OwnerID]
+		u.Days = daysSinceFull(in.Now, &it.UpdatedAt)
+		switch {
+		case u.OwnerID != "" && u.OwnerID == in.MeID:
+			u.Mine, u.Action = true, "view"
+		case in.Caps.manage() && u.OwnerID != "":
+			u.Action = "remind"
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+// computeProgress 推进状态的判定规则,只写这一处。pr 只用到它的状态、承接标记与 CTO 协助现状
+func computeProgress(pr *Project, me actor, in progressInput) Progress {
+	p := Progress{State: ProgOK, Reason: "一切顺利", Units: []ProgressUnit{}, ExpectedDays: in.ExpectedDays}
+	// 进展事件:最近一条距今的整天数;没有任何进展事件时,从当前阶段进入(或项目创建)算起
+	p.StalledDays = 0
+	switch {
+	case in.LastProgress != nil:
+		p.StalledDays = daysSinceFull(in.Now, in.LastProgress)
+	case in.Stage.EnteredAt != nil:
+		p.StalledDays = daysSinceFull(in.Now, in.Stage.EnteredAt)
+	default:
+		created := pr.CreatedAt
+		p.StalledDays = daysSinceFull(in.Now, &created)
+	}
+	// 项目不在进行中、或还在等指派 PM:一律顺利,没有可数的单元
+	if pr.Status != ProjActive || !in.HasPM || !in.StageOK {
+		return p
+	}
+	threshold := stallThreshold(in.ExpectedDays)
+
+	// 单元:承接阶段与其他阶段各有各的口径
+	st, isIntake := pr.intakeStage()
+	cur := in.Stage
+	intakeLive := isIntake && cur.Seq == st.Seq
+	if intakeLive && cur.Status == StageInProgress {
+		d := Diagnose(in.AsIs)
+		p.Units = append(p.Units, intakeNodeUnits(d, in.Plans, in)...)
+		p.Units = append(p.Units, intakePlanUnits(d, in)...)
+		p.Units = append(p.Units, intakeSupportUnit(pr, in)...)
+		p.Units = append(p.Units, reviewUnit(pr, in)...)
+	} else if intakeLive && cur.Status == StageInReview {
+		// 方案已锁定:只剩评审与终审要盯,协助请求还开着也继续等
+		p.Units = append(p.Units, intakeSupportUnit(pr, in)...)
+		p.Units = append(p.Units, reviewUnit(pr, in)...)
+		p.Units = append(p.Units, finalUnit(pr, in)...)
+	} else {
+		p.Units = append(p.Units, itemUnits(in)...)
+		p.Units = append(p.Units, reviewUnit(pr, in)...)
+	}
+
+	// 单元级「没动静」:该 PM 自己写的单元,项目停了半个预期天数还没动
+	for i := range p.Units {
+		u := &p.Units[i]
+		if u.State == ProgTodo && u.OwnerID != "" && p.StalledDays >= threshold {
+			u.State = ProgStall
+		}
+	}
+	sortUnits(p.Units)
+
+	// 计数与项目级状态
+	// 「晚了几天」分两种:这一步自己的截止日过了,还是只有其中几件事过了各自的截止日
+	stageLateDays := daysPastDate(in.Now, cur.DueDate)
+	lateDays, lateUnits := 0, 0
+	if stageLateDays > 0 {
+		lateDays = stageLateDays
+	}
+	waitNames := []string{}
+	blocks := 0
+	for _, u := range p.Units {
+		if u.Done {
+			p.Done++
+			continue
+		}
+		switch u.State {
+		case ProgTodo, ProgStall:
+			if in.LeadID != "" && u.OwnerID == in.LeadID {
+				p.Todo++
+			}
+		case ProgWait, ProgLate, ProgBlock:
+			p.Waiting++
+			if u.State == ProgBlock {
+				blocks++
+			}
+			if u.State == ProgWait {
+				if u.Days > p.WaitDays {
+					p.WaitDays = u.Days
+				}
+				if u.OwnerName != "" && !containsStr(waitNames, u.OwnerName) {
+					waitNames = append(waitNames, u.OwnerName)
+				}
+			}
+		}
+		if u.Mine {
+			p.Mine++
+		}
+		// 「晚了几天」:先按当前阶段的截止日算,阶段没设(或不足)时取超期单元里最多的那个
+		if u.State == ProgLate {
+			lateUnits++
+			if d := daysPastDate(in.Now, u.DueDate); d > 0 {
+				if d > lateDays {
+					lateDays = d
+				}
+				if d > p.LateDays {
+					p.LateDays = d
+				}
+			}
+		}
+	}
+
+	switch {
+	case len(p.Units) > 0 && containsState(p.Units, ProgLate):
+		p.State = ProgLate
+		p.Reason = "这一步晚了 " + itoa(lateDays) + " 天，还差 " + itoa(p.Todo+p.Waiting) + " 件事"
+		if stageLateDays <= 0 {
+			// 这一步本身没晚,只是其中几件事晚了:别把整步说成晚了
+			p.Reason = "有 " + itoa(lateUnits) + " 件事已经晚了，还差 " + itoa(p.Todo+p.Waiting) + " 件事"
+		}
+	case blocks > 0:
+		p.State = ProgBlock
+		p.Reason = "有 " + itoa(blocks) + " 件事卡住了"
+	// 「没动静」只说 PM 自己手上还有事没做的;事都交出去了就算「在等别人」,不怪 PM
+	case p.StalledDays >= threshold && p.Todo > 0:
+		p.State = ProgStall
+		p.Reason = itoa(p.StalledDays) + " 天没动了，还差 " + itoa(p.Todo+p.Waiting) + " 件事"
+	case containsState(p.Units, ProgWait):
+		p.State = ProgWait
+		p.Reason = "在等 " + waitPhrase(waitNames)
+	}
+	return p
+}
+
+// waitPhrase 在等谁:最多报两个名字,多了只说人数
+func waitPhrase(names []string) string {
+	if len(names) > 2 {
+		return itoa(len(names)) + " 个人"
+	}
+	return strings.Join(names, "、")
+}
+
+func containsStr(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func containsState(units []ProgressUnit, state string) bool {
+	for _, u := range units {
+		if u.State == state {
+			return true
+		}
+	}
+	return false
+}
+
+// CapsUserID 当前登录人的 ID(给纯函数用;actor 不放进 input,免得测试里造一堆空字段)
+func (in *progressInput) CapsUserID() string { return in.MeID }
+
+// ---- 取数 ----
+
+// progressOf 算一个项目的推进状态。详情、工作台与提醒都从这里走;判定规则只在 computeProgress 一处
+func progressOf(ctx context.Context, q runner, pr *Project, me actor) (Progress, error) {
+	in, err := loadProgressInput(ctx, q, pr, me)
+	if err != nil {
+		return Progress{}, err
+	}
+	return computeProgress(pr, me, *in), nil
+}
+
+// loadProgressInput 取齐判定要用的数据(每个项目十来条小查询;列表与大屏按项目循环调用)
+func loadProgressInput(ctx context.Context, q runner, pr *Project, me actor) (*progressInput, error) {
+	in := &progressInput{Now: time.Now(), MeID: me.ID, Names: map[string]string{}}
+	stages, err := stagesTx(ctx, q, pr.ID)
+	if err != nil {
+		return nil, err
+	}
+	if cur, ok := currentStageOf(pr, stages); ok {
+		in.Stage, in.StageOK = cur, true
+		in.ExpectedDays = pr.expectedDaysAt(cur.Seq)
+	}
+	if in.AsIs, _, err = asIsStepsTx(ctx, q, pr.ID); err != nil {
+		return nil, err
+	}
+	if in.Row, err = loadIntakeRowTx(ctx, q, pr.ID); err != nil {
+		return nil, err
+	}
+	if in.Plans, err = loadNodePlansTx(ctx, q, pr.ID); err != nil {
+		return nil, err
+	}
+	// 成员与主负责 PM
+	rows, err := q.QueryContext(ctx, `SELECT m.user_id, u.username, u.display_name, m.role, m.created_at
+		FROM project_members m JOIN users u ON u.id = m.user_id
+		WHERE m.project_id = $1 ORDER BY m.created_at, u.username`, pr.ID)
+	if err != nil {
+		return nil, err
+	}
+	members := []MemberView{}
+	for rows.Next() {
+		var m MemberView
+		var dn string
+		if err := rows.Scan(&m.UserID, &m.Username, &dn, &m.Role, &m.AddedAt); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		m.DisplayName = displayNameOr(dn, m.Username)
+		if m.Role == RolePM {
+			in.HasPM = true
+		}
+		members = append(members, m)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	in.LeadID, in.LeadName = leadPmOf(pr, members)
+	// 显示名:全量用户目录很小,一次取齐
+	urows, err := q.QueryContext(ctx, `SELECT id, COALESCE(NULLIF(display_name, ''), username) FROM users`)
+	if err != nil {
+		return nil, err
+	}
+	for urows.Next() {
+		var id, name string
+		if err := urows.Scan(&id, &name); err != nil {
+			urows.Close()
+			return nil, err
+		}
+		in.Names[id] = name
+	}
+	urows.Close()
+	if err := urows.Err(); err != nil {
+		return nil, err
+	}
+	if in.Caps, err = loadCaps(ctx, q, pr.ID, &me); err != nil {
+		return nil, err
+	}
+	// 当前阶段最近一轮评审(有没有都要:评审单元看 pending,终审单元看定论时间)
+	rv, err := scanReview(q.QueryRowContext(ctx, `SELECT `+reviewCols+` FROM gate_reviews r
+		LEFT JOIN users su ON su.id = r.submitted_by
+		WHERE r.project_id = $1 AND r.stage_seq = $2 ORDER BY r.round DESC LIMIT 1`, pr.ID, in.Stage.Seq), pr.template())
+	if err == nil {
+		in.Review = rv
+		if rv.Status == ReviewPending && me.ID != "" {
+			var one int
+			if err := q.QueryRowContext(ctx, `SELECT 1 FROM gate_reviewers WHERE review_id = $1 AND user_id = $2 AND decision = 'pending'`,
+				rv.ID, me.ID).Scan(&one); err == nil {
+				in.ReviewMine = true
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if in.Items, err = queryItems(ctx, q, `SELECT `+itemCols+itemFrom+` WHERE w.project_id = $1
+		AND w.status IN ('todo','in_progress','blocked','in_review') ORDER BY w.sort_key, w.created_at`, pr.ID); err != nil {
+		return nil, err
+	}
+	// 最近一条进展事件(白名单见 progressEventKinds)
+	var last sql.NullTime
+	if err := q.QueryRowContext(ctx, `SELECT max(created_at) FROM events
+		WHERE project_id = $1 AND kind = ANY($2) AND (kind <> 'item_status' OR detail->>'to' <> 'todo')`,
+		pr.ID, progressEventKinds).Scan(&last); err != nil {
+		return nil, err
+	}
+	if last.Valid {
+		t := last.Time
+		in.LastProgress = &t
+	}
+	return in, nil
+}
+
+// progressEventKinds 算「几天没动了」时的进展事件白名单(按现有代码里实际的 kind 取值):
+// 节点原因 / 实施方式 / 整体方案的写入(intake_solution_updated)、节点确认(intake_node_confirmed)、
+// 工作项状态变为非 todo 的任何变化(item_status 由查询按 detail.to 过滤掉退回 todo)、
+// 评审的提交 / 表决 / 通过 / 驳回 / 管理员裁决、跳过 CTO 的方案提交(intake_submitted)、
+// 进入阶段(回退 / 跳过;正常通过即 review_approved)、加入成员、申请 / 加入 CTO 协助。
+var progressEventKinds = []string{
+	"intake_solution_updated", "intake_node_confirmed",
+	"review_submitted", "review_voted", "review_approved", "review_rejected", "review_admin_decided",
+	"intake_submitted", "stage_rewound", "stage_skipped",
+	"member_added", "cto_support_requested", "cto_support_joined",
+	"item_status",
+}

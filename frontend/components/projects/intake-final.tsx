@@ -68,11 +68,11 @@ export function IntakeFinal({ v, project, me, onSaved }: { v: IntakeView; projec
           <dt className="text-[color:var(--ink-2)]">整体方案</dt>
           <dd className="whitespace-pre-wrap text-neutral-900">{v.summary || "—"}</dd>
         </dl>
-        <p className="mt-3.5 text-xs font-semibold text-[color:var(--ink-2)]">自动诊断：立项时的三类节点，以及当前工作副本里还剩多少</p>
+        <p className="mt-3.5 text-xs font-semibold text-[color:var(--ink-2)]">自动诊断：提交时的三类节点，以及当前工作副本里还剩多少</p>
         <CountTiles lines={v.lines} className="mt-2" />
         <p className="mt-2 text-xs leading-relaxed text-[color:var(--ink-3)]">
           {changed
-            ? "流程定义已被修改，当前工作副本里的节点数与立项时不同。终审以方案承诺的目标为准，实际成效在后续阶段验证。"
+            ? "流程定义已被修改，当前工作副本里的节点数与提交时不同。终审以方案承诺的目标为准，实际成效在后续阶段验证。"
             : "当前工作副本尚未改动；按方案实施后，这三类节点应全部清零。"}
         </p>
         <ReasonsReadonly v={v} />

@@ -47,13 +47,15 @@ export function eventLine(e: ProjectEvent): { title: string; body?: string; tone
   const review = intake ? "技术可行性评估" : s(d.gate);
   switch (e.kind) {
     case "project_created":
-      return { title: d.migrated === true ? "由存量跟进数据迁入，建立流程项目" : "流程提交，自动立项", tone: "info" };
+      return { title: d.migrated === true ? "由存量跟进数据迁入，建立流程项目" : "提交流程，等待 PMO 指派 PM 后立项", tone: "info" };
     case "project_updated":
       return { title: `更新了${(Array.isArray(d.fields) ? d.fields.map(String).join("、") : "")}`, body: s(d.note) };
     case "project_status":
       return { title: `项目状态：${STATUS_LABEL[s(d.from) as keyof typeof STATUS_LABEL] ?? s(d.from)} → ${STATUS_LABEL[s(d.to) as keyof typeof STATUS_LABEL] ?? s(d.to)}`, body: s(d.note), tone: d.to === "done" ? "ok" : d.to === "cancelled" ? "warn" : undefined };
     case "member_added":
-      return { title: `${s(d.user)} 加入项目，担任${s(d.role)}${d.lead === true ? "（主负责）" : ""}`, tone: "ok" };
+      return d.started === true
+        ? { title: `正式立项：PMO 指派 ${s(d.user)} 担任${s(d.role)}${d.lead === true ? "（主负责）" : ""}`, tone: "ok" }
+        : { title: `${s(d.user)} 加入项目，担任${s(d.role)}${d.lead === true ? "（主负责）" : ""}`, tone: "ok" };
     case "member_removed":
       return { title: `${s(d.user)} 不再担任${s(d.role)}${d.last === true ? "；项目回到待指派" : ""}`, tone: "warn" };
     case "review_submitted":
@@ -90,6 +92,12 @@ export function eventLine(e: ProjectEvent): { title: string; body?: string; tone
       return { title: `把「${s(d.nodeName)}」的原因交给 ${s(d.user)} 分析`, tone: "info" };
     case "intake_node_analyzed":
       return { title: `给 ${n(d.count)} 个节点写了衔接 / 可行性结论（第 ${n(d.round)} 轮）`, tone: "info" };
+    case "intake_node_confirmed":
+      return { title: `确认了「${s(d.nodeName)}」的原因`, tone: "ok" };
+    case "intake_node_taken_back":
+      return { title: `把「${s(d.nodeName)}」的原因收回自己写`, body: s(d.user) ? `已告诉 ${s(d.user)}不用再写` : undefined, tone: "warn" };
+    case "progress_reminded":
+      return { title: `提醒 ${s(d.owner)}：${s(d.title)}还没完成`, tone: "amber" };
     case "intake_point_added":
       return { title: `新增技术点「${s(d.title)}」` };
     case "intake_point_updated":

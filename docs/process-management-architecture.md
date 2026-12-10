@@ -566,6 +566,13 @@ CREATE TABLE intake_finals (                     -- PMO 历次终审结论
 );
 ```
 
+-- 收集表的服务端草稿(每个账号一份;浏览器本机另有一份,两边谁新用谁,见 README「自动保存草稿」)
+CREATE TABLE process_drafts (
+  user_key   TEXT PRIMARY KEY,                   -- users.id;环境变量引导的管理员没有用户行,记 env-admin
+  value      JSONB NOT NULL,                     -- 表单内容原样(填到一半的内容不走正式流程的校验)
+  updated_at TIMESTAMPTZ NOT NULL
+);
+
 **明确不建的东西**：自定义字段引擎、可配置工作流状态机、组织架构表、附件表（P3 再评估）。
 
 ### 7.1 存量迁移
@@ -727,6 +734,7 @@ PM 提交与 CTO 表决同时到达：按锁先后决定先后，结果确定且
 | POST / DELETE | `/api/items/{id}/links` | 项目成员 | `{toId, kind: blocks\|relates}` / `?toId=&kind=` |
 | POST | `/api/items/{id}/split` | PM / CTO / 管理员 | `{userIds}` 按成员拆分，原条目成为汇总父项 |
 | GET | `/api/me/items` | 登录 | 我的未完成任务 |
+| GET / PUT / DELETE | `/api/me/process-draft` | 登录 | 收集表的服务端草稿：取（没有时 `value` 为 null）/ 整份覆盖 `{value}`（只查最外层形状，步骤最多 300）/ 删。新流程 `POST /api/processes` 成功后服务端自动删掉提交人的草稿 |
 | GET / POST | `/api/projects/{id}/comments` | 项目成员 | 评论与简报列表 / 发评论（解析 @提及） |
 | POST | `/api/projects/{id}/updates` | PM / CTO / 管理员 | 简报：`{progress, note, health}`（旧字段 `next/risks/help` 仍接受，向后兼容） |
 | GET | `/api/projects/{id}/versions`、`…/versions/{version}` | 登录 | 版本列表（含改善指标）/ 某版本完整步骤 |
@@ -757,7 +765,7 @@ JSON 列表字段永远返回数组（Go 侧显式初始化空切片），不返
 
 ```
 backend/
-  main.go               服务器、newMux() 路由表、提交流程后自动立项
+  main.go               服务器、newMux() 路由表、提交流程后自动建立项目
   auth.go · users.go    会话（带用户 ID）、登录 / 注册、用户目录、岗位修改
   perms.go              actor、caps、权限矩阵、currentActor()
   projects_model.go     Project / Stage / Review / WorkItem / Comment / Version / Event 等模型与 API 视图
@@ -902,7 +910,7 @@ P0+P1 是"能用"的最小闭环：没有任务拆解，但 PM / CTO / 经办已
 
 **实现时采用的默认（都可以改，改之前请先确认）**
 
-1. **立项方式**：提交即自动建项目。
+1. **立项方式**：提交即自动建立项目记录并进入「待立项」；**PMO 指派第一位 PM 的那一刻算正式立项**（2026-12-10 用户确定：`projects.started_at` 记的就是这个时间，时间线写「正式立项」，看板把它从「待立项」泳道移到「需求与方案」；最后一名 PM 被移除则回到待指派）。此前的说法是「提交即自动立项」，界面与文档里的「立项时（As-Is）」相应改为「提交时」。
 2. **审批人**：CTO 评 G1 / G3 / G4 / G6，BH 会签 G2 / G5；没有另设"业务部门负责人"角色，业务验收由 BH 承担。
 3. **TH 角色**：保留为可选的项目角色，不强制使用。
 4. **可见性**：维持"登录即可看全部"，没有做项目私有。
@@ -1181,6 +1189,74 @@ PM 负责整体推进（流程是否完整；线下节点转线上、系统不�
 - 被交由节点原因的 BH 只收到通知，工作台不单列"我负责的节点"。
 - 外部通知渠道默认不转发承接的个人向通知（节点交由等），要转发需在渠道里勾选。
 - 存量项目里已在评审中的轮次按旧规则走完：技术点逐点结论的入口与校验只对这类轮次保留，新的轮次一律走逐节点结论。
+
+---
+
+## 22. 推进监控（2026-12-02）
+
+**起因**：PM 接手后可以把节点原因交给 BH 写，也可以自己写，但系统只在阶段层面记「进行中」，看不出一件事交给了谁、等了几天、几天没人动。
+界面设计稿在 `design/liquid-glass/progress-monitor.html`。**原则：PM 与 BH 不是技术人员**——每页只回答「我现在要做什么」，
+不出现百分比、预期天数与术语，每行只放一个按钮。
+
+### 22.1 推进单元与五种状态
+
+要人做的每件事是一个**推进单元**（`backend/progress.go`，判定只在 `computeProgress` 一处，列表、详情、工作台、大屏与提醒共用）：
+
+| 阶段 | 单元 |
+|---|---|
+| 承接（PM 推进中） | 每个线下 / 移动端节点的原因、实施方式、整体方案、CTO 协助请求 |
+| 承接（评审中） | 技术可行性评估、等 PMO 终审、协助请求 |
+| 其余阶段 | 当前阶段的必交付物；在途且阻塞或过截止日的工作项；待决评审 |
+
+状态一律大白话：`ok` 顺利、`wait` 在等别人、`stall` 没动静、`late` 已超期、`block` 卡住了（单元另有 `todo` 还没做、`done` 已完成）。
+
+**节点原因的四种情况**：原因空且没交由 → 该主负责 PM 写；原因空且已交由 → 在等被交由的 BH（过截止日变已超期）；
+原因非空、已交由、未确认 → 等 PM 确认；原因非空且（PM 自己写的 或 已确认）→ 完成。原因被改过要重新确认。
+
+**「几天没动」**：`events` 里最近一条进展事件距今天数（白名单 `progressEventKinds`：写原因 / 实施方式 / 整体方案、确认、
+工作项状态变化、评审提交与表决、进入阶段、加成员、协助申请与加入）。没有进展事件时从阶段进入（或项目创建）算起。
+
+**项目级状态**（严重度从高到低）：有单元过截止日 → 已超期；有阻塞 → 卡住了；「几天没动」≥ 阶段预期天数的一半
+**且 PM 自己手上还有事** → 没动静；有在等的 → 在等别人；否则顺利。事都交出去了只算「在等别人」，不怪 PM。
+
+### 22.2 数据与接口
+
+- `intake_node_plans` 加 `assigned_at`（交出时间）、`due_date`（截止日）、`reason_at`（写完时间）、`confirmed_at` / `confirmed_by`。
+  `PUT /api/projects/{id}/intake/solution` 的 `nodes[].dueDate` 可设截止日（空串清除）；没设时按所在阶段的截止日。
+- 阶段模板加 `expectedDays`（内置：分析立项 10、方案设计 15、其余 10）；进入阶段时若该阶段没有截止日，写「进入日期 + expectedDays」；
+  `PATCH /api/projects/{id}` 的 `stageDueDate` 可改当前阶段的截止日。存量在途阶段启动时幂等补齐（`EnsureStageDueDates`）。
+- `GET /api/projects` 每项带 `progress` 摘要（`state / reason / stalledDays / waitDays / lateDays / todo / waiting / mine / done`），
+  支持 `?progress=ok|wait|stall|late|block|attention`（attention = 没动静 + 已超期 + 卡住了）；默认排序改为要紧的在前。
+- `GET /api/projects/{id}` 带完整 `progress.units`（要留意的在前，已完成在最后）。
+- `GET /api/me/progress`：**别人交给我、我还没写**的原因（跨项目，带 `line` / `nodeKey` 供直达）。PM 自己该写的不算。
+- `POST /api/projects/{id}/progress/remind` `{key}`：给该单元的负责人补发一条通知，每人每单元每天一条。
+- `POST /api/projects/{id}/intake/nodes/confirm`、`…/takeover` `{line, key}`：PM 确认 BH 写的原因；收回交出去还没写的原因（会通知 BH）。
+- `GET /api/overview?full=1` 加 `progress`：要盯的项目数、各阶段平均停留天数（含在途阶段，超过预期标黄）、「现在在等谁」。
+- `POST /api/projects/{id}/updates` 加可选 `healthOverride`（PM 选的健康度与系统建议不同时为 true）。
+
+**提醒**（`notify.go`，都是每天一次）：交由后满 2 天没写提醒 BH、满 5 天提醒主负责 PM；项目「没动静」每天提醒主负责 PM，
+「几天没动」达到阶段预期天数时同时通知 CTO 与 PMO；协助申请满 2 天没人加入提醒全部 CTO。
+
+新事件：`intake_node_confirmed`、`intake_node_taken_back`、`progress_reminded`。
+
+### 22.3 界面
+
+| 位置 | 内容 |
+|---|---|
+| 工作台 · PM | 「今天要做的」按 没动静 / 已超期 / 在等别人 分组，每行一个按钮（去写 / 去看看 / 提醒一下），顺利的收起 |
+| 工作台 · 被交由的人 | 「{主负责 PM} 请你帮忙的」，一行一条，「去写」直达承接页那个节点的原因输入框 |
+| 项目概览顶部 | 一句话结论 + 「需要你留意的」（最多 6 条，其余收起）；提醒过之后按钮变成「我自己来写」 |
+| 流程项目 | 筛选「全部 / 要留意的 / 在等别人 / 已超期」，默认停在「要留意的」；卡片只有一句人话与状态色条 |
+| 数据大屏 | 「项目推进情况」：要盯的项目、每一步平均花几天、现在大家都在等谁 |
+| 写简报 | 「项目顺不顺利」三选一（一切顺利 / 有点风险 / 问题很大），按推进状态预选并说明理由 |
+
+### 22.4 已知限制
+
+- 列表与大屏对每个项目各取一遍判定数据（十来条小查询）；项目到几百条时要改成批量取数。
+- 「每一步平均花几天」把在途阶段也算进去，数会偏小。
+- 「卡在谁手里」只统计别人等了这个人几天，不是个人产出。
+- 阶段模板的「预期天数」只用于算截止日和「没动静」的门槛，界面上不直接显示；后台改模板页还没有它的输入框。
+- 简报弹层与大屏面板只核对了数据与类型，没有在浏览器里逐屏走查（工作台、概览、列表、承接页走查过）。
 
 ---
 

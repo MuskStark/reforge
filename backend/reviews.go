@@ -86,6 +86,15 @@ func setStageStatusTx(ctx context.Context, q runner, projectID string, seq int, 
 	return err
 }
 
+// setStageDueOnEnterTx 阶段进入进行中时,没有截止日就按「进入日的日期 + 预期天数」补一个
+// (推进监控的「已超期」与逾期提醒都以它为准)。已经在别的路径设过截止日的保持不变。
+// 必须在 setStageStatusTx 把阶段置为进行中(entered_at 落定)之后调用。
+func setStageDueOnEnterTx(ctx context.Context, q runner, pr *Project, seq int) error {
+	_, err := q.ExecContext(ctx, `UPDATE project_stages SET due_date = (entered_at::date + make_interval(days => $3))
+		WHERE project_id = $1 AND seq = $2 AND due_date IS NULL AND entered_at IS NOT NULL`, pr.ID, seq, pr.expectedDaysAt(seq))
+	return err
+}
+
 // missingRequiredTx 某阶段尚未完成的必交付物标题
 func missingRequiredTx(ctx context.Context, q runner, projectID string, seq int) ([]string, error) {
 	rows, err := q.QueryContext(ctx, `SELECT title FROM work_items
@@ -203,6 +212,10 @@ func advanceAfterApprovalTx(ctx context.Context, tx *sql.Tx, pr *Project, stages
 	}
 	if nextStatus == StagePending {
 		if err := setStageStatusTx(ctx, tx, pr.ID, next, StageInProgress); err != nil {
+			return err
+		}
+		// 自动进入下一阶段:没设过截止日的按进入日 + 预期天数补上
+		if err := setStageDueOnEnterTx(ctx, tx, pr, next); err != nil {
 			return err
 		}
 	}

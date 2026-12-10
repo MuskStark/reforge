@@ -252,7 +252,7 @@ export function ReviewTab({ ctx }: { ctx: DetailCtx }) {
                     <div className="mt-1.5 flex items-start gap-2 rounded-xl bg-[color:var(--tint-soft)] px-3 py-2 text-[12.5px] leading-relaxed text-[color:var(--tint-deep)]">
                       <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <span>
-                        评审要点：核对提交说明与必交付物完成情况；方案与立项时的对比在「流程」标签查看。
+                        评审要点：核对提交说明与必交付物完成情况；方案与提交时的对比在「流程」标签查看。
                         {required.length > 0 && (
                           <>
                             {" "}本阶段必交付 <b className="font-data">{required.length - missing.length}/{required.length}</b> 已完成
