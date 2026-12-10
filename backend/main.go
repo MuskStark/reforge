@@ -21,6 +21,8 @@ func newMux(st *postgresStore) *http.ServeMux {
 	registerStageTemplateRoutes(mux, st)
 	registerChannelRoutes(mux, st)
 	registerIntakeRoutes(mux, st)
+	registerProgressRoutes(mux, st)
+	registerDraftRoutes(mux, st)
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -104,6 +106,11 @@ func newMux(st *postgresStore) *http.ServeMux {
 		waiting := "新流程「" + created.Name + "」已提交，等待指派 PM"
 		if tpl, terr := loadStageTemplates(r.Context(), st.db); terr == nil && len(tpl) > 0 && tpl[0].Key == keyIntake {
 			waiting = "新流程「" + created.Name + "」已提交，等待初级分析与指派 PM"
+		}
+		// 新流程提交成功:这个账号填到一半的草稿已经是正式流程了,服务端草稿一并删掉
+		// (浏览器本机的那份由页面自己清)
+		if derr := clearDraftTx(r.Context(), st.db, a); derr != nil {
+			requestLogger(r).Warn("删除服务端草稿失败", "err", derr)
 		}
 		if pid, perr := st.CreateProjectForProcess(r.Context(), created, a); perr != nil {
 			requestLogger(r).Error("自动立项失败(可由启动时的补建兜底)", "process", created.ID, "err", perr)

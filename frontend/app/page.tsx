@@ -6,10 +6,12 @@ import { LayoutGrid, LogIn } from "lucide-react";
 import { toast } from "sonner";
 import { FlowBuilder } from "@/components/flow-builder";
 import { FlowChartLoadBoundary } from "@/components/flow-chart-load-boundary";
+import { FlowDraftBar } from "@/components/flow-draft-bar";
 import type { ChartSource } from "@/components/flow-chart";
 import { authFetch, getToken, getUser, type SessionUser } from "@/lib/auth";
 import { stepIssues } from "@/lib/step-checks";
 import { emptyProcess } from "@/lib/types";
+import { useFlowDraft } from "@/lib/use-flow-draft";
 
 /**
  * 流程图弹窗带 React Flow(占首屏 JS 约四成),只有点"预览"才用得到:
@@ -103,6 +105,9 @@ export default function Home() {
     if (!me) return;
     setDraft((d) => (d.applicant.trim() ? d : { ...d, applicant: me.displayName || me.username }));
   }, [me]);
+
+  // ---- 自动保存草稿:本机浏览器与服务器各存一份,换设备也能接着填;规则见 lib/use-flow-draft.ts ----
+  const flowDraft = useFlowDraft(me, draft, setDraft);
 
   // 第一次点进或聚焦表单就在后台预取流程图代码块;每个页面只发起一次(取不到也不随每次点击反复请求,
   // 用户点"预览"时自会重试),失败不打扰
@@ -205,16 +210,31 @@ export default function Home() {
             <p className="mt-3 text-xs text-[color:var(--ink-3)]">没有账号请联系管理员开通。</p>
           </section>
         ) : (
+          <>
+          <FlowDraftBar
+            savedAt={flowDraft.savedAt}
+            restoredAt={flowDraft.restoredAt}
+            cloudFailed={flowDraft.cloudFailed}
+            onDiscard={flowDraft.discard}
+          />
           <FlowBuilder
             value={draft}
-            onChange={setDraft}
+            onChange={(v) => {
+              flowDraft.markTouched();
+              setDraft(v);
+            }}
             onSubmitted={() => {
+              // 提交成功:这份内容已经是正式流程了,草稿删掉(服务器那份由后端删)
+              flowDraft.submitted();
               toast.success("已提交", {
                 description: "已进入需求承接，可在工作台「我提交的需求」查看推进进度",
               });
             }}
             onPreviewChart={openChart}
+            draftSavedAt={flowDraft.savedAt}
+            draftCloudFailed={flowDraft.cloudFailed}
           />
+          </>
         )}
       </div>
 

@@ -130,6 +130,10 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL
 		db.Close()
 		return nil, fmt.Errorf("需求承接表初始化失败: %w", err)
 	}
+	if _, err := db.ExecContext(ctx, draftSchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("收集表草稿表初始化失败: %w", err)
+	}
 
 	s := &postgresStore{db: db}
 	// 首次启动:把内置的阶段模板写进配置表,之后管理员可以在后台修改
@@ -147,6 +151,11 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL
 		return nil, fmt.Errorf("流程项目迁移失败: %w", err)
 	} else if n > 0 {
 		slog.Info("已为存量流程建立流程项目", "count", n)
+	}
+	// 存量在途阶段补截止日(幂等):按进入日 + 预期天数,推进监控的「已超期」对老项目同样成立
+	if err := s.EnsureStageDueDates(context.Background()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("阶段截止日迁移失败: %w", err)
 	}
 	// 存量归属回填(幂等):收集表改为仅登录可填之前提交的流程没有账号关联,
 	// 按申报人姓名 = 显示名或账号名尽力匹配(与大屏部门统计同一口径),让老提交人也能在工作台看到自己的需求

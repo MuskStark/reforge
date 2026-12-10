@@ -3,7 +3,7 @@
 import { AnimatePresence } from "motion/react";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertCircle, CheckCircle2, Plus, RotateCcw, Save, User, Waypoints } from "lucide-react";
+import { AlertCircle, Check, CheckCircle2, Plus, RotateCcw, Save, User, Waypoints } from "lucide-react";
 import { toast } from "sonner";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -75,6 +75,9 @@ export function FlowBuilder({
   onChange,
   onSubmitted,
   onPreviewChart,
+  /** 新建时自动保存草稿的时间(手机端显示在底部操作栏上方;编辑已有流程没有草稿,不传) */
+  draftSavedAt,
+  draftCloudFailed,
   /** 编辑已有流程:保存走 PUT /api/admin/processes/{id}(项目里的 PM / BH / TH、CTO 或管理员);此时不提供重置与图预览 */
   existingId,
 }: {
@@ -82,6 +85,9 @@ export function FlowBuilder({
   onChange: (v: ReturnType<typeof emptyProcess>) => void;
   onSubmitted: () => void;
   onPreviewChart: () => void;
+  draftSavedAt?: number | null;
+  /** 本机存好了但服务器没存上(断网等) */
+  draftCloudFailed?: boolean;
   existingId?: string;
 }) {
   const { name, description, applicant, steps } = value;
@@ -414,6 +420,15 @@ export function FlowBuilder({
       </section>
 
       {/* 移动端底部操作 Dock(Clear 玻璃,44pt+ 触摸目标) */}
+      {/* 手机端页面顶部的草稿状态条一滚动就看不到了:操作栏上方常驻一句,让人知道填的内容不会丢 */}
+      {draftSavedAt != null && (
+        <p className="fixed inset-x-4 bottom-[calc(5.25rem+env(safe-area-inset-bottom))] z-50 flex justify-center sm:hidden">
+          <span className="lg-chip inline-flex items-center gap-1 px-2.5 py-1 text-[12px] text-[color:var(--ink-2)]">
+            {draftCloudFailed ? <AlertCircle className="h-3.5 w-3.5 text-[color:var(--amber-deep)]" aria-hidden="true" /> : <Check className="h-3.5 w-3.5 text-[color:var(--green-deep)]" aria-hidden="true" />}
+            {draftCloudFailed ? "已存本机，未同步" : "已自动保存"}
+          </span>
+        </p>
+      )}
       <div
         className="lg-clear fixed inset-x-4 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-50 flex items-center gap-2.5 p-2.5 sm:hidden"
         style={{ borderRadius: 26 }}
