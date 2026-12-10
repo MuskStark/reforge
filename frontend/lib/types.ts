@@ -230,6 +230,8 @@ export interface Project {
   version: number;
   /** 提交人的用户 ID;匿名时代提交的存量项目为空串(工作台「我提交的」按此过滤) */
   createdBy: string;
+  /** 提交这条流程的人的显示名;解析不出账号时为空串 */
+  createdByName: string;
   createdAt: string;
   updatedAt: string;
   /** ---- 需求承接 ---- */

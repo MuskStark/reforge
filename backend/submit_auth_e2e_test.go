@@ -32,6 +32,7 @@ func TestSubmitRequiresLogin(t *testing.T) {
 	pid := e.projectByName(admin, "登录后提交流程")
 	got(t, e.project(admin, pid), "createdBy", submitterID)
 	got(t, e.project(admin, pid), "applicant", "孙申报")
+	got(t, e.project(admin, pid), "createdByName", "孙申报") // 详情页的「提交人」
 
 	// 「我提交的」口径:提交人能看到,无关成员看不到(前端按 createdBy === me.id 过滤,这里验数据源)
 	_, projects := e.list(submitter, "/api/projects")

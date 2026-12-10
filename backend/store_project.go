@@ -189,6 +189,7 @@ CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications (user_id, rea
 const projectCols = `pr.id, pr.process_id, pr.name, pr.status, pr.current_stage, pr.priority,
 	pr.value, pr.complexity, pr.analysis, pr.health, COALESCE(pr.due_date::text, ''),
 	pr.started_at, pr.completed_at, pr.version, pr.created_by, pr.created_at, pr.updated_at, pr.template,
+	COALESCE((SELECT COALESCE(NULLIF(su.display_name, ''), su.username) FROM users su WHERE su.id = pr.created_by), ''),
 	pr.lead_pm_id, pr.triage_done_at, pr.triage_by, pr.final_status, pr.final_review_id, pr.cto_support, pr.intake_passed_at,
 	pr.completion_status, pr.completion_requested_at, pr.completion_requested_by, pr.completion_note`
 
@@ -198,7 +199,7 @@ func scanProject(sc scanner) (*Project, error) {
 	var started, completed, triaged, intakePassed, completionAt sql.NullTime
 	if err := sc.Scan(&pr.ID, &pr.ProcessID, &pr.Name, &pr.Status, &pr.CurrentStage, &pr.Priority,
 		&pr.Value, &pr.Complexity, &analysis, &pr.Health, &pr.DueDate,
-		&started, &completed, &pr.Version, &pr.CreatedBy, &pr.CreatedAt, &pr.UpdatedAt, &tpl,
+		&started, &completed, &pr.Version, &pr.CreatedBy, &pr.CreatedAt, &pr.UpdatedAt, &tpl, &pr.CreatedByName,
 		&pr.LeadPmID, &triaged, &pr.TriageBy, &pr.FinalStatus, &pr.FinalReviewID, &support, &intakePassed,
 		&pr.CompletionStatus, &completionAt, &pr.CompletionRequestedBy, &pr.CompletionNote); err != nil {
 		return nil, err

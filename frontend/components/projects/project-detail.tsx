@@ -319,6 +319,14 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
         {project.status === "active" && <PendingOnBadge on={project.pendingOn} />}
         {project.status === "active" && <span className={cn(healthClass(project.health), "!h-[24px]")}>健康度 · {HEALTH_LABEL[project.health]}</span>}
         <span className={cn(priorityClass(project.priority), "!h-[24px]")}>优先级 {PRIORITY_LABEL[project.priority]}</span>
+        {/* 提交人:谁填的这条流程。存量数据解析不出账号时,只能退回表单里填的申报人,如实标成「申报人」 */}
+        {project.createdByName ? (
+          <span className="badge !h-[24px]" title="提交这条流程的人">
+            提交人 {project.createdByName}
+          </span>
+        ) : project.applicant ? (
+          <span className="badge !h-[24px]">申报人 {project.applicant}</span>
+        ) : null}
         {project.stats.overdue > 0 && <span className="badge badge-warn !h-[24px] font-data">{project.stats.overdue} 项逾期</span>}
         {project.dueDate && <span className="font-data text-xs text-[color:var(--ink-2)]">目标 {project.dueDate}</span>}
       </div>

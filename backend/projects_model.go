@@ -76,23 +76,24 @@ const (
 
 // Project 流程项目:一个流程的一条端到端管理主线
 type Project struct {
-	ID           string          `json:"id"`
-	ProcessID    string          `json:"processId"`
-	Name         string          `json:"name"`
-	Status       string          `json:"status"`
-	CurrentStage int             `json:"currentStage"`
-	Priority     string          `json:"priority"`
-	Value        string          `json:"value"`
-	Complexity   string          `json:"complexity"`
-	Analysis     json.RawMessage `json:"analysis"`
-	Health       string          `json:"health"`
-	DueDate      string          `json:"dueDate"`
-	StartedAt    *time.Time      `json:"startedAt"`
-	CompletedAt  *time.Time      `json:"completedAt"`
-	Version      int             `json:"version"`
-	CreatedBy    string          `json:"createdBy"`
-	CreatedAt    time.Time       `json:"createdAt"`
-	UpdatedAt    time.Time       `json:"updatedAt"`
+	ID            string          `json:"id"`
+	ProcessID     string          `json:"processId"`
+	Name          string          `json:"name"`
+	Status        string          `json:"status"`
+	CurrentStage  int             `json:"currentStage"`
+	Priority      string          `json:"priority"`
+	Value         string          `json:"value"`
+	Complexity    string          `json:"complexity"`
+	Analysis      json.RawMessage `json:"analysis"`
+	Health        string          `json:"health"`
+	DueDate       string          `json:"dueDate"`
+	StartedAt     *time.Time      `json:"startedAt"`
+	CompletedAt   *time.Time      `json:"completedAt"`
+	Version       int             `json:"version"`
+	CreatedBy     string          `json:"createdBy"`
+	CreatedByName string          `json:"createdByName"` // 提交这条流程的人的显示名;解析不出账号时为空,前端退回申报人
+	CreatedAt     time.Time       `json:"createdAt"`
+	UpdatedAt     time.Time       `json:"updatedAt"`
 
 	// ---- 需求承接(intake.go)----
 	LeadPmID       string          `json:"leadPmId"`     // 主负责 PM;为空或已不是 PM 时取最早到岗的 PM
