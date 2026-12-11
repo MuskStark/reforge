@@ -479,6 +479,16 @@ func (s *postgresStore) SeedSystemsFromProcesses() error {
 	names := map[string]bool{}
 	for _, p := range list {
 		for _, step := range p.Steps {
+			if isDecision(step) {
+				for _, opt := range step.Options {
+					for _, bs := range opt.Steps {
+						if name := bs.Online.SystemName; name != "" {
+							names[name] = true
+						}
+					}
+				}
+				continue
+			}
 			if name := step.Online.SystemName; name != "" {
 				names[name] = true
 			}

@@ -583,7 +583,8 @@ func (s *postgresStore) systemTop(ctx context.Context) ([]overviewNamedCount, er
 	return out, nil
 }
 
-// processSystems 一条流程里线上步骤引用的系统(去重;口径与流程改善指标的"涉及系统数"一致)
+// processSystems 一条流程里线上步骤引用的系统(去重;口径与流程改善指标的"涉及系统数"一致,
+// 判断节点分支内的线上步骤同样计入)
 func processSystems(p *Process) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -594,6 +595,16 @@ func processSystems(p *Process) []string {
 		}
 	}
 	for _, st := range p.Steps {
+		if isDecision(st) {
+			for _, opt := range st.Options {
+				for _, bs := range opt.Steps {
+					if stepMode(bs) == "online" {
+						add(bs.Online.SystemName)
+					}
+				}
+			}
+			continue
+		}
 		if st.Countersign {
 			for _, pt := range st.Parties {
 				for _, sub := range pt.SubSteps {

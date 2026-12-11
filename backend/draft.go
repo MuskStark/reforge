@@ -108,7 +108,8 @@ func clearDraftTx(ctx context.Context, q runner, a *actor) error {
 	return err
 }
 
-// checkDraftShape 只看最外层:必须是个对象,步骤是数组且数量合理,文字字段得是文字
+// checkDraftShape 只看最外层:必须是个对象,步骤是数组且数量合理,文字字段得是文字。
+// 判断节点情况里的分支步骤一并计数,免得草稿存得下、提交时却超限
 func checkDraftShape(raw []byte) string {
 	var v map[string]any
 	if err := json.Unmarshal(raw, &v); err != nil || v == nil {
@@ -125,7 +126,25 @@ func checkDraftShape(raw []byte) string {
 	if !ok {
 		return "草稿里没有步骤"
 	}
-	if len(steps) > draftMaxSteps {
+	total := len(steps)
+	for _, raw := range steps {
+		st, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		opts, ok := st["options"].([]any)
+		if !ok {
+			continue
+		}
+		for _, o := range opts {
+			if om, ok := o.(map[string]any); ok {
+				if bs, ok := om["steps"].([]any); ok {
+					total += len(bs)
+				}
+			}
+		}
+	}
+	if total > draftMaxSteps {
 		return "草稿的步骤太多了"
 	}
 	return ""

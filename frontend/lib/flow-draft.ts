@@ -1,4 +1,4 @@
-import { emptyStep, normalizeSubStep, type FlowStep } from "@/lib/types";
+import { emptyStep, normalizeDecision, normalizeSubStep, type FlowStep } from "@/lib/types";
 import { genId } from "@/lib/utils";
 
 import { authFetch } from "@/lib/auth";
@@ -42,6 +42,7 @@ function attrs(online: unknown, offline: unknown) {
 /**
  * 把存过的草稿整理成表单能用的样子:应用升级后字段可能变了,缺的补默认值,整步坏的丢掉。
  * 整理不出任何一步就返回 null(当作没有草稿)。
+ * 判断节点(kind === "decision")走 normalizeDecision 归一化;没有 kind 的旧草稿按普通步骤处理,语义不变。
  */
 export function sanitizeFlowDraft(raw: unknown): ProcessDraft | null {
   const r = rec(raw);
@@ -49,6 +50,34 @@ export function sanitizeFlowDraft(raw: unknown): ProcessDraft | null {
   for (const s of list(r.steps)) {
     const o = rec(s);
     if (!str(o.id)) continue;
+    if (o.kind === "decision") {
+      steps.push(
+        normalizeDecision({
+          id: str(o.id),
+          name: str(o.name),
+          remark: str(o.remark),
+          options: list(o.options).map((rawOpt) => {
+            const ro = rec(rawOpt);
+            return {
+              id: str(ro.id),
+              label: str(ro.label),
+              // 分支内只留有 id 的步骤;normalizeDecision 会把它们降级为普通步骤(去判断/会签/前置依赖)
+              steps: list(ro.steps)
+                .filter((x) => str(rec(x).id))
+                .map((x) => {
+                  const b = rec(x);
+                  const branch = emptyStep(str(b.name), str(b.id));
+                  branch.mode = b.mode === "offline" ? "offline" : "online";
+                  Object.assign(branch, attrs(b.online, b.offline));
+                  branch.remark = str(b.remark);
+                  return branch;
+                }),
+            };
+          }),
+        }),
+      );
+      continue;
+    }
     const base = emptyStep(str(o.name), str(o.id));
     base.mode = o.mode === "offline" ? "offline" : "online";
     base.countersign = o.countersign === true;
@@ -72,16 +101,25 @@ export function sanitizeFlowDraft(raw: unknown): ProcessDraft | null {
 /** 这张表算不算「填过内容」:申报人会自动带入账号的显示名,不算;只看流程名、说明和步骤 */
 export function flowDraftIsEmpty(v: ProcessDraft): boolean {
   if (v.name.trim() || v.description.trim()) return false;
-  return v.steps.every(
-    (s) =>
+  return v.steps.every((s) => {
+    // 判断节点:填过问题名、情况名或加过分支步骤就算有内容
+    if (s.kind === "decision") {
+      return (
+        !s.name.trim() &&
+        !s.remark.trim() &&
+        (s.options ?? []).every((o) => !o.label.trim() && o.steps.length === 0)
+      );
+    }
+    return (
       !s.name.trim() &&
       !s.remark.trim() &&
       !s.parties.length &&
       !s.online.systemName.trim() &&
       s.online.mobileSupported === null &&
       !s.offline.documents.length &&
-      !s.offline.handlers.some((h) => h.department || h.staff.length),
-  );
+      !s.offline.handlers.some((h) => h.department || h.staff.length)
+    );
+  });
 }
 
 /** 取这个账号的草稿;没有、坏了或超过 30 天没动都返回 null */

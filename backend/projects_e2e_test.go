@@ -902,7 +902,7 @@ func TestEditProcessSyncsProject(t *testing.T) {
 
 	// 导出报告的改善指标对比也以刷新后的基线为基准:步骤数两列一致(修前基准还是旧的 6 步)
 	_, _, md := e.raw(admin, "/api/projects/"+pid+"/export")
-	if !strings.Contains(md, "| 步骤数 | 主步骤 + 会签内部子步骤 | 5 | 5 | — |") || strings.Contains(md, "| 6 | 5 |") {
+	if !strings.Contains(md, "| 步骤数 | 主步骤 + 会签内部子步骤 + 判断节点分支内步骤 | 5 | 5 | — |") || strings.Contains(md, "| 6 | 5 |") {
 		t.Fatalf("导出报告的改善指标应以刷新后的 As-Is 为基准:\n%s", md)
 	}
 

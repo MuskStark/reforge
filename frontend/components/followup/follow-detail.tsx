@@ -16,11 +16,12 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { adminFetch } from "@/lib/auth";
 import type { FollowEvent, FlowProcess } from "@/lib/types";
-import { FOLLOW_STATUS_LABEL, STAGE_NAMES } from "@/lib/types";
+import { FOLLOW_STATUS_LABEL, STAGE_NAMES, isDecision } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { FlowChartModal, type ChartSource } from "@/components/flow-chart";
 import { EditProcessModal } from "@/components/followup/edit-process-modal";
 import { ChartEditorModal } from "@/components/followup/chart-editor";
+import { DecisionSummary } from "@/components/decision-summary";
 import { OVERALL_MODE_LABEL, countersignMode } from "@/lib/step-checks";
 
 const KIND_META: Record<string, { icon: string; color: string; label: (e: FollowEvent) => string }> = {
@@ -267,28 +268,35 @@ export function FollowDetail({
             <div className="flex items-center gap-2 text-[15px] font-semibold">流程概要</div>
             <div className="mt-3 grid gap-1">
               {p.steps.map((s, i) => (
-                <div key={s.id} className="group flex items-center gap-3 rounded-2xl bg-white/50 px-3.5 py-2.5 text-[14px] shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
-                  <span
-                    className={cn(
-                      "grid h-6 w-6 shrink-0 place-items-center text-[11px] font-bold",
-                      s.countersign
-                        ? "rotate-45 rounded-[7px] bg-[color:var(--amber-soft)] text-[color:var(--amber-deep)]"
-                        : "rounded-full bg-[color:var(--tint-soft)] text-[color:var(--tint-deep)]",
+                <div key={s.id}>
+                  <div className="group flex items-center gap-3 rounded-2xl bg-white/50 px-3.5 py-2.5 text-[14px] shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
+                    <span
+                      className={cn(
+                        "grid h-6 w-6 shrink-0 place-items-center text-[11px] font-bold",
+                        isDecision(s)
+                          ? "rotate-45 rounded-[7px] bg-[color:var(--purple-soft)] text-[color:var(--purple-deep)]"
+                          : s.countersign
+                            ? "rotate-45 rounded-[7px] bg-[color:var(--amber-soft)] text-[color:var(--amber-deep)]"
+                            : "rounded-full bg-[color:var(--tint-soft)] text-[color:var(--tint-deep)]",
+                      )}
+                    >
+                      <span className={s.countersign || isDecision(s) ? "-rotate-45" : undefined}>{i + 1}</span>
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-medium text-neutral-900">{s.name}</span>
+                    <span className="shrink-0 text-xs text-[color:var(--ink-2)]">
+                      {isDecision(s)
+                        ? `判断 · ${s.options?.length ?? 0} 个情况`
+                        : s.countersign
+                          ? `${s.parties.length} 方并行 · ${OVERALL_MODE_LABEL[countersignMode(s)]}`
+                          : s.mode === "online"
+                            ? `线上 · ${s.online.systemName}`
+                            : `线下 · ${s.offline.handlers.map((h) => h.department).filter(Boolean).join("、") || "经办待填"}`}
+                    </span>
+                    {s.waitFor?.stepId && (
+                      <span className="badge badge-indigo shrink-0" style={{ height: 20 }}>等会签</span>
                     )}
-                  >
-                    <span className={s.countersign ? "-rotate-45" : undefined}>{i + 1}</span>
-                  </span>
-                  <span className="min-w-0 flex-1 truncate font-medium text-neutral-900">{s.name}</span>
-                  <span className="shrink-0 text-xs text-[color:var(--ink-2)]">
-                    {s.countersign
-                      ? `${s.parties.length} 方并行 · ${OVERALL_MODE_LABEL[countersignMode(s)]}`
-                      : s.mode === "online"
-                        ? `线上 · ${s.online.systemName}`
-                        : `线下 · ${s.offline.handlers.map((h) => h.department).filter(Boolean).join("、") || "经办待填"}`}
-                  </span>
-                  {s.waitFor?.stepId && (
-                    <span className="badge badge-indigo shrink-0" style={{ height: 20 }}>等会签</span>
-                  )}
+                  </div>
+                  {isDecision(s) && <DecisionSummary step={s} className="mt-1" />}
                 </div>
               ))}
             </div>

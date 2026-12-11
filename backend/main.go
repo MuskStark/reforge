@@ -223,19 +223,43 @@ func sanitize(p *Process) {
 	p.Description = stripUnsafe(strings.TrimSpace(p.Description))
 	p.Applicant = stripUnsafe(strings.TrimSpace(p.Applicant))
 	for i := range p.Steps {
-		s := &p.Steps[i]
-		s.Name = stripUnsafe(strings.TrimSpace(s.Name))
-		s.Remark = stripUnsafe(strings.TrimSpace(s.Remark))
-		s.Online.SystemName = stripUnsafe(strings.TrimSpace(s.Online.SystemName))
-		s.Offline.Documents = trimAll(s.Offline.Documents)
-		s.Offline.Handlers = cleanHandlers(s.Offline.Handlers)
-		s.Parties = cleanParties(s.Parties)
-		if s.WaitFor != nil {
-			s.WaitFor.StepID = strings.TrimSpace(s.WaitFor.StepID)
-			s.WaitFor.PartyID = strings.TrimSpace(s.WaitFor.PartyID)
-			if s.WaitFor.StepID == "" {
-				s.WaitFor = nil
+		sanitizeStep(&p.Steps[i])
+	}
+}
+
+// sanitizeStep 清洗单个步骤。普通步骤清洗线上/线下与会签属性;
+// 判断节点只保留问题与情况——它自己没有办理方式、会签与前置依赖,这些字段一律清掉,
+// 情况与分支内步骤逐个递归清洗(分支里混进的判断节点也照此清洗,由校验负责报错)
+func sanitizeStep(s *Step) {
+	s.Name = stripUnsafe(strings.TrimSpace(s.Name))
+	s.Remark = stripUnsafe(strings.TrimSpace(s.Remark))
+	if isDecision(*s) {
+		s.Kind = StepKindDecision
+		s.Mode, s.Countersign = "", false
+		s.Online, s.Offline = OnlineInfo{}, OfflineInfo{}
+		s.Parties, s.WaitFor = nil, nil
+		for j := range s.Options {
+			opt := &s.Options[j]
+			opt.ID = strings.TrimSpace(opt.ID)
+			opt.Label = stripUnsafe(strings.TrimSpace(opt.Label))
+			for k := range opt.Steps {
+				sanitizeStep(&opt.Steps[k])
 			}
+		}
+		return
+	}
+	// 普通步骤:kind 规整为缺省(旧格式语义不变),判断专用字段不保留
+	s.Kind = ""
+	s.Options = nil
+	s.Online.SystemName = stripUnsafe(strings.TrimSpace(s.Online.SystemName))
+	s.Offline.Documents = trimAll(s.Offline.Documents)
+	s.Offline.Handlers = cleanHandlers(s.Offline.Handlers)
+	s.Parties = cleanParties(s.Parties)
+	if s.WaitFor != nil {
+		s.WaitFor.StepID = strings.TrimSpace(s.WaitFor.StepID)
+		s.WaitFor.PartyID = strings.TrimSpace(s.WaitFor.PartyID)
+		if s.WaitFor.StepID == "" {
+			s.WaitFor = nil
 		}
 	}
 }

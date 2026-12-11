@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -141,6 +142,74 @@ func TestDiagnose_IgnoresStaleAndUnnamed(t *testing.T) {
 	// 两个主步骤 + 会签主步骤本身 + 一个已命名子步骤;空名子步骤不占步骤数
 	if d.Steps != 4 || d.OnlineSteps != 2 {
 		t.Fatalf("步骤计数: steps=%d online=%d", d.Steps, d.OnlineSteps)
+	}
+}
+
+// 判断节点:分支内的步骤不能漏诊。本身计一步(没有办理方式),分支步骤按并集计入,
+// 标识为「b:判断节点的标识:分支内标识」,所在情况记在 path 上
+func TestDiagnose_DecisionBranches(t *testing.T) {
+	steps := []Step{
+		mstep("a", "提交", "OA", true, nil),
+		decision("d", "是否收费",
+			dopt("o1", "线上缴费", mstep("b1", "缴费", "支付平台", false, nil)),
+			dopt("o2", "线下缴费", offline("c1", "柜台缴费"), mstep("c2", "台账登记", "台账", true, pb(false))),
+		),
+	}
+	d := Diagnose(steps)
+	m := ComputeMetrics(steps)
+	if d.Steps != m.Steps || d.OnlineSteps != m.OnlineSteps {
+		t.Fatalf("步骤口径应与指标一致: diagnosis=%d/%d metrics=%d/%d", d.Steps, d.OnlineSteps, m.Steps, m.OnlineSteps)
+	}
+	// 提交 + 判断节点 + 分支并集 3 步 = 5;线上:提交、缴费、台账登记
+	if d.Steps != 5 || d.OnlineSteps != 3 {
+		t.Fatalf("步骤计数: steps=%d online=%d", d.Steps, d.OnlineSteps)
+	}
+	dkey := mkey("d")
+	wantStrings(t, refKeys(d, LineOffline), []string{"b:" + dkey + ":2:c1|柜台缴费"}, "线下节点")
+	wantStrings(t, refKeys(d, LineMobile), []string{"b:" + dkey + ":2:b1|缴费"}, "无法移动端")
+	if d.Offline[0].Path != "线下缴费" || d.Mobile[0].Path != "线上缴费" || d.Mobile[0].Step != 2 {
+		t.Fatalf("分支节点应带所在情况与判断节点序号: %+v %+v", d.Offline[0], d.Mobile[0])
+	}
+	// 分支内相邻线上步骤系统不同且标注不互通:记在后一步,互通对象是分支内的上一步
+	steps[1].Options[1] = dopt("o2", "线下缴费",
+		mstep("c1", "登记", "台账", true, nil), mstep("c2", "录入", "OA", true, pb(false)))
+	d = Diagnose(steps)
+	wantStrings(t, refKeys(d, LineInterop), []string{"b:" + dkey + ":2:c2|录入"}, "系统不互通")
+	if d.Interop[0].From != "台账" || d.Interop[0].System != "OA" {
+		t.Fatalf("不互通节点应带分支内上一步的系统: %+v", d.Interop[0])
+	}
+	// 没填情况名称时退回按序号
+	steps[1].Options[1] = dopt("o2", "", offline("c1", "柜台缴费"))
+	d = Diagnose(steps)
+	for _, line := range intakeLineKeys {
+		for _, n := range d.refs(line) {
+			if n.Path != "线上缴费" && n.Path != "情况2" {
+				t.Fatalf("空情况名应有兜底称呼: %+v", n)
+			}
+		}
+	}
+}
+
+func TestBranchKeyStability(t *testing.T) {
+	dkey := mkey("d")
+	s1 := online("b1", "一", "OA", nil)
+	s2 := online("b1", "二", "OA", nil) // 与同一判断节点里其他分支步骤重复 ID:退回按位置
+	s3 := online("", "三", "OA", nil)   // 空 ID:退回按位置
+	seen := map[string]bool{}
+	k1 := branchKey(dkey, seen, &s1, 0)
+	k2 := branchKey(dkey, seen, &s2, 1)
+	k3 := branchKey(dkey, seen, &s3, 2)
+	if k1 != "b:"+dkey+":2:b1" || k2 != "b:"+dkey+":#2" || k3 != "b:"+dkey+":#3" {
+		t.Fatalf("分支标识规则: %q %q %q", k1, k2, k3)
+	}
+	// 重复诊断结果稳定,三个标识互不相同
+	again := map[string]bool{}
+	if branchKey(dkey, again, &s1, 0) != k1 || k1 == k2 || k2 == k3 || k1 == k3 {
+		t.Fatalf("标识应稳定且互不相同: %q %q %q", k1, k2, k3)
+	}
+	// 与主步骤、会签子步骤的键空间互不相撞(前缀不同,存量节点的标识不受影响)
+	if !strings.HasPrefix(k1, "b:m:") {
+		t.Fatalf("分支标识应带上判断节点的主步骤键: %q", k1)
 	}
 }
 

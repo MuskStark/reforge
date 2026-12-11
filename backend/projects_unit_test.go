@@ -70,6 +70,28 @@ func TestComputeMetrics_MixedCountersign(t *testing.T) {
 	}
 }
 
+// 判断节点:本身计一步(没有办理方式,不进线上/线下),分支内步骤按并集计入,
+// 并切断主干的直接衔接——判断节点前后的主干节点不再互为「上一步」
+func TestComputeMetrics_DecisionFlow(t *testing.T) {
+	steps := []Step{
+		online("a", "提交", "OA", nil),
+		decision("d", "是否收费",
+			dopt("o1", "是", online("b1", "线上缴费", "支付平台", nil), offline("b2", "纸质开票")),
+			dopt("o2", "否", offline("c1", "手工登记")),
+		),
+		offline("z", "归档"),
+	}
+	m := ComputeMetrics(steps)
+	// 步骤:提交 + 判断节点 + 分支并集 3 步 + 归档 = 6;线上 2(提交、线上缴费),线下 3;
+	// 断点:分支内 线上缴费→纸质开票 1;主干被判断节点隔开(提交→判断→归档)不计;
+	// 系统:OA、支付平台;移动端:提交、线上缴费
+	want := FlowMetrics{Steps: 6, OnlineSteps: 2, OfflineSteps: 3, OfflineShare: 0.5,
+		Breakpoints: 1, Systems: 2, MobileSteps: 2, MobileShare: 1}
+	if m != want {
+		t.Fatalf("指标不符:\n got %+v\nwant %+v", m, want)
+	}
+}
+
 func TestComputeMetrics_MainStepsOnly(t *testing.T) {
 	blank := OfflineInfo{}
 	m := ComputeMetrics([]Step{

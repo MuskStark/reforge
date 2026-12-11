@@ -53,18 +53,46 @@ type WaitFor struct {
 	PartyID string `json:"partyId"` // 可选：仅等待该会签方分支；空 = 整个会签全部通过
 }
 
-// Step 流程中的单个步骤，支持会签（多方并行签署、内部可含多步）
-type Step struct {
-	ID          string      `json:"id"`
-	Name        string      `json:"name"`
-	Mode        string      `json:"mode"` // online | offline
-	Countersign bool        `json:"countersign"`
-	Online      OnlineInfo  `json:"online"`
-	Offline     OfflineInfo `json:"offline"`
-	Parties     []Party     `json:"parties"` // 会签方列表
-	WaitFor     *WaitFor    `json:"waitFor"` // 前置会签依赖（可选）
-	Remark      string      `json:"remark"`
+// Step 的 kind 取值。缺省或 "step" 是普通步骤（存量数据都没有 kind，读出与写回语义不变），
+// "decision" 是判断节点；其余取值按普通步骤处理
+const (
+	StepKindStep     = "step"     // 普通步骤
+	StepKindDecision = "decision" // 判断节点
+)
+
+// 判断节点的规模上限
+const (
+	minDecisionOptions     = 2  // 情况数下限：少于两个分支谈不上「判断」
+	maxDecisionOptions     = 8  // 情况数上限
+	maxDecisionBranchSteps = 50 // 单个情况里的步骤数上限
+)
+
+// DecisionOption 判断节点的一个「情况」：该情况成立时流程改走 Steps 里的分支步骤，
+// Steps 为空表示该情况下直接走判断节点后面的主线
+type DecisionOption struct {
+	ID    string `json:"id"`
+	Label string `json:"label"` // 情况名，同一判断节点内不重复
+	Steps []Step `json:"steps"` // 只能是普通步骤（线上/线下属性照旧），不允许嵌套判断、会签与前置依赖
 }
+
+// Step 流程中的单个步骤，支持会签（多方并行签署、内部可含多步）；
+// Kind 为 "decision" 时是判断节点：只保留问题（Name）与情况（Options）
+type Step struct {
+	ID          string           `json:"id"`
+	Name        string           `json:"name"`
+	Mode        string           `json:"mode"` // online | offline
+	Countersign bool             `json:"countersign"`
+	Online      OnlineInfo       `json:"online"`
+	Offline     OfflineInfo      `json:"offline"`
+	Parties     []Party          `json:"parties"` // 会签方列表
+	WaitFor     *WaitFor         `json:"waitFor"` // 前置会签依赖（可选）
+	Remark      string           `json:"remark"`
+	Kind        string           `json:"kind,omitempty"`    // 缺省 / step = 普通步骤；decision = 判断节点
+	Options     []DecisionOption `json:"options,omitempty"` // 判断节点的「情况」列表
+}
+
+// isDecision 步骤是否为判断节点
+func isDecision(s Step) bool { return s.Kind == StepKindDecision }
 
 // Process 一次收集到的完整流程
 type Process struct {
@@ -119,7 +147,32 @@ type User struct {
 	CreatedAt          time.Time `json:"createdAt"`
 }
 
-// validateProcess 校验流程数据，返回中文错误信息供前端展示
+// countBranchSteps 判断节点各情况里的步骤总数(指标、诊断与步骤上限都要把它算进去)
+func countBranchSteps(steps []Step) int {
+	n := 0
+	for _, s := range steps {
+		if isDecision(s) {
+			for _, opt := range s.Options {
+				n += len(opt.Steps)
+			}
+		}
+	}
+	return n
+}
+
+// hasDecision 流程里是否含判断节点。只有含判断节点的流程才做全局 ID 查重:
+// 旧格式数据(没有 kind)历史上允许 ID 为空或重复(诊断按位置兜底),不做此要求,存量原样可存
+func hasDecision(steps []Step) bool {
+	for _, s := range steps {
+		if isDecision(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// validateProcess 校验流程数据，返回中文错误信息供前端展示。
+// 普通步骤沿用逐条报错;判断节点(含其分支内步骤)的问题收集起来一次列全,多条以「；」相连
 func validateProcess(p *Process) string {
 	if p.Name == "" {
 		return "流程名称不能为空"
@@ -127,8 +180,8 @@ func validateProcess(p *Process) string {
 	if len(p.Steps) == 0 {
 		return "请至少添加一个流程步骤"
 	}
-	// 数量上限(防 1MB 内的结构滥用)
-	if len(p.Steps) > 200 {
+	// 数量上限(防 1MB 内的结构滥用);判断节点分支内的步骤一并计入
+	if n := len(p.Steps) + countBranchSteps(p.Steps); n > 200 {
 		return "流程步骤过多(上限 200)"
 	}
 	if l := len([]rune(p.Name)); l > 200 {
@@ -137,8 +190,30 @@ func validateProcess(p *Process) string {
 	if l := len([]rune(p.Description)); l > 2000 {
 		return "流程说明过长"
 	}
+	var problems []string
+	seen := map[string]bool{} // 含判断节点时登记全部主步骤 ID,情况与分支内步骤的 ID 也要跟它查重
+	if hasDecision(p.Steps) {
+		for i, s := range p.Steps {
+			if isDecision(s) {
+				continue
+			}
+			id := strings.TrimSpace(s.ID)
+			if id == "" {
+				continue
+			}
+			if seen[id] {
+				problems = append(problems, "第 "+itoa(i+1)+" 步的步骤 ID「"+id+"」重复")
+				continue
+			}
+			seen[id] = true
+		}
+	}
 	for i, s := range p.Steps {
 		n := i + 1
+		if isDecision(s) {
+			problems = append(problems, validateDecisionStep(i, s, seen)...)
+			continue
+		}
 		if l := len([]rune(s.Name)); l > 200 {
 			return fmt.Sprintf("第 %d 步名称过长", n)
 		}
@@ -214,7 +289,131 @@ func validateProcess(p *Process) string {
 			}
 		}
 	}
+	// 判断节点的问题一次列全
+	if len(problems) > 0 {
+		return strings.Join(problems, "；")
+	}
 	return ""
+}
+
+// validateDecisionStep 校验一个判断节点与其所有情况(含分支内步骤),返回全部问题(不提前返回)。
+// 节点名称为空或超长时用「第 N 步的判断节点」称呼,免得把异常名称拼进报错;
+// seen 登记并查重整个流程的 ID(主步骤、判断节点、情况、分支内步骤共用一张表)
+func validateDecisionStep(i int, s Step, seen map[string]bool) []string {
+	var out []string
+	who := "判断节点「" + s.Name + "」"
+	if l := len([]rune(s.Name)); l > 200 {
+		who = "第 " + itoa(i+1) + " 步的判断节点"
+		out = append(out, who+"名称过长")
+	} else if strings.TrimSpace(s.Name) == "" {
+		who = "第 " + itoa(i+1) + " 步的判断节点"
+		out = append(out, who+"的名称不能为空")
+	}
+	if id := strings.TrimSpace(s.ID); id != "" {
+		if seen[id] {
+			out = append(out, "第 "+itoa(i+1)+" 步的判断节点 ID「"+id+"」重复")
+		} else {
+			seen[id] = true
+		}
+	}
+	if i == 0 {
+		out = append(out, "流程要以一个具体步骤开始，第一步不能是判断节点")
+	}
+	if len(s.Options) < minDecisionOptions {
+		out = append(out, who+"至少要有 "+itoa(minDecisionOptions)+" 个情况")
+	}
+	if len(s.Options) > maxDecisionOptions {
+		out = append(out, who+"的情况最多 "+itoa(maxDecisionOptions)+" 个")
+	}
+	labels := map[string]bool{}
+	for j := range s.Options {
+		opt := &s.Options[j]
+		label := strings.TrimSpace(opt.Label)
+		at := who + "的情况「" + label + "」" // 情况的称呼;没填名称时退回按序号
+		if label == "" {
+			at = who + "的第 " + itoa(j+1) + " 个情况"
+			out = append(out, at+"没有填写名称")
+		} else if labels[label] {
+			out = append(out, who+"存在重名的情况「"+label+"」")
+		} else if l := len([]rune(label)); l > 200 {
+			out = append(out, at+"的名称过长")
+		}
+		labels[label] = true
+		if id := strings.TrimSpace(opt.ID); id != "" {
+			if seen[id] {
+				out = append(out, at+"的 ID「"+id+"」重复")
+			} else {
+				seen[id] = true
+			}
+		}
+		if len(opt.Steps) > maxDecisionBranchSteps {
+			out = append(out, at+"里的步骤过多(上限 "+itoa(maxDecisionBranchSteps)+")")
+		}
+		for k := range opt.Steps {
+			bs := opt.Steps[k]
+			where := at + "里的步骤"
+			if nm := strings.TrimSpace(bs.Name); nm != "" {
+				where += "「" + nm + "」"
+			}
+			out = append(out, validateBranchStep(at, where, opt.Steps, k, seen)...)
+		}
+	}
+	return out
+}
+
+// validateBranchStep 校验判断节点情况里的一个分支步骤:只能是普通步骤(线上/线下属性照旧完整校验,
+// 分支内相邻线上步骤的系统互通规则与主线一致),不允许嵌套判断节点、会签与前置会签依赖
+func validateBranchStep(at, where string, branch []Step, k int, seen map[string]bool) []string {
+	s := branch[k]
+	var out []string
+	if isDecision(s) {
+		return []string{at + "里不允许再嵌套判断节点「" + strings.TrimSpace(s.Name) + "」"}
+	}
+	if l := len([]rune(s.Name)); l > 200 {
+		out = append(out, where+"名称过长")
+	}
+	if strings.TrimSpace(s.Name) == "" {
+		out = append(out, at+"里有步骤没有填写名称")
+	}
+	if id := strings.TrimSpace(s.ID); id != "" {
+		if seen[id] {
+			out = append(out, where+"的 ID「"+id+"」重复")
+		} else {
+			seen[id] = true
+		}
+	}
+	if s.Countersign || len(s.Parties) > 0 {
+		out = append(out, where+"不允许会签")
+	}
+	if s.WaitFor != nil {
+		out = append(out, where+"不允许设置前置会签依赖")
+	}
+	if len(s.Offline.Documents) > 100 {
+		out = append(out, where+"涉及文件过多(上限 100)")
+	}
+	switch s.Mode {
+	case "online":
+		if s.Online.SystemName == "" {
+			out = append(out, where+"为线上处理，请填写承载该步骤的系统名称")
+		}
+		if s.Online.MobileSupported == nil {
+			out = append(out, where+"为线上处理，请选择是否支持移动端")
+		}
+		if k > 0 {
+			prev := branch[k-1]
+			if s.Online.DataInteroperable == nil && !prev.Countersign && prev.Mode == "online" &&
+				prev.Online.SystemName != s.Online.SystemName {
+				out = append(out, where+"与上一步均为线上且系统不同（"+prev.Online.SystemName+" → "+s.Online.SystemName+"），请选择两系统是否数据互通")
+			}
+		}
+	case "offline":
+		if !hasHandler(s.Offline.Handlers) {
+			out = append(out, where+"为线下处理，请至少填写一个经办部门及人员")
+		}
+	default:
+		out = append(out, where+"的处理方式无效（应为 online 或 offline）")
+	}
+	return out
 }
 
 func lookupStep(steps []Step, id string) (Step, bool) {

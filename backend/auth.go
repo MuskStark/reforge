@@ -216,7 +216,7 @@ func handleLogin(st store) http.HandlerFunc {
 		}
 		username := strings.TrimSpace(body.Username)
 		rlKey := "login:" + ip + "|" + username
-		if !loginLimiter.allow(rlKey) {
+		if !loginLimitDisabled && !loginLimiter.allow(rlKey) {
 			// 记下被锁定的尝试:是有人在试密码,还是用户自己忘了密码
 			requestLogger(r).Warn("audit", "action", "auth.login_locked", "user", username)
 			writeError(w, http.StatusTooManyRequests, "尝试次数过多,请 15 分钟后再试")
@@ -224,8 +224,10 @@ func handleLogin(st store) http.HandlerFunc {
 		}
 
 		fail := func(code int, msg string) {
-			loginLimiter.hit(rlKey)
-			loginAccountLimiter.hit("acct:" + username)
+			if !loginLimitDisabled {
+				loginLimiter.hit(rlKey)
+				loginAccountLimiter.hit("acct:" + username)
+			}
 			requestLogger(r).Warn("audit", "action", "auth.login_failed", "user", username, "reason", msg)
 			writeError(w, code, msg)
 		}

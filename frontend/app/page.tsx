@@ -10,7 +10,7 @@ import { FlowDraftBar } from "@/components/flow-draft-bar";
 import type { ChartSource } from "@/components/flow-chart";
 import { authFetch, getToken, getUser, type SessionUser } from "@/lib/auth";
 import { stepIssues } from "@/lib/step-checks";
-import { emptyProcess } from "@/lib/types";
+import { countAllSteps, emptyProcess } from "@/lib/types";
 import { useFlowDraft } from "@/lib/use-flow-draft";
 
 /**
@@ -175,7 +175,7 @@ export default function Home() {
           {signedIn && (
             <div className="flex shrink-0 gap-2">
               <span className="lg-chip inline-flex items-baseline gap-1.5 px-3.5 py-1.5 text-[13px] text-[color:var(--ink-2)]">
-                步骤 <b className="font-data text-[17px] font-semibold leading-none text-neutral-900">{draft.steps.length}</b>
+                步骤 <b className="font-data text-[17px] font-semibold leading-none text-neutral-900">{countAllSteps(draft.steps)}</b>
               </span>
               <span className="lg-chip inline-flex items-baseline gap-1.5 px-3.5 py-1.5 text-[13px] text-[color:var(--ink-2)]">
                 会签 <b className="font-data text-[17px] font-semibold leading-none text-[color:var(--amber-deep)]">{countersignCount}</b>

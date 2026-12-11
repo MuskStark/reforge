@@ -107,13 +107,13 @@ var (
 
 // ---- 自动诊断 ----
 
-// NodeRef 诊断出的一个节点。Key 是稳定标识(主步骤用步骤 ID,会签子步骤用子步骤 ID;
-// ID 为空或重复时退回按位置),承接方案里逐节点的处理状态按它关联。
+// NodeRef 诊断出的一个节点。Key 是稳定标识(主步骤用步骤 ID,会签子步骤用子步骤 ID,
+// 判断节点的分支内步骤见 branchKey;ID 为空或重复时退回按位置),承接方案里逐节点的处理状态按它关联。
 type NodeRef struct {
 	Key    string `json:"key"`
-	Step   int    `json:"step"` // 主步骤序号(1 起)
+	Step   int    `json:"step"` // 主步骤序号(1 起;分支内步骤是其判断节点的序号)
 	Name   string `json:"name"`
-	Path   string `json:"path,omitempty"`   // 会签子步骤所在的会签方
+	Path   string `json:"path,omitempty"`   // 会签子步骤所在的会签方 / 分支步骤所在的情况
 	System string `json:"system,omitempty"` // 线上节点所在的系统
 	From   string `json:"from,omitempty"`   // 系统不互通:上一步(或会签各方)的系统
 }
@@ -185,15 +185,61 @@ func subKey(step int, subs []SubStep, k int) string {
 	return "c:" + itoa(step) + ":" + itoa(len(id)) + ":" + id
 }
 
+// branchKey 判断节点分支内步骤的稳定标识:「b:」+ 判断节点的标识(见 stepKey)+ 分支内标识,
+// 分支内标识的规则同 stepKey(优先用步骤 ID,为空或与同一判断节点里其他分支步骤重复时退回按位置)。
+// seen 登记本判断节点里已用掉的分支步骤 ID(跨情况查重);存量主步骤的键不受影响(前缀不同)
+func branchKey(dkey string, seen map[string]bool, s *Step, k int) string {
+	id := strings.TrimSpace(s.ID)
+	if id == "" || seen[id] {
+		return "b:" + dkey + ":#" + itoa(k+1)
+	}
+	seen[id] = true
+	return "b:" + dkey + ":" + itoa(len(id)) + ":" + id
+}
+
 // Diagnose 按收集数据诊断三类节点。与 ComputeMetrics / 流程图虚线同一口径:
-//   - 线下节点:主步骤或已命名的会签子步骤,办理方式为线下
+//   - 线下节点:主步骤、已命名的会签子步骤或分支步骤,办理方式为线下
 //   - 无法实现移动端:线上节点里「不支持移动端」的(旧数据没选的不计)
-//   - 系统不互通:主步骤对上一步(普通步骤或会签)的系统、会签方内部相邻两个子步骤之间,
-//     系统不同且标注了「数据不互通」——结论记在后一个节点上,所以按节点而不是按衔接计数
+//   - 系统不互通:主步骤对上一步(普通步骤或会签)的系统、会签方内部相邻两个子步骤之间、
+//     分支内相邻两个步骤之间,系统不同且标注了「数据不互通」——结论记在后一个节点上,
+//     所以按节点而不是按衔接计数
+//
+// 判断节点本身计一步(没有办理方式),各情况里的分支步骤按并集计入,归属记在所在情况上
 func Diagnose(steps []Step) Diagnosis {
 	d := Diagnosis{Offline: []NodeRef{}, Interop: []NodeRef{}, Mobile: []NodeRef{}}
 	for i, s := range steps {
 		d.Steps++
+		if isDecision(s) {
+			seen := map[string]bool{} // 同一判断节点内的分支步骤 ID 查重(空/重复退回按位置)
+			dkey := stepKey(steps, i)
+			for j := range s.Options {
+				opt := &s.Options[j]
+				path := strings.TrimSpace(opt.Label)
+				if path == "" {
+					path = "情况" + itoa(j+1)
+				}
+				for k := range opt.Steps {
+					bs := &opt.Steps[k]
+					d.Steps++
+					ref := NodeRef{Key: branchKey(dkey, seen, bs, k), Step: i + 1, Name: bs.Name, Path: path}
+					if stepMode(*bs) == "offline" {
+						ref.System = ""
+						d.Offline = append(d.Offline, ref)
+						continue
+					}
+					d.OnlineSteps++
+					ref.System = strings.TrimSpace(bs.Online.SystemName)
+					if bs.Online.MobileSupported != nil && !*bs.Online.MobileSupported {
+						d.Mobile = append(d.Mobile, ref)
+					}
+					if k > 0 && stepNotInterop(opt.Steps, k) {
+						ref.From = strings.TrimSpace(opt.Steps[k-1].Online.SystemName)
+						d.Interop = append(d.Interop, ref)
+					}
+				}
+			}
+			continue
+		}
 		if s.Countersign {
 			for _, pt := range s.Parties {
 				// 只看已命名的子步骤(空行在保存时已被清理,这里再防一次旧数据)

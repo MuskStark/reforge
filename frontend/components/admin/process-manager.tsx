@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Eye, FileSignature, Globe, Hourglass, MapPin, Pencil, Search, Smartphone, Trash2, User, Waypoints } from "lucide-react";
+import { Eye, FileSignature, Globe, Hourglass, MapPin, Pencil, Search, Smartphone, Split, Trash2, User, Waypoints } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogActions, DialogHeader } from "@/components/ui/dialog";
 import { DataTable, type DataColumn, type DataRow } from "@/components/ui/data-table";
@@ -14,6 +14,7 @@ import { countersignMode } from "@/lib/step-checks";
 import { fmtDateTime } from "@/lib/labels";
 import { ADMIN_SECTION_META } from "@/lib/shell-nav";
 import type { FlowProcess } from "@/lib/types";
+import { countAllSteps, isDecision } from "@/lib/types";
 import { adminFetch } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 
@@ -105,7 +106,7 @@ export function ProcessManager({
           {waitForN > 0 && <div className="cell-sub">前置依赖 {waitForN} 项</div>}
         </div>,
         <span key="steps" className="cell-num">
-          {p.steps.length}
+          {countAllSteps(p.steps)}
         </span>,
         countersignN > 0 ? (
           <span key="countersign" className="badge badge-amber !h-[20px] !px-2 text-[11px]">
@@ -217,14 +218,22 @@ function ProcessDetail({ p }: { p: FlowProcess }) {
               <span
                 className={cn(
                   "font-data flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold",
-                  s.countersign ? "rotate-45 bg-[color:var(--amber-soft)] text-[color:var(--amber-deep)]" : "bg-[color:var(--tint-soft)] text-[color:var(--tint-deep)]",
+                  isDecision(s)
+                    ? "rotate-45 bg-[color:var(--purple-soft)] text-[color:var(--purple-deep)]"
+                    : s.countersign
+                      ? "rotate-45 bg-[color:var(--amber-soft)] text-[color:var(--amber-deep)]"
+                      : "bg-[color:var(--tint-soft)] text-[color:var(--tint-deep)]",
                 )}
               >
-                <span className={s.countersign ? "-rotate-45" : undefined}>{i + 1}</span>
+                <span className={s.countersign || isDecision(s) ? "-rotate-45" : undefined}>{i + 1}</span>
               </span>
               <span className="text-sm font-semibold text-neutral-900">{s.name}</span>
-              {/* 办理方式:普通步骤读自身 mode;会签读由各方内部子步骤汇总的整体办理方式 */}
-              {s.countersign ? (
+              {/* 办理方式:判断节点没有线上/线下属性;普通步骤读自身 mode;会签读由各方内部子步骤汇总的整体办理方式 */}
+              {isDecision(s) ? (
+                <span className="badge badge-purple !h-[20px]">
+                  <Split className="h-3 w-3" /> 判断
+                </span>
+              ) : s.countersign ? (
                 <CountersignModeBadge mode={countersignMode(s)} className="!h-[20px]" />
               ) : (
                 <span className={cn("badge !h-[20px]", s.mode === "online" ? "badge-blue" : "badge-green")}>
@@ -252,6 +261,7 @@ function ProcessDetail({ p }: { p: FlowProcess }) {
                 </p>
               )}
               {!s.countersign &&
+                !isDecision(s) &&
                 (s.mode === "online" ? (
                   <>
                     <p>
@@ -310,6 +320,40 @@ function ProcessDetail({ p }: { p: FlowProcess }) {
                     </div>
                   </>
                 ))}
+              {/* 判断节点:按情况列出各分支里的步骤 */}
+              {isDecision(s) && (
+                <div>
+                  <p className="font-medium text-[color:var(--purple-deep)]">情况（选中哪种就走哪条分支）：</p>
+                  <ul className="mt-1 space-y-1.5">
+                    {(s.options ?? []).map((o, j) => (
+                      <li key={o.id || j}>
+                        <span className="rounded-lg bg-[color:var(--purple-soft)] px-1.5 py-0.5 font-medium text-[color:var(--purple-deep)]">
+                          {o.label?.trim() || `情况${j + 1}`}
+                        </span>
+                        {(o.steps ?? []).length > 0 ? (
+                          <div className="ml-6 mt-1.5 space-y-1">
+                            {o.steps.map((x, k) => (
+                              <div key={x.id ?? k} className="flex flex-wrap items-start gap-1">
+                                <span className="text-[color:var(--purple-deep)]">{k + 1}.</span>
+                                <span className="text-neutral-800">{x.name || "未命名步骤"}</span>
+                                <span className={cn("badge !h-[18px] !px-1.5 text-[10px]", x.mode === "online" ? "badge-blue" : "badge-green")}>
+                                  {x.mode === "online"
+                                    ? `线上${x.online?.systemName ? ` · ${x.online.systemName}` : ""}${x.online?.mobileSupported ? " · 支持移动端" : ""}`
+                                    : `线下${x.offline?.documents?.length ? ` · ${x.offline.documents.join("、")}` : ""}${
+                                          x.offline?.handlers?.length ? ` · ${x.offline.handlers.map((hd) => hd.department).filter(Boolean).join("、")}办理` : ""
+                                        }`}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="ml-2 text-[color:var(--ink-3)]">这种情况直接进入下一步</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {s.countersign && (
                 <div>
                   <p className="font-medium text-[color:var(--amber-deep)]">会签方（并行）：</p>

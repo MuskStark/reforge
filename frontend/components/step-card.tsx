@@ -43,6 +43,9 @@ const STRIP_LIMIT = 4;
  *
  * 必填引导:卡片顶部常驻一条"还差 N 项必填",点某一项跳到对应控件;
  * attempted(已经点过提交)之后,仍为空的必填控件加红圈。
+ *
+ * inBranch:作为判断节点情况里的分支步骤渲染——隐藏会签开关与前置会签条件
+ * (分支内只允许普通步骤),其余编辑能力与主步骤一致。
  */
 export function StepCard({
   step,
@@ -53,6 +56,7 @@ export function StepCard({
   onRemove,
   onMove,
   attempted = false,
+  inBranch = false,
 }: {
   step: FlowStep;
   steps: FlowStep[];
@@ -63,6 +67,8 @@ export function StepCard({
   onMove: (dir: -1 | 1) => void;
   /** 已经点过提交:仍缺失的必填控件标红 */
   attempted?: boolean;
+  /** 判断节点分支内的步骤:隐藏会签与前置会签相关控件 */
+  inBranch?: boolean;
 }) {
   const mode: StepMode = step.mode;
 
@@ -201,7 +207,8 @@ export function StepCard({
       )}
 
       <div className="mt-4 grid gap-3.5">
-        {/* 会签开关(iOS 设置行 + 开关) */}
+        {/* 会签开关(iOS 设置行 + 开关);分支内不允许会签,不显示 */}
+        {!inBranch && (
         <div
           className={cn(
             "flex items-center gap-3 rounded-2xl px-3.5 py-2.5 transition-colors",
@@ -237,6 +244,7 @@ export function StepCard({
             </span>
           </Checkbox>
         </div>
+        )}
 
         {/* 会签卡片：处理方式下沉到每个内部子步骤，主级不再显示 */}
         {step.countersign ? (
@@ -346,8 +354,8 @@ export function StepCard({
           </>
         )}
 
-        {/* 前置会签条件：需某一会签流程通过后方可继续执行 */}
-        {index > 0 && (
+        {/* 前置会签条件：需某一会签流程通过后方可继续执行(分支内不允许,不显示) */}
+        {index > 0 && !inBranch && (
           <div
             className={cn(
               "space-y-2 rounded-2xl px-3.5 py-3 transition-colors",

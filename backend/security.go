@@ -95,7 +95,15 @@ var (
 	loginAccountLimiter = newRateLimiter(10, 15*time.Minute, 15*time.Minute)
 	// F02:固定窗口计数器(每次尝试都计数),匿名提交 20 次/分钟
 	submitWindow = newWindowLimiter(20, time.Minute)
+
+	// FLOW_DISABLE_LOGIN_LIMIT=1 时关闭登录失败锁定,只供本机开发用;不设置即保持限流
+	loginLimitDisabled = envFlag("FLOW_DISABLE_LOGIN_LIMIT")
 )
+
+func envFlag(name string) bool {
+	v := strings.TrimSpace(os.Getenv(name))
+	return v == "1" || strings.EqualFold(v, "true")
+}
 
 // ---- F02:固定窗口限流器(总量计数,非失败计数) ----
 type windowEntry struct {

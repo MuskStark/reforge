@@ -4,11 +4,15 @@
  * 流程图渲染:React Flow(@xyflow/react)确定性布局(正交连线)。
  *
  * 布局规则(对齐方式与参考样式一致):
- *   - 主干节点(开始/普通步骤/结束)严格垂直中轴对齐,等距排布
+ *   - 主干节点(开始/普通步骤/判断/结束)严格垂直中轴对齐,等距排布
  *   - 会签 = 主干右侧的旁路子流程容器(大圆角框,左上角标题「会签 · N 方并行」):
  *       主干线段中部 ● 分支点 ──直角折线──▶ 容器顶边
  *       容器底边 ──直角折线──▶ 主干线段中部 ● 汇合点 ──▶ 下一步
  *   - 容器内各会签方为并列泳道(并行办理),泳道内部子步骤纵向串联
+ *   - 判断 = 主干上的紫色菱形(显示问题名),从菱形向下按情况并排分成若干列:
+ *       每列是该情况的步骤(纵向堆叠,复用步骤节点样式),连线带情况名标签;
+ *       情况没有步骤时走它自己的空列位当窄通道(自定义边,不与任何列的节点重叠)直达汇合点,连线带情况名标签;
+ *       各列底部汇合回主干小圆点,后面的主线照旧延续
  *
  * 前置会签依赖(谁需要会签结果):
  *   - 目标节点带靛蓝「等待会签」门控徽章
@@ -24,6 +28,7 @@
 import { useEffect, useMemo, useRef, type RefObject } from "react";
 import {
   Background,
+  BaseEdge,
   Handle,
   MarkerType,
   Position,
@@ -31,6 +36,7 @@ import {
   useReactFlow,
   useUpdateNodeInternals,
   type Edge,
+  type EdgeProps,
   type Node,
   type NodeProps,
 } from "@xyflow/react";
@@ -44,7 +50,7 @@ import {
   type OverallMode,
 } from "@/lib/step-checks";
 import { CountersignModeBadge } from "@/components/countersign-mode-badge";
-import type { FlowStep } from "@/lib/types";
+import { isDecision, type FlowStep } from "@/lib/types";
 
 export interface ChartSource {
   name: string;
@@ -69,6 +75,15 @@ const BOX_PAD_BOTTOM = 20;
 const SPAN_MARGIN = 56; // 旁路区上下留白(容器与前后主干节点)
 const CHAIN_GAP = 44; // 连续多个会签容器串联间距
 const BYPASS_COLOR = "#e8890c"; // 旁路琥珀线
+
+const DEC_W = 236; // 判断菱形占位宽(与步骤节点同宽,中轴对齐)
+const DEC_H = 120; // 判断菱形占位高
+const DECISION_COLOR = "#af52de"; // 判断 · systemPurple(与会签琥珀、步骤蓝绿、前置依赖靛蓝区分)
+const BRANCH_GAP = 28; // 相邻情况列间距
+const BRANCH_TOP_GAP = 64; // 菱形底 → 首排分支节点(留出情况名标签)
+const BRANCH_STEP_GAP = 44; // 分支列内相邻步骤间距
+const MERGE_GAP = 64; // 最低列底 → 汇合点(留出汇合连线)
+const MERGE_D = 12; // 汇合点直径
 
 const EDGE_COLOR = "#8a97ab";
 const GATE_COLOR = "#5856d6";
@@ -382,11 +397,103 @@ function CapNode({ data }: NodeProps) {
   );
 }
 
+/** 判断节点:主干上的紫色菱形,显示问题名(旋转 45° 的圆角方 + 未旋转的文字) */
+function DecisionNode({ data }: NodeProps) {
+  const d = data as { title: string; options: number; selected?: boolean };
+  return (
+    <div className="relative" style={{ width: DEC_W, height: DEC_H }}>
+      {d.selected && (
+        <>
+          <span className="pointer-events-none absolute -inset-[7px] rounded-[20px] border-[1.4px] border-dashed border-[#0071e3]/60" aria-hidden="true" />
+          <span className="absolute -top-[9px] left-1/2 z-10 -translate-x-1/2 rounded-full bg-[#0071e3] px-2.5 py-[3px] text-[10px] font-bold text-white shadow-md">✓ 已选中</span>
+        </>
+      )}
+      {/* 菱形主体 */}
+      <div
+        className={cn(
+          "absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[14px] border-2 bg-white/90 shadow-[0_6px_24px_-10px_rgba(23,42,80,0.35)]",
+          d.selected ? "border-[#0071e3]" : "border-[#af52de]/70",
+        )}
+        style={{ width: 84, height: 84 }}
+      />
+      {/* 文字与情况数(不随菱形旋转) */}
+      <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 px-7 text-center">
+        <span className="truncate text-sm font-semibold text-neutral-900">{d.title}</span>
+        <span className="shrink-0 rounded-full bg-[color:var(--purple-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-[color:var(--purple-deep)]">
+          {d.options > 0 ? `${d.options} 个情况` : "未配置情况"}
+        </span>
+      </div>
+      <VHandles />
+      <RightSourceHandle />
+    </div>
+  );
+}
+
+/** 判断分支的汇合点:主干中轴上的小圆点(各情况列在此汇回主干) */
+function MergeNode() {
+  return (
+    <div className="relative grid place-items-center" style={{ width: MERGE_D, height: MERGE_D }}>
+      <span className="h-2.5 w-2.5 rounded-full border-2 border-[#af52de]/70 bg-white shadow-[0_1px_4px_-1px_rgba(23,42,80,0.35)]" />
+      <VHandles />
+      <RightSourceHandle />
+    </div>
+  );
+}
+
+/**
+ * 空情况的直达连线(自定义正交边):不走菱形正下方的中轴(多列时会从中间列节点后面穿过),
+ * 而是把该情况**自己的空列位**当窄通道 —— 路径为
+ *   菱形底 → 上方净空带横移到本列中心 → 沿本列下行(空列没有任何节点,天然不重叠)
+ *   → 下方净空带横移回汇合点。
+ * 情况名标签放在通道垂直段中部,各通道 x 不同,多个空情况互不挤撞。
+ * 实线紫色(与判断分支同族),不是 WaitFor 那种靛蓝虚线门控。
+ */
+function EmptyOptionEdge({
+  id,
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+  data,
+  label,
+  style,
+  markerEnd,
+}: EdgeProps) {
+  // 通道 x = 该空情况的列位中心(由 buildGraph 算好放进 data;缺省退化为直连)
+  const x = typeof (data as { x?: number } | undefined)?.x === "number" ? (data as { x: number }).x : targetX;
+  // 上下横移段走在净空带里:菱形下方/汇合点上方各留 18px(距最近的列顶/列底还各有 46px)
+  const y1 = sourceY + 18;
+  const y2 = targetY - 18;
+  const path = `M ${sourceX},${sourceY} L ${sourceX},${y1} L ${x},${y1} L ${x},${y2} L ${targetX},${y2} L ${targetX},${targetY}`;
+  return (
+    <BaseEdge
+      id={id}
+      path={path}
+      style={style}
+      markerEnd={markerEnd}
+      label={label}
+      labelShowBg
+      labelBgStyle={{ fill: "#fbf5ff", fillOpacity: 0.95, stroke: "rgba(175,82,222,0.4)", strokeWidth: 0.5 }}
+      labelBgPadding={[6, 3]}
+      labelBgBorderRadius={6}
+      labelStyle={{ fill: "#8636b8", fontSize: 11, fontWeight: 600 }}
+      labelX={x}
+      labelY={(y1 + y2) / 2}
+    />
+  );
+}
+
 const nodeTypes = {
   step: StepNode,
   party: PartyNode,
   csbox: CsBoxNode,
   cap: CapNode,
+  decision: DecisionNode,
+  merge: MergeNode,
+};
+
+const edgeTypes = {
+  emptyOption: EmptyOptionEdge,
 };
 
 /* ---------- 图构建 ---------- */
@@ -404,6 +511,29 @@ interface CountersignNodes {
   laneIdByPartyId: Map<string, string>;
 }
 
+/** 步骤节点下的摘要行(系统 / 互通结论 / 文件 / 经办部门)。prev 为上一普通步骤(分支内取同列前一步) */
+function stepTailOf(step: FlowStep, prev?: FlowStep): string {
+  return [
+    step.mode === "online" && step.online?.systemName ? step.online.systemName : "",
+    // 互通结论仅在与上一步系统不同(该问题成立)时展示
+    step.mode === "online" &&
+    interopSystems(step, prev).length > 0 &&
+    step.online?.dataInteroperable != null
+      ? step.online.dataInteroperable
+        ? "与上步系统数据互通"
+        : "与上步系统数据不互通"
+      : "",
+    step.mode === "offline" && step.offline?.documents?.length
+      ? `文件:${step.offline.documents.join("、")}`
+      : "",
+    step.mode === "offline" && step.offline?.handlers?.length
+      ? `办理:${step.offline.handlers.map((h) => h.department).filter(Boolean).join("、")}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function buildGraph(
   p: ChartSource,
   csNodes: Map<string, CountersignNodes>,
@@ -414,10 +544,10 @@ function buildGraph(
 
   const addNode = (
     id: string,
-    type: "step" | "cap" | "csbox" | "party",
+    type: "step" | "cap" | "csbox" | "party" | "decision" | "merge",
     x: number,
     y: number,
-    data: Record<string, unknown>,
+    data: Record<string, unknown> = {},
   ) => {
     nodes.push({ id, type, position: { x, y }, data });
   };
@@ -482,6 +612,27 @@ function buildGraph(
       style: { stroke: GATE_COLOR, strokeWidth: 1.8, strokeDasharray: DASH },
       markerEnd: { type: MarkerType.ArrowClosed, color: GATE_COLOR, width: 16, height: 16 },
     });
+  };
+
+  /** 判断分支连线(紫色,可带情况名标签):菱形 → 情况列首 / 列内串联 / 列尾 → 汇合点 / 空情况直达汇合点 */
+  const branchEdge = (source: string, target: string, label?: string, dashed = false, key = "") => {
+    const edge: Edge = {
+      id: `e-${source}-${target}${key}`,
+      source,
+      target,
+      type: "step",
+      style: { stroke: DECISION_COLOR, strokeWidth: 1.6, ...(dashed ? { strokeDasharray: DASH } : {}) },
+      markerEnd: { type: MarkerType.ArrowClosed, color: DECISION_COLOR, width: 16, height: 16 },
+    };
+    if (label) {
+      edge.label = label;
+      edge.labelShowBg = true;
+      edge.labelBgStyle = { fill: "#fbf5ff", fillOpacity: 0.95, stroke: "rgba(175,82,222,0.4)", strokeWidth: 0.5 };
+      edge.labelBgPadding = [6, 3];
+      edge.labelBgBorderRadius = 6;
+      edge.labelStyle = { fill: "#8636b8", fontSize: 11, fontWeight: 600 };
+    }
+    edges.push(edge);
   };
 
   let cursorY = CAP_H; // 主干游标(最近一个主干元素的底边)
@@ -612,25 +763,88 @@ function buildGraph(
     }
 
     const sid = `S${i}`;
-    const stepTail = [
-      step.mode === "online" && step.online?.systemName ? step.online.systemName : "",
-      // 互通结论仅在与上一步系统不同(该问题成立)时展示
-      step.mode === "online" &&
-      interopSystems(step, p.steps[i - 1]).length > 0 &&
-      step.online?.dataInteroperable != null
-        ? step.online.dataInteroperable
-          ? "与上步系统数据互通"
-          : "与上步系统数据不互通"
-        : "",
-      step.mode === "offline" && step.offline?.documents?.length
-        ? `文件:${step.offline.documents.join("、")}`
-        : "",
-      step.mode === "offline" && step.offline?.handlers?.length
-        ? `办理:${step.offline.handlers.map((h) => h.department).filter(Boolean).join("、")}`
-        : "",
-    ]
-      .filter(Boolean)
-      .join(" · ");
+
+    // 判断节点:主干菱形 + 按情况并排的分支列 + 底部汇合点;后面的主线从汇合点继续
+    if (isDecision(step)) {
+      modes.set(sid, "unknown");
+      const gap = flushCs(sid, i); // 之前积累的会签容器挂在 [上一主干节点 → 菱形] 跨段
+      const options = step.options ?? [];
+      const decY = cursorY + gap;
+
+      addNode(sid, "decision", -DEC_W / 2, decY, {
+        title: step.name || "(未命名)",
+        options: options.length,
+        selected: i === selectedIdx,
+      });
+      // 判断节点本身没有办理方式(unknown),进出连线恒为实线
+      orthEdge(prevNode, sid, {});
+
+      // 情况列:以中轴为中心并排铺开,列内步骤纵向堆叠(复用步骤节点样式)
+      const totalW = Math.max(STEP_W, options.length * STEP_W + (options.length - 1) * BRANCH_GAP);
+      const branchTop = decY + DEC_H + BRANCH_TOP_GAP;
+      let colX = -totalW / 2;
+      let maxBottom = branchTop;
+
+      options.forEach((opt, j) => {
+        const optLabel = opt.label.trim() || `情况 ${j + 1}`;
+        let y = branchTop;
+        let prevId = sid;
+        opt.steps.forEach((b, k) => {
+          const bid = `D${i}-${j}-${k}`;
+          modes.set(bid, b.mode);
+          addNode(bid, "step", colX, y, {
+            title: b.name || "(未命名)",
+            mode: b.mode,
+            mobile: b.online?.mobileSupported ?? false,
+            tail: stepTailOf(b, k > 0 ? opt.steps[k - 1] : undefined),
+            selected: false,
+          });
+          // 列内连线(列首带情况名标签):线上↔线下衔接、或该步骤标注了与前一分支步骤系统不互通 → 虚线
+          const prevB = k > 0 ? opt.steps[k - 1] : undefined;
+          branchEdge(
+            prevId,
+            bid,
+            k === 0 ? optLabel : undefined,
+            crosses(prevId, bid) ||
+              (b.mode === "online" && b.online?.dataInteroperable === false && interopSystems(b, prevB).length > 0),
+          );
+          prevId = bid;
+          y += STEP_H + BRANCH_STEP_GAP;
+        });
+        if (opt.steps.length) maxBottom = Math.max(maxBottom, y - BRANCH_STEP_GAP);
+        colX += STEP_W + BRANCH_GAP;
+      });
+
+      // 汇合点:各列底部汇回主干;没有步骤的情况画一条带情况名标签的直达连线
+      const mergeId = `M${i}`;
+      const mergeY = maxBottom + MERGE_GAP;
+      addNode(mergeId, "merge", -MERGE_D / 2, mergeY, {});
+      modes.set(mergeId, "unknown");
+      options.forEach((opt, j) => {
+        if (opt.steps.length === 0) {
+          // 情况没有步骤:走它自己的空列位当窄通道(自定义边 EmptyOptionEdge),不与任何列的节点重叠;
+          // 通道 x = 本列中心,与列布局同一套推进公式
+          edges.push({
+            id: `e-${sid}-${mergeId}-o${j}`,
+            source: sid,
+            target: mergeId,
+            type: "emptyOption",
+            label: opt.label.trim() || `情况 ${j + 1}`,
+            data: { x: -totalW / 2 + j * (STEP_W + BRANCH_GAP) + STEP_W / 2 },
+            style: { stroke: DECISION_COLOR, strokeWidth: 1.6 },
+            markerEnd: { type: MarkerType.ArrowClosed, color: DECISION_COLOR, width: 16, height: 16 },
+          });
+        } else {
+          branchEdge(`D${i}-${j}-${opt.steps.length - 1}`, mergeId);
+        }
+      });
+
+      cursorY = mergeY + MERGE_D;
+      prevNode = mergeId;
+      return;
+    }
+
+    const stepTail = stepTailOf(step, p.steps[i - 1]);
 
     // 先挂载跨段内的会签容器(决定本节点需要下移多少);本节点办理方式需先登记供线型判定
     modes.set(sid, step.mode);
@@ -795,6 +1009,7 @@ export function FlowGraph({
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
         fitView
         fitViewOptions={{ padding: 0.12 }}
         minZoom={0.45}
@@ -810,7 +1025,7 @@ export function FlowGraph({
         zoomOnPinch
         zoomOnDoubleClick={false}
         onNodeClick={onSelectStep ? (_e, node) => {
-          // S{i}=普通步骤 / C{i}=会签容器;其余(开始/结束/泳道)不选
+          // S{i}=普通步骤或判断节点 / C{i}=会签容器;其余(开始/结束/汇合点/分支列内步骤)不选
           const m = /^(S|C)(\d+)$/.exec(node.id);
           if (!m || !onSelectStep) return;
           const idx = Number(m[2]);

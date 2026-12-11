@@ -43,6 +43,10 @@
   --indigo-deep: #4644c8;
   --indigo-soft: rgba(88, 86, 214, 0.12);
 
+  --purple: #af52de;        /* 判断节点 · systemPurple */
+  --purple-deep: #8636b8;
+  --purple-soft: rgba(175, 82, 222, 0.12);
+
   /* 兼容旧 token 名 */
   --flow-bg: #eef0f4;
   --flow-panel: rgba(255, 255, 255, 0.55);
@@ -260,6 +264,28 @@
     transform: rotate(-45deg);
   }
 
+  /* 判断:紫色玻璃菱形(与会签的琥珀菱形同构,颜色区分) */
+  .rail-node--decision {
+    border-radius: 9px;
+    transform: rotate(45deg);
+    color: var(--purple-deep);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.98),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.7),
+      inset 0 -6px 10px -6px rgba(175, 82, 222, 0.5),
+      0 0 16px -2px rgba(175, 82, 222, 0.4),
+      0 4px 10px -4px rgba(23, 42, 80, 0.2);
+  }
+  .rail-node--decision::after {
+    left: 6px;
+    top: 5.5px;
+    width: 8px;
+    height: 4px;
+  }
+  .rail-node--decision > * {
+    transform: rotate(-45deg);
+  }
+
   /* ============ iOS 控件 ============ */
 
   /* 输入:44pt 圆角白,聚焦蓝色光圈 */
@@ -383,6 +409,7 @@
   .badge-warn { background: var(--red-soft); color: var(--red-deep); }
   .badge-amber { background: var(--amber-soft); color: var(--amber-deep); }
   .badge-indigo { background: var(--indigo-soft); color: var(--indigo-deep); }
+  .badge-purple { background: var(--purple-soft); color: var(--purple-deep); }
   .badge-blue { background: var(--tint-soft); color: var(--tint-deep); }
   .badge-green { background: var(--green-soft); color: var(--green-deep); }
   .badge-plain { background: var(--fill); color: var(--ink-2); }

@@ -110,7 +110,9 @@ func ratio(a, b int) float64 {
 	return math.Round(float64(a)/float64(b)*1000) / 1000
 }
 
-// ComputeMetrics 计算一组步骤的流程改善指标
+// ComputeMetrics 计算一组步骤的流程改善指标。判断节点本身计一步(没有办理方式,不进线上/线下),
+// 各情况里的分支步骤按并集计入(都视为流程里的步骤,线上/线下属性照各自的算);
+// 判断节点切断了主干的直接衔接,前后主干节点不再互为「上一步」
 func ComputeMetrics(steps []Step) FlowMetrics {
 	m := FlowMetrics{}
 	systems := map[string]bool{}
@@ -154,6 +156,24 @@ func ComputeMetrics(steps []Step) FlowMetrics {
 	}
 
 	for i, s := range steps {
+		if isDecision(s) {
+			m.Steps++
+			for _, opt := range s.Options {
+				var prevBranch string // 分支内上一步的办理方式;首步的上一步是判断节点,视为未知
+				for k := range opt.Steps {
+					bs := &opt.Steps[k]
+					m.Steps++
+					mode := stepMode(*bs)
+					count(mode == "online", bs.Online.SystemName, bs.Online.MobileSupported)
+					if k > 0 && (crosses(prevBranch, mode) || stepNotInterop(opt.Steps, k)) {
+						m.Breakpoints++
+					}
+					prevBranch = mode
+				}
+			}
+			prevMain = "unknown"
+			continue
+		}
 		if s.Countersign {
 			m.Steps++
 			m.Countersigns++
@@ -203,6 +223,19 @@ func HandlerHints(p *Process, users []*User) []HandlerHint {
 	}
 	add(p.Applicant)
 	for _, s := range p.Steps {
+		if isDecision(s) {
+			// 判断节点:分支内步骤登记的经办人同样要收集
+			for _, opt := range s.Options {
+				for _, bs := range opt.Steps {
+					for _, h := range bs.Offline.Handlers {
+						for _, st := range h.Staff {
+							add(st)
+						}
+					}
+				}
+			}
+			continue
+		}
 		for _, h := range s.Offline.Handlers {
 			for _, st := range h.Staff {
 				add(st)

@@ -51,6 +51,16 @@ export interface WaitFor {
   partyId?: string;
 }
 
+/**
+ * 判断节点的一个情况：情况名 + 该情况下要走的步骤。
+ * steps 可为空 = 这种情况直接走到判断节点后面的主线（不需要额外动作）。
+ */
+export interface FlowOption {
+  id: string;
+  label: string;
+  steps: FlowStep[];
+}
+
 export interface FlowStep {
   id: string;
   name: string;
@@ -61,6 +71,10 @@ export interface FlowStep {
   parties: CountersignParty[];
   waitFor: WaitFor | null;
   remark: string;
+  /** 节点种类：缺省或 "step" 为普通步骤（存量数据没有这个字段，一律按普通步骤处理） */
+  kind?: "step" | "decision";
+  /** 判断节点的情况列表（仅 kind === "decision" 时有效；普通步骤不带这个字段） */
+  options?: FlowOption[];
 }
 
 export interface AnalysisInfo {
@@ -167,6 +181,77 @@ export function emptyStep(name = "", id = genId()): FlowStep {
     waitFor: null,
     remark: "",
   };
+}
+
+/* ---- 判断节点(流程判断) ---- */
+
+/** 是否判断节点:kind 缺省按普通步骤处理,旧数据语义不变 */
+export function isDecision(s: FlowStep): boolean {
+  return s.kind === "decision";
+}
+
+/** 判断节点的一个空情况 */
+export function emptyOption(label = ""): FlowOption {
+  return { id: genId(), label, steps: [] };
+}
+
+/**
+ * 判断节点构造:先给「是 / 否」两个情况,常见二选一直接可用,需要更多情况再添加。
+ * id 由调用方传入随机 id —— 首屏初始 state 不能含随机数(避免 hydration mismatch)。
+ */
+export function emptyDecision(id: string, name = ""): FlowStep {
+  return {
+    ...emptyStep(name, id),
+    kind: "decision",
+    options: [emptyOption("是"), emptyOption("否")],
+  };
+}
+
+/** 分支内只允许普通步骤:嵌套的判断、会签、前置会签条件一律清掉(校验规则的归一化兜底) */
+export function asPlainBranchStep(s: FlowStep): FlowStep {
+  return {
+    id: s.id,
+    name: s.name ?? "",
+    mode: s.mode === "offline" ? "offline" : "online",
+    countersign: false,
+    online: s.online ?? { systemName: "", mobileSupported: null },
+    offline: s.offline ?? { documents: [], handlers: [] },
+    parties: [],
+    waitFor: null,
+    remark: s.remark ?? "",
+  };
+}
+
+/**
+ * 判断节点归一化:清掉普通步骤/会签专属的线上线下、会签与前置会签配置(判断节点没有这些属性),
+ * 情况列表兜底,分支内步骤降级为普通步骤。读取旧数据或后端透传的脏字段时使用。
+ */
+export function normalizeDecision(s: Partial<FlowStep>): FlowStep {
+  return {
+    id: s.id ?? genId(),
+    name: s.name ?? "",
+    mode: "online",
+    countersign: false,
+    online: { systemName: "", mobileSupported: null },
+    offline: { documents: [], handlers: [] },
+    parties: [],
+    waitFor: null,
+    remark: s.remark ?? "",
+    kind: "decision",
+    options: (s.options ?? []).map((o) => ({
+      id: o?.id || genId(),
+      label: o?.label ?? "",
+      steps: (o?.steps ?? []).map(asPlainBranchStep),
+    })),
+  };
+}
+
+/** 全部步骤数(含判断节点分支内的步骤) */
+export function countAllSteps(steps: FlowStep[]): number {
+  return steps.reduce(
+    (n, s) => n + (isDecision(s) ? (s.options ?? []).reduce((m, o) => m + o.steps.length, 0) : 0),
+    steps.length,
+  );
 }
 
 export function emptyProcess(): { name: string; description: string; applicant: string; steps: FlowStep[] } {

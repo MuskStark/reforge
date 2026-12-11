@@ -15,7 +15,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { adminFetch } from "@/lib/auth";
 import type { FlowProcess, FollowStatus } from "@/lib/types";
-import { STAGE_NAMES } from "@/lib/types";
+import { STAGE_NAMES, countAllSteps, isDecision } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 /** 距截止日天数(负=逾期) */
@@ -191,6 +191,7 @@ function BoardCard({
   const st = p.followStatus ?? "analyzing";
   const dd = dueDays(p.dueDate);
   const countersignN = p.steps.filter((s) => s.countersign).length;
+  const decisionN = p.steps.filter((s) => isDecision(s)).length;
   const stage = p.stage ?? 0;
   const inFollowing = st === "following" || st === "review";
   // 泳道内的待办动作(管理员):独占卡片底部整行,不与人员/状态同行
@@ -208,7 +209,10 @@ function BoardCard({
     >
       <p className="break-words text-[15px] font-semibold leading-snug text-neutral-900">{p.name}</p>
       <div className="mt-1.5 flex flex-wrap gap-1.5">
-        <span className="badge badge-plain" style={{ height: 20 }}>{p.steps.length} 步</span>
+        <span className="badge badge-plain" style={{ height: 20 }}>{countAllSteps(p.steps)} 步</span>
+        {decisionN > 0 && (
+          <span className="badge badge-purple" style={{ height: 20 }}><span className="dot" />判断 {decisionN}</span>
+        )}
         {countersignN > 0 && (
           <span className="badge badge-amber" style={{ height: 20 }}><span className="dot" />会签 {countersignN}</span>
         )}

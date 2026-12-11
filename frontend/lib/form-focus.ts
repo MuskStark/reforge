@@ -1,12 +1,13 @@
 import type { IssueField } from "./step-checks";
 
-const FIELD_PREFIX: Record<Exclude<IssueField, { subId: string }>, string> = {
+const FIELD_PREFIX: Record<Exclude<IssueField, { subId: string } | { optionId: string } | { anchorId: string }>, string> = {
   name: "step-name",
   system: "sys",
   mobile: "mobile",
   interop: "interop",
   handlers: "handlers",
   parties: "parties",
+  options: "opt-list",
 };
 
 const SUB_PREFIX: Record<{ subId: string; sub: "system" | "mobile" | "interop" | "handlers" }["sub"], string> = {
@@ -21,9 +22,16 @@ export function subAnchorId(subId: string, sub: "system" | "mobile" | "interop" 
   return `${SUB_PREFIX[sub]}-${subId}`;
 }
 
+/** 判断节点某情况名称输入框的锚点 id(只取决于情况自身,不依赖所属节点) */
+export function optionAnchorId(optionId: string): string {
+  return `opt-label-${optionId}`;
+}
+
 /** 缺失项对应控件的 DOM id:各控件渲染时挂上,提示条按它定位 */
 export function issueAnchorId(stepId: string, field: IssueField): string {
   if (typeof field === "string") return `${FIELD_PREFIX[field]}-${stepId}`;
+  if ("anchorId" in field) return field.anchorId; // 判断分支内步骤的控件,锚点已随分支步骤生成
+  if ("opt" in field) return optionAnchorId(field.optionId);
   return subAnchorId(field.subId, field.sub);
 }
 

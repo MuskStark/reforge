@@ -3,19 +3,20 @@
 import { AnimatePresence } from "motion/react";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertCircle, Check, CheckCircle2, Plus, RotateCcw, Save, User, Waypoints } from "lucide-react";
+import { AlertCircle, Check, CheckCircle2, Plus, RotateCcw, Save, Split, User, Waypoints } from "lucide-react";
 import { toast } from "sonner";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { MultiStepLoader } from "@/components/ui/multi-step-loader";
 import { FormIssuesDialog, type FormIssueGroup } from "@/components/form-issues-dialog";
-import { cn } from "@/lib/utils";
-import { stepIssues, stepIssueList } from "@/lib/step-checks";
+import { cn, genId } from "@/lib/utils";
+import { stepIssues, stepIssueList, flowStructureIssues, MAX_TOTAL_STEPS } from "@/lib/step-checks";
 import { issueAnchorId, focusAnchor } from "@/lib/form-focus";
 import { StepCard } from "@/components/step-card";
+import { DecisionCard } from "@/components/decision-card";
 import type { FlowProcess, FlowStep } from "@/lib/types";
-import { emptyProcess, emptyStep, normalizeParty } from "@/lib/types";
+import { countAllSteps, emptyProcess, emptyStep, emptyDecision, isDecision, normalizeDecision, normalizeParty } from "@/lib/types";
 import { adminFetch, clearSession, getToken } from "@/lib/auth";
 import { newRequestId, reportApiFailure } from "@/lib/client-logger";
 
@@ -42,14 +43,17 @@ function collectFormIssues(name: string, steps: FlowStep[]): FormIssueGroup[] {
     });
   }
   steps.forEach((s, i) => {
+    // 判断节点的问题列表里已包含分支内步骤的问题(锚点指向各分支控件),一次收全
     const items: FormIssueGroup["items"] = stepIssueList(s, steps[i - 1]).map((it) => ({
       text: it.text,
       anchorId: issueAnchorId(s.id, it.field),
     }));
-    // 前置会签条件指向的步骤已失效(移动、删除步骤时会自动清理,这里是防线)
-    const d = s.waitFor?.stepId ? steps.findIndex((x) => x.id === s.waitFor!.stepId) : -1;
-    if (s.waitFor?.stepId && (d < 0 || d >= i || !steps[d].countersign)) {
-      items.push({ text: "前置会签条件指向的步骤已失效，请重新选择或取消", anchorId: null });
+    // 前置会签条件指向的步骤已失效(移动、删除步骤时会自动清理,这里是防线;判断节点没有前置会签)
+    if (!isDecision(s)) {
+      const d = s.waitFor?.stepId ? steps.findIndex((x) => x.id === s.waitFor!.stepId) : -1;
+      if (s.waitFor?.stepId && (d < 0 || d >= i || !steps[d].countersign)) {
+        items.push({ text: "前置会签条件指向的步骤已失效，请重新选择或取消", anchorId: null });
+      }
     }
     if (items.length) {
       groups.push({
@@ -59,6 +63,15 @@ function collectFormIssues(name: string, steps: FlowStep[]): FormIssueGroup[] {
       });
     }
   });
+  // 结构防线(判断节点位置、编号唯一、数量上限):界面已主动拦,仍不合规时一次列出
+  const structure = flowStructureIssues(steps);
+  if (structure.length) {
+    groups.push({
+      title: "流程结构",
+      anchorId: null,
+      items: structure.map((text) => ({ text, anchorId: null })),
+    });
+  }
   return groups;
 }
 
@@ -107,6 +120,9 @@ export function FlowBuilder({
 
   const addStep = () => onChange({ ...value, steps: [...steps, emptyStep()] });
 
+  /** 添加判断节点:默认带「是 / 否」两个情况;id 只在这里生成(首屏 state 不含随机数) */
+  const addDecision = () => onChange({ ...value, steps: [...steps, emptyDecision(genId())] });
+
   const removeStep = (id: string) =>
     onChange({
       ...value,
@@ -122,6 +138,8 @@ export function FlowBuilder({
     if (i < 0 || j < 0 || j >= steps.length) return;
     const next = [...steps];
     [next[i], next[j]] = [next[j], next[i]];
+    // 判断节点不能成为第一步(界面在按钮上已禁用并说明,这里兜底)
+    if (isDecision(next[0])) return;
     // 移动后清理非法依赖（依赖步骤不再位于当前步骤之前）
     const cleaned = next.map((s, idx) => {
       if (!s.waitFor?.stepId) return s;
@@ -153,6 +171,8 @@ export function FlowBuilder({
         description,
         applicant,
         steps: steps.map((s, i) => {
+          // 判断节点:清掉普通步骤/会签专属属性,分支内降级为普通步骤(与后端归一化同口径)
+          if (isDecision(s)) return normalizeDecision(s);
           // 提交前规整：会签方兜底 + 悬空的前置依赖清理
           let waitFor = s.waitFor ?? null;
           if (waitFor?.stepId) {
@@ -204,7 +224,7 @@ export function FlowBuilder({
         data = d;
       }
       toast.success(existingId ? "流程已更新" : "流程已提交", {
-        description: `「${data.name}」共 ${data.steps.length} 个步骤`,
+        description: `「${data.name}」共 ${countAllSteps(data.steps)} 个步骤`,
       });
       setAttempted(false);
       onSubmitted();
@@ -285,7 +305,7 @@ export function FlowBuilder({
             <svg className="h-[18px] w-[18px] text-[color:var(--tint)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"><circle cx="5.5" cy="6" r="2.2"/><circle cx="5.5" cy="18" r="2.2"/><circle cx="18.5" cy="12" r="2.2"/><path d="M7.6 6.8 16.3 11.2M7.6 17.2 16.3 12.8"/></svg>
             流程步骤
             <span className="text-xs font-normal text-[color:var(--ink-2)]">
-              沿时间轨依次添加 · 琥珀菱形为会签
+              沿时间轨依次添加 · 琥珀菱形为会签 · 紫色菱形为判断
             </span>
           </h2>
           <span className="font-data text-xs text-[color:var(--ink-3)]">
@@ -338,40 +358,66 @@ export function FlowBuilder({
                 <div className="flex w-8 shrink-0 flex-col items-center pt-[13px] sm:w-9 sm:pt-4" aria-hidden="true">
                   <span
                     className={
-                      "rail-node" + (step.countersign ? " rail-node--countersign" : "")
+                      "rail-node" +
+                      (isDecision(step) ? " rail-node--decision" : step.countersign ? " rail-node--countersign" : "")
                     }
                   >
                     <span>{i + 1}</span>
                   </span>
                   <span className="rail-line" />
                 </div>
-                {/* 步骤卡片 */}
+                {/* 步骤卡片(判断节点走专属卡片) */}
                 <div className="min-w-0 flex-1">
-                  <StepCard
-                    step={step}
-                    steps={steps}
-                    index={i}
-                    total={steps.length}
-                    attempted={attempted}
-                    onChange={(patch) => patchStep(step.id, patch)}
-                    onRemove={() => removeStep(step.id)}
-                    onMove={(dir) => moveStep(step.id, dir)}
-                  />
+                  {isDecision(step) ? (
+                    <DecisionCard
+                      step={step}
+                      index={i}
+                      total={steps.length}
+                      attempted={attempted}
+                      onChange={(patch) => patchStep(step.id, patch)}
+                      onRemove={() => removeStep(step.id)}
+                      onMove={(dir) => moveStep(step.id, dir)}
+                    />
+                  ) : (
+                    <StepCard
+                      step={step}
+                      steps={steps}
+                      index={i}
+                      total={steps.length}
+                      attempted={attempted}
+                      onChange={(patch) => patchStep(step.id, patch)}
+                      onRemove={() => removeStep(step.id)}
+                      onMove={(dir) => moveStep(step.id, dir)}
+                    />
+                  )}
                 </div>
               </li>
             ))}
           </AnimatePresence>
 
-          {/* 轨道末端：添加下一步 */}
+          {/* 轨道末端：添加下一步 / 添加判断 */}
           <li className="flex gap-2.5 sm:gap-3">
             <div className="flex w-8 shrink-0 flex-col items-center sm:w-9" aria-hidden="true">
               <span className="rail-node grid place-items-center border-0 text-base !shadow-none" style={{ background: "transparent", boxShadow: "inset 0 0 0 1.5px rgba(10,132,255,0.45)" }}>
                 <span className="font-normal text-[color:var(--tint)]" style={{ transform: "none" }}>+</span>
               </span>
             </div>
-            <div className="flex flex-1 items-center">
+            <div className="flex flex-1 flex-wrap items-center gap-2.5">
               <button type="button" onClick={addStep} className="btn btn-glass">
                 <Plus className="h-4 w-4" /> 添加下一步
+              </button>
+              <button
+                type="button"
+                onClick={addDecision}
+                disabled={countAllSteps(steps) >= MAX_TOTAL_STEPS}
+                title={
+                  countAllSteps(steps) >= MAX_TOTAL_STEPS
+                    ? `步骤总数（含判断分支里的步骤）已到上限 ${MAX_TOTAL_STEPS}`
+                    : "在流程里加一个判断节点：按情况分支，各情况走完汇合后继续"
+                }
+                className="btn btn-glass"
+              >
+                <Split className="h-4 w-4" /> 添加判断
               </button>
             </div>
           </li>

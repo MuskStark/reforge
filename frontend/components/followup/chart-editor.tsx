@@ -15,11 +15,13 @@ import { TagInput } from "@/components/tag-input";
 import { HandlerList } from "@/components/handler-list";
 import { PartyEditor } from "@/components/party-editor";
 import { CountersignModeBadge } from "@/components/countersign-mode-badge";
+import { DecisionEditor } from "@/components/decision-card";
 import { adminFetch } from "@/lib/auth";
 import { countersignMode, needsInteropWithPrev } from "@/lib/step-checks";
+import { issueAnchorId } from "@/lib/form-focus";
 import type { FlowProcess, FlowStep } from "@/lib/types";
-import { emptyStep, emptyParty } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { countAllSteps, emptyStep, emptyParty, emptyDecision, isDecision, normalizeDecision } from "@/lib/types";
+import { cn, genId } from "@/lib/utils";
 
 export function ChartEditorModal({
   process,
@@ -30,7 +32,10 @@ export function ChartEditorModal({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [steps, setSteps] = useState<FlowStep[]>(() => process.steps.map((s) => ({ ...s })));
+  // 判断节点先归一化(清掉不属于判断的属性),普通步骤原样浅拷贝
+  const [steps, setSteps] = useState<FlowStep[]>(() =>
+    process.steps.map((s) => (isDecision(s) ? normalizeDecision(s) : { ...s })),
+  );
   const [name, setName] = useState(process.name);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -67,10 +72,15 @@ export function ChartEditorModal({
 
   const selected = useMemo(() => steps.find((s) => s.id === selectedId) ?? null, [steps, selectedId]);
   const selectedIdx = selected ? steps.findIndex((s) => s.id === selected.id) : -1;
+  const selectedIsDecision = selected ? isDecision(selected) : false;
 
   const moveStep = (idx: number, dir: -1 | 1) => {
     const j = idx + dir;
     if (j < 0 || j >= steps.length) return;
+    // 判断节点不能成为第一步(界面上已禁用并说明,这里兜底)
+    const swapped = [...steps];
+    [swapped[idx], swapped[j]] = [swapped[j], swapped[idx]];
+    if (isDecision(swapped[0])) return;
     mutate((draft) => {
       [draft[idx], draft[j]] = [draft[j], draft[idx]];
       // 清理非法依赖
@@ -104,6 +114,13 @@ export function ChartEditorModal({
     setSelectedId(s.id);
   };
 
+  /** 添加判断节点:默认带「是 / 否」两个情况,点选后在检查器里配置 */
+  const addDecision = () => {
+    const s = emptyDecision(genId());
+    mutate((draft) => [...draft, s]);
+    setSelectedId(s.id);
+  };
+
   const save = async () => {
     setBusy(true);
     try {
@@ -117,7 +134,7 @@ export function ChartEditorModal({
         method: "PUT",
         body: JSON.stringify(payload),
       });
-      toast.success("流程图已保存", { description: `${name} · 共 ${steps.length} 步` });
+      toast.success("流程图已保存", { description: `${name} · 共 ${countAllSteps(steps)} 步` });
       onSaved();
     } catch (e) {
       toast.error("保存失败", {
@@ -142,10 +159,11 @@ export function ChartEditorModal({
             流程图编辑
             <i className={cn("h-2 w-2 rounded-full", canUndo ? "bg-[color:var(--red)] shadow-[0_0_0_3px_rgba(255,59,48,0.15)]" : "bg-transparent")} title={canUndo ? "有未保存修改" : undefined} />
           </span>
-          <span className="hidden text-xs text-[color:var(--ink-3)] md:inline">点选节点 / 会签容器编辑 · 图自动重排</span>
+          <span className="hidden text-xs text-[color:var(--ink-3)] md:inline">点选节点 / 会签容器 / 判断节点编辑 · 图自动重排</span>
           <span className="flex-1" />
           <button className="btn btn-glass !h-[38px] !px-3.5 text-[13px]" onClick={() => addStep(false)}>＋ 添加步骤</button>
           <button className="btn btn-glass !h-[38px] !px-3.5 text-[13px]" style={{ color: "var(--amber-deep)" }} onClick={() => addStep(true)}>＋ 添加会签</button>
+          <button className="btn btn-glass !h-[38px] !px-3.5 text-[13px]" style={{ color: "var(--purple-deep)" }} onClick={addDecision}>＋ 添加判断</button>
           <span className="mx-1 h-5 w-px bg-[color:var(--sep)]" />
           <button className="icon-btn !h-9 !w-9" disabled={!canUndo} onClick={undo} title="撤销" aria-label="撤销">
             <svg className="h-[15px] w-[15px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8 5 3.5 9.5 8 14M3.5 9.5H15a5.5 5.5 0 0 1 0 11h-3" /></svg>
@@ -158,7 +176,7 @@ export function ChartEditorModal({
           <div className="glass-card !rounded-[26px] p-1.5 lg:sticky lg:top-[84px]">
             <FlowGraph source={source} selectedStepId={selectedId} onSelectStep={setSelectedId} />
             <p className="px-3 pb-1.5 pt-1 text-center text-[11px] text-[color:var(--ink-3)]">
-              主干中轴对齐 · 会签旁路容器 · 修改后自动重排(布局规则不被破坏) · 虚线 = 线上↔线下衔接或系统数据不互通
+              主干中轴对齐 · 会签旁路容器 · 判断节点按情况分支后汇合 · 修改后自动重排(布局规则不被破坏) · 虚线 = 线上↔线下衔接或系统数据不互通
             </p>
           </div>
 
@@ -184,19 +202,24 @@ export function ChartEditorModal({
                   <span
                     className={cn(
                       "grid h-[26px] w-[26px] place-items-center text-[12px] font-bold",
-                      selected.countersign
-                        ? "rotate-45 rounded-[8px] bg-[color:var(--amber-soft)] text-[color:var(--amber-deep)]"
-                        : "rounded-full bg-[color:var(--tint-soft)] text-[color:var(--tint-deep)]",
+                      selectedIsDecision
+                        ? "rotate-45 rounded-[8px] bg-[color:var(--purple-soft)] text-[color:var(--purple-deep)]"
+                        : selected.countersign
+                          ? "rotate-45 rounded-[8px] bg-[color:var(--amber-soft)] text-[color:var(--amber-deep)]"
+                          : "rounded-full bg-[color:var(--tint-soft)] text-[color:var(--tint-deep)]",
                     )}
                   >
-                    <span className={selected.countersign ? "-rotate-45" : undefined}>{selectedIdx + 1}</span>
+                    <span className={selectedIsDecision || selected.countersign ? "-rotate-45" : undefined}>{selectedIdx + 1}</span>
                   </span>
                   <b className="min-w-0 flex-1 truncate text-[15px]">{selected.name || "(未命名)"}</b>
-                  <span className={cn("badge shrink-0", selected.countersign ? "badge-amber" : "badge-blue")} style={{ height: 22 }}>
-                    {selected.countersign ? "会签容器" : "步骤"}
+                  <span
+                    className={cn("badge shrink-0", selectedIsDecision ? "badge-purple" : selected.countersign ? "badge-amber" : "badge-blue")}
+                    style={{ height: 22 }}
+                  >
+                    {selectedIsDecision ? "判断节点" : selected.countersign ? "会签容器" : "步骤"}
                   </span>
                   {/* 会签整体办理方式标识(由各方内部子步骤汇总) */}
-                  {selected.countersign && (
+                  {selected.countersign && !selectedIsDecision && (
                     <CountersignModeBadge mode={countersignMode(selected)} className="shrink-0" />
                   )}
                 </div>
@@ -205,13 +228,19 @@ export function ChartEditorModal({
                   <div>
                     <div className="field-label">名称 <span className="text-[color:var(--red)]">*</span></div>
                     <input
+                      id={issueAnchorId(selected.id, "name")}
                       className="field"
                       value={selected.name}
                       onChange={(e) => patchStep(selected.id, { name: e.target.value })}
                     />
                   </div>
 
-                  {!selected.countersign && (
+                  {/* 判断节点:情况与分支步骤配置(与表单式共用同一套组件) */}
+                  {selectedIsDecision && (
+                    <DecisionEditor step={selected} onChange={(patch) => patchStep(selected.id, patch)} />
+                  )}
+
+                  {!selected.countersign && !selectedIsDecision && (
                     <>
                       <div>
                         <div className="field-label">处理方式</div>
@@ -310,7 +339,7 @@ export function ChartEditorModal({
                     </>
                   )}
 
-                  {selected.countersign && (
+                  {selected.countersign && !selectedIsDecision && (
                     <div className="rounded-2xl bg-[linear-gradient(180deg,rgba(255,246,231,0.6),rgba(255,243,224,0.42))] p-3 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.7),inset_0_0_0_0.5px_rgba(178,106,0,0.14)]">
                       <PartyEditor
                         parties={selected.parties}
@@ -321,7 +350,12 @@ export function ChartEditorModal({
 
                   {/* 位置与删除 */}
                   <div className="flex gap-2 border-t border-[color:var(--sep)] pt-3.5">
-                    <button className="btn btn-glass flex-1 !h-[38px] text-[13px]" disabled={selectedIdx === 0} onClick={() => moveStep(selectedIdx, -1)}>
+                    <button
+                      className="btn btn-glass flex-1 !h-[38px] text-[13px]"
+                      disabled={selectedIdx === 0 || (selectedIsDecision && selectedIdx === 1)}
+                      title={selectedIsDecision && selectedIdx === 1 ? "判断节点不能作为第一步" : undefined}
+                      onClick={() => moveStep(selectedIdx, -1)}
+                    >
                       ↑ 在轴上移
                     </button>
                     <button className="btn btn-glass flex-1 !h-[38px] text-[13px]" disabled={selectedIdx === steps.length - 1} onClick={() => moveStep(selectedIdx, 1)}>

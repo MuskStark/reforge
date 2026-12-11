@@ -635,7 +635,7 @@ func renderProjectMarkdown(ex *projectExport) string {
 		a, b       int
 		percent    bool // 比例类指标以千分数存储
 	}{
-		{"步骤数", "主步骤 + 会签内部子步骤", base.Steps, cur.Steps, false},
+		{"步骤数", "主步骤 + 会签内部子步骤 + 判断节点分支内步骤", base.Steps, cur.Steps, false},
 		{"线下步骤占比", "线下步骤 / 全部步骤", int(base.OfflineShare * 1000), int(cur.OfflineShare * 1000), true},
 		{"断点数", "线上↔线下衔接 + 相邻线上步骤系统不互通", base.Breakpoints, cur.Breakpoints, false},
 		{"涉及系统数", "去重后的线上系统", base.Systems, cur.Systems, false},
