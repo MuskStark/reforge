@@ -1,6 +1,6 @@
 # 端到端流程管理 — 架构设计（v1）
 
-> 状态：**P0–P3 已实现（2026-11-24）**；**需求承接已实现（2026-11-26，第 21 节）**；P4（运行期实例引擎）未实施。实现与本文的出入见第 19 节"实现对照"。
+> 状态：**P0–P3 已实现（2026-11-24）**；**需求承接已实现（2026-11-26，第 21 节）**；**整体交付与逐节点线上化方案已实现（2026-12-14，第 23 节 / 21.7）**；P4（运行期实例引擎）未实施。实现与本文的出入见第 19 节"实现对照"。
 > 范围：流程收集完成之后，为**每一个流程**建立一条从分析立项、需求确认、方案设计、系统改造、试运行，
 > 到验收上线、运营优化的端到端管理主线，由**PM、CTO、BH（业务经办）**等角色协作推进。
 > 岗位与项目角色在界面上一律用英文缩写：PMO 项目管理办公室、CTO、PM 项目经理、BH 业务经办、TH 科技经办（2026-11-25 起，见 4.1）。
@@ -146,13 +146,19 @@ CTO 评审的是全公司的技术方案，本来就跨越所有项目。PM、BH
 | **PMO（项目管理办公室）** | 需求承接的把关人（21 节） | 新流程的初级分析、指派 PM、终审；查看全部项目与数据大屏 | 初级分析、指派 / 更换 PM 与主负责、终审；其余只读 |
 | 系统管理员 | 系统配置与兜底 | 用户与岗位、阶段模板、系统库；评审人缺位时代行；强制流转 | 全部 |
 
-**成员分配按类划分**（`caps.canAssign`）：管理员分配全部——PM、BH、TH、PMO；**PMO 指派 PM**（含指定主负责）；CTO 分配 TH；PM 分配 BH。
+**成员分配按类划分**（`caps.canAssign`）：管理员分配全部——PM、BH、TH、PMO；**PMO 指派 PM**（含指定主负责）；CTO 分配 TH；
+PM 分配 BH，**项目被整体交付时被交给的那位 BH 同样能加 BH**（2026-12-14 起，见第 23 节）。
 
 **"修改流程"放开到节点上的人**（`caps.editFlow`）：流程定义是项目的 To-Be 工作副本，节点上的经办人最清楚流程实际
 怎么走，所以项目里的 PM、BH、TH 都能改（表单与流程图两个编辑器），管理员与 CTO 照旧；PMO 成员与项目外的人不能改。
-它和"计划与推进"（`caps.manage`，仍是管理员 / CTO / PM）是两项独立的能力。入口有三处：项目页头的「修改流程」
+它和"计划与推进"（`caps.manage`，管理员 / CTO / PM，以及被整体交付的 BH）是两项独立的能力。入口有三处：项目页头的「修改流程」
 （直接打开流程图编辑器）、「流程」标签里的「编辑表单 / 编辑流程图」、后台「流程定义」列表的「编辑」（管理员）。
 每次保存都写入时间线（`edited_form` / `edited_chart`），版本快照仍由关卡触发。
+
+**整体交付（2026-12-14 起，第 23 节）**：PM 可以把整个项目交给项目里的一位 BH 管理（`caps.transfer`，CTO 与管理员兜底），随时收回
+（`caps.takeBack`，同一批人）。交付写在 `projects.manager_id` 上，`loadCaps` 里解析成 `caps.Manager`——被交付的 BH 在这个项目里
+与 PM 同权：改计划与项目信息、提交 / 撤回评审、回退阶段、写承接方案（`caps.manage` 为真）、分配 BH（`canAssign`）；
+指派 PM 仍归 PMO、分配 TH 仍归 CTO，BH 也不能把管理转交给别人。PM 自己的权力不受影响。
 
 **"BH 是多人"**：一个流程里每一步的经办部门/人员可能不同。立项时从"流程中出现的经办人员 ∪ 申报人"
 按姓名匹配用户，勾选成为项目的 BH 成员；需求基线、试运行结论两个关卡由他们**会签**。
@@ -494,11 +500,12 @@ CREATE TABLE notify_deliveries (                   -- 每个渠道对一条逻�
 -- 需求承接(见第 21 节)。projects 加五列:
 --   lead_pm_id 主负责 PM | triage_done_at / triage_by 初级分析 | final_status / final_review_id 等终审 | cto_support CTO 协助现状(JSON)
 --   intake_passed_at 终审通过、承接完成的时间(为空 = 没走完过承接,见 21.8)
-CREATE TABLE intake_reviews (                    -- 流程是否完整、综合方案总述(每个项目一行)
+CREATE TABLE intake_reviews (                    -- 流程是否完整、补充说明(每个项目一行)
   project_id        TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
   completeness      TEXT NOT NULL DEFAULT '',   -- complete | gaps
   completeness_note TEXT NOT NULL DEFAULT '',
-  summary           TEXT NOT NULL DEFAULT '',
+  summary           TEXT NOT NULL DEFAULT '',   -- 补充说明的换行拼接(可选;2026-12-14 起不再是必填的整体方案,旧数据即原文)
+  summary_items     JSONB NOT NULL DEFAULT '[]',-- 补充说明按条写的条目(选填;2026-12-14);旧数据只有整段 summary
   updated_by        TEXT NOT NULL DEFAULT '',
   updated_at        TIMESTAMPTZ NOT NULL
 );
@@ -512,13 +519,14 @@ CREATE TABLE intake_lines (                      -- 三条推进线:原因、解
   updated_at TIMESTAMPTZ NOT NULL,
   PRIMARY KEY (project_id, line_key)
 );
-CREATE TABLE intake_node_plans (                 -- 逐节点的承接数据(2026-11-29 起以 reason/impl/assignee 为主)
+CREATE TABLE intake_node_plans (                 -- 逐节点的承接数据(2026-11-29 起以 reason/plan/impl/assignee 为主)
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   line_key   TEXT NOT NULL,
   node_key   TEXT NOT NULL,                      -- 自动诊断给出的节点标识
   status     TEXT NOT NULL DEFAULT 'pending',    -- pending | planned | na(2026-11-29 精简后不再写新值,保留存量)
   note       TEXT NOT NULL DEFAULT '',
   reason     TEXT NOT NULL DEFAULT '',           -- 这个节点为什么是线下 / 不支持移动端(2026-11-29 v2)
+  plan       TEXT NOT NULL DEFAULT '',           -- 这个节点怎么线上化(一句话;2026-12-14 起,每个问题节点必填)
   impl       TEXT NOT NULL DEFAULT '',           -- hq 总行实施 | branch 分行实施;节点属性,同一 node_key 跨线只算一份(2026-11-29 v2)
   assignee_id TEXT NOT NULL DEFAULT '',          -- 原因交给了谁(项目里的 BH;空 = PM 自己写)(2026-11-29 v2)
   updated_by TEXT NOT NULL DEFAULT '',
@@ -575,6 +583,18 @@ CREATE TABLE process_drafts (
 
 **判断节点（2026-12-11 增量，仍存 `processes.steps` 与版本快照的 JSONB 里，不建新表）**：步骤数组支持 `kind:"decision"` 的判断节点（缺省或 `kind:"step"` 仍为普通步骤，存量数据原样兼容）。判断节点只有问题（`name`）与 `options`（2–8 个「情况」，每个有 `id`、节点内不重复的 `label`、`steps`——该情况下改走的普通步骤数组，可为空 = 直接走主线）。校验规则（服务端为准，收集表做镜像）：分支内只能是普通步骤（线上/线下属性照旧完整校验），不允许会签、前置依赖与嵌套判断；判断节点不能是第一步；含判断节点的流程要求全部 id（步骤、情况）全局唯一；分支内步骤计入步骤总数上限（200，单个情况至多 50 步）。指标与承接诊断同一口径：判断节点本身计一步（没有办理方式），各情况的分支步骤按并集计入；分支步骤的诊断标识为 `b:<判断节点的标识>:<分支内标识>`（规则同主步骤的 `m:` 键），所在情况记在节点的 `path` 上。
 
+**整体交付（2026-12-14 增量，仍是一列，不建新表）**：`projects` 加 `manager_id TEXT NOT NULL DEFAULT ''`——被 PM 整体交给管理的 BH
+（须是项目里现役 BH），空 = 没有交付。有效能力的解析在 `loadCaps`（`backend/perms.go`）：`manager_id` 指向谁，谁就在这个项目里
+多一项 `caps.Manager`，与 PM 同权；交付状态随成员移出自动作废（见 23 节）。
+
+**逐节点线上化方案（2026-12-14 增量，同日晚些时候由「按条填写」修订为按节点写）**：`intake_node_plans` 加 `plan TEXT NOT NULL DEFAULT ''`
+（每个问题节点一句「这个节点怎么线上化」，与 reason / impl 同表按 node_key 存，必填）；`intake_reviews` 加 `summary_items JSONB`
+（原「整体线上化方案按条写」的条目，降级为选填的「补充说明」），存量数据不动——只有整段 `summary` 的旧行照旧保留为补充说明。
+读取时 `intakeRow.items()`（`backend/intake_store.go`）归一：条目去掉空条后优先；没有条目时退回旧版整段 `summary`（按一条算）；
+两者都没有为空。视图与导出里的 `summary` 恒等于条目的换行拼接，两个口径不会不一致。节点方案经 `GET /api/projects/{id}/intake`
+的 `lines[].nodes[].plan`（`NodeView.plan`）读出，写入走 `PUT /api/projects/{id}/intake/solution` 的 `nodes[].plan`，
+缺项判断见 21.4 规则 ③ 与 21.7 的 2026-12-14 记录。
+
 **明确不建的东西**：自定义字段引擎、可配置工作流状态机、组织架构表、附件表（P3 再评估）。
 
 ### 7.1 存量迁移
@@ -596,8 +616,9 @@ CREATE TABLE process_drafts (
 | 查看项目、阶段、工作项、时间线 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | 查看项目（非成员，已登录） | ✓（默认透明，见待决策 4） | | | | | ✓ |
 | 指派 / 更换 PM、指定主负责、增删 PMO | — | — | — | — | ✓（PM） | ✓ |
-| 分配 BH | ✓ | — | — | — | — | ✓ |
+| 分配 BH | ✓（被交付的 BH 同，23 节） | — | — | — | — | ✓ |
 | 分配 TH | — | ✓ | — | — | — | ✓ |
+| 整体交付给一位 BH / 收回管理（23 节） | ✓ | ✓ | — | — | — | ✓ |
 | 修改优先级、截止日、健康度、简报 | ✓ | ✓ | — | — | — | ✓ |
 | 推进阶段、提交评审、撤回评审 | ✓ | ✓ | — | — | — | ✓ |
 | 关卡表决（通过 / 驳回） | — | ✓（CTO 关卡） | ✓（BH 关卡） | — | — | ✓ |
@@ -615,6 +636,8 @@ CREATE TABLE process_drafts (
 | 需求承接：终审（通过 / 有保留通过 / 退回整改） | — | — | — | — | ✓ | ✓ |
 
 口径与现状一致：**登录即可读**；写权限按上表；每个处理函数开头统一调用 `requireProject(sd, action, projectID)`，拒绝返回 403。
+**被整体交付的 BH**（`caps.Manager`，23 节）在其被交付的项目里按 PM 口径套用上表：「推进阶段、提交评审、撤回评审」「修改优先级、
+截止日、健康度、简报」「需求承接」的整体字段与方案各行都对 TA 放开（`caps.manage`）；分配 BH 同样放开，指派 PM 与分配 TH 不放。
 
 ---
 
@@ -714,7 +737,8 @@ PM 提交与 CTO 表决同时到达：按锁先后决定先后，结果确定且
 | GET | `/api/projects/{id}` | 登录 | 项目 + 阶段 + 成员 + 当前评审 + 工作项统计 + 改善指标 + 经办候选 + 我的能力 |
 | PATCH | `/api/projects/{id}` | PM / CTO / 管理员 | 优先级、改造价值、复杂度、目标完成日、分析报告 |
 | POST | `/api/projects/{id}/status` | 见下 | `{status, note}`：搁置 / 恢复 / 完成（PM / CTO / 管理员）、取消（CTO / 管理员，须填原因，待决评审一并作废） |
-| PUT | `/api/projects/{id}/members` | 见第 8 节 | `{userId, role, action, lead?}`；管理员分配全部，PMO 指派 PM（`lead: true` 指定主负责），CTO 分配 TH（`dev`），PM 分配 BH（`handler`）；第一位 PM 到岗时阶段 1 启动 |
+| PUT | `/api/projects/{id}/members` | 见第 8 节 | `{userId, role, action, lead?}`；管理员分配全部，PMO 指派 PM（`lead: true` 指定主负责），CTO 分配 TH（`dev`），PM（与被交付的 BH，23 节）分配 BH（`handler`）；第一位 PM 到岗时阶段 1 启动；移出被交付的 BH 时交付随之作废（`member_removed` 带 `manager: true`） |
+| POST | `/api/projects/{id}/manager` | PM / CTO / 管理员（23 节） | `{userId}` 把整个项目交给一位 BH 管理，空串 = 收回。只能交给项目里现役的 BH（400「只能交给这个项目里的 BH」）；重复交给同一人是空操作；收回没交付过的 400；项目已结束 400；无权 403 |
 | PATCH | `/api/auth/profile` | 登录 | `{displayName?, department?}` 改自己的显示名与部门；岗位与系统角色仍由管理员维护 |
 | POST | `/api/auth/password` | 登录 | `{oldPassword, newPassword}` 改自己的密码，改完吊销该账号的其他会话。管理员建号的账号首次登录必须先走这里，此前除身份、改资料、改密码、注销外的接口一律 403 `PASSWORD_CHANGE_REQUIRED` |
 | POST | `/api/projects/{id}/stages/{seq}/enter` | PM / CTO / 管理员 | 回退到某阶段（须填原因），其后阶段重置 |
@@ -723,9 +747,9 @@ PM 提交与 CTO 表决同时到达：按锁先后决定先后，结果确定且
 | POST | `/api/projects/{id}/reviews` | PM / CTO / 管理员 | `{summary, wantCto?}` 提交当前阶段评审；承接阶段 `wantCto` 表示 PM 主动要求 CTO 评估（缺省 false），无不互通且无分行实施节点且未要求时**跳过 CTO**——不起评审，直接置等终审（响应 `{"skipped": true}`） |
 | POST | `/api/reviews/{id}/decide` | 本轮评审人（或补票、管理员裁决） | `{decision: approve\|reject, comment, nodeAnalyses?, points?}`，驳回必须填意见；`nodeAnalyses` 是承接阶段对节点的结论 `[{kind: interop\|branch, nodeKey, conclusion}]`，通过前每个不互通节点与分行实施节点都要有这位评审人的结论；`points` 是存量技术点的结论，仅对评审开始时已有技术点的存量轮次保留 |
 | POST | `/api/reviews/{id}/withdraw` | PM / CTO / 管理员 | 撤回待决评审（跳过 CTO 的提交没有评审单，不适用） |
-| GET | `/api/projects/{id}/intake` | 登录 | 需求承接的完整视图（21 节）：环节、诊断、逐节点的原因 / 实施方式 / 交由、最近一轮的逐节点结论、技术点（存量）与终审记录、缺项、我的能力 |
+| GET | `/api/projects/{id}/intake` | 登录 | 需求承接的完整视图（21 节）：环节、诊断、逐节点的原因 / 线上化方案（`plan`）/ 实施方式 / 交由、补充说明、最近一轮的逐节点结论、技术点（存量）与终审记录、缺项、我的能力 |
 | PUT | `/api/projects/{id}/intake/triage` | PMO / 管理员 | `{value, complexity, priority, dueDate, conclusion, completeness, completenessNote, done}` 初级分析；`done` 要求必填项齐备 |
-| PUT | `/api/projects/{id}/intake/solution` | PM / CTO / 管理员；被交由的经办只能改自己节点的原因 | `{completeness?, completenessNote?, summary?, nodes:[{key, line, reason?, impl?, assigneeId?}], lines?}` 按节点粒度写（`impl: hq\|branch`，交由对象须为项目成员，同一节点一笔请求只出现一次）；旧 `lines` 数组（线级原因 / 方案 / 负责人）仍接受供存量兼容、不再必填；`status` 不再写新值；只能在 PM 推进时改 |
+| PUT | `/api/projects/{id}/intake/solution` | PM / CTO / 管理员；推进线负责人可改自己那条的节点；被交由的经办只能改自己节点的原因（`plan` / `impl` 归 PM） | `{completeness?, completenessNote?, summary?, summaryItems?, nodes:[{key, line, reason?, plan?, impl?, assigneeId?}], lines?}` 按节点粒度写（`impl: hq\|branch`；`plan` 是「这个节点怎么线上化」的一句话——去首尾空白、限长同 `reason`、每个问题节点必填；交由对象须为项目成员，同一节点一笔请求只出现一次）；补充说明选填（2026-12-14 起，原必填的整体方案降级）：`summaryItems` 是条目数组，逐条去首尾空白后丢弃空条、一次最多 30 条（超出 400），与旧版整段 `summary` 同给时以条目为准，落库成对写——条目整体覆盖 `summary_items`、`summary` 同步为换行拼接，只写旧版整段时条目清空；旧 `lines` 数组（线级原因 / 方案 / 负责人）仍接受供存量兼容、不再必填；`status` 不再写新值；只能在 PM 推进时改 |
 | POST | `/api/projects/{id}/intake/points`、PATCH / DELETE `/api/intake/points/{id}` | 同上 | 技术点的增、改（`{title?, line?, note?}`）、删；机制已退场，仅为存量轮次保留 |
 | PUT | `/api/reviews/{id}/assessment` | 本轮评审人 | `{nodeAnalyses?, points?}` 存逐节点结论（与存量技术点结论）草稿（可以先存一部分） |
 | POST | `/api/projects/{id}/intake/cto-support` | 见请求体 | `{action: request\|withdraw\|join\|release, note?}`：申请（PM 等，须写事项）/ 撤回 / 加入（CTO）/ 结束 |
@@ -1096,19 +1120,23 @@ PM 负责整体推进（流程是否完整；线下节点转线上、系统不�
 3. **PM 分析**（2026-11-29 v2 重写为四个问题）：① 流程是否完整——结构完整 / 有缺口；有缺口时给「去补全」直达流程定义编辑，
    补全并确认「结构完整」才能提交（缺口说明选填）。② 原因分析——线下组的每个节点、移动端组的每个节点各写一条原因（逐节点、不合并），
    可按节点「交由」项目里的一位 BH：被交由的 BH 收通知、只能改自己节点的原因；方案、完整性与提交始终归 PM。系统不互通的节点
-   不写原因——提交后由 CTO 逐节点给出衔接结论；同一节点既不互通又不支持移动端时只在移动端写。③ 线上化方案——全部问题节点按
-   node_key 去重后逐个选实施方式（总行实施默认 / 分行实施，选分行的必须移交 CTO）+ 整体方案（必填，为空时按诊断数字预填模板）。
+   不写原因——提交后由 CTO 逐节点给出衔接结论；同一节点既不互通又不支持移动端时只在移动端写。③ 线上化方案（2026-12-14 同日
+   晚些时候由「按条填写」修订为按节点写，见 21.7 的 2026-12-14 记录）——全部问题节点按 node_key 去重后逐节点一行：选实施方式
+   （总行实施默认 / 分行实施，选分行的必须移交 CTO）+ 写一句「这个节点怎么线上化」（`nodes[].plan`，每个问题节点必填，缺的行
+   红「还差」标）；原「整体方案」降级为选填的「补充说明」（按条、最多 30 条，空态是安静的「添加一条」，无草稿预填、无红状态）。
    ④ 技术支持——存在系统不互通节点或分行实施节点时锁定「必须移交 CTO」（不可取消，副标题注明结论交回后由 PM 跟进实施上线）；
    否则 PM 自选不需要（默认，提交后直接等 PMO 终审）/ 需要（给 CTO 留话选填）。
-   提交门槛（`intakeMissing`）：完整性确认「结构完整」+ 每个线下节点与移动端节点的原因（缺项提示精确到节点）+ 整体方案 +
-   改造价值与复杂度已评估。旧的线级 reason/solution、总述拼句、节点三态标注、技术点、批量标注从界面退场；
-   存量项目的旧数据收进只读「历史承接记录」，旧线级原因预填进每个节点的原因框。
-   提交评估的准入条件（`intakeMissing`，2026-11-29 v2 重写）：完整性确认「结构完整」（有缺口要先补全）；每个线下节点与移动端节点的原因
-   （缺项提示精确到节点）；整体方案；改造价值与复杂度已评估。系统不互通的节点不写原因、不计入缺项。
+   提交门槛（`intakeMissing`）：完整性确认「结构完整」+ 每个线下节点与移动端节点的原因（缺项提示精确到节点）+ 每个问题节点
+   一句怎么线上化（缺项提示「「节点名」怎么线上化」，节点清单同 `problemNodeRefs`：线下 → 移动端 → 不互通去重；只不互通的
+   节点也要写方案）+ 改造价值与复杂度已评估。补充说明不计入缺项。旧的线级 reason/solution、总述拼句、节点三态标注、技术点、
+   批量标注从界面退场；存量项目的旧数据收进只读「历史承接记录」，旧线级原因预填进每个节点的原因框。
+   提交评估的准入条件（`intakeMissing`，2026-11-29 v2 重写；2026-12-14 起方案部分改为逐节点）：完整性确认「结构完整」（有缺口要先补全）；
+   每个线下节点与移动端节点的原因（缺项提示精确到节点）；每个问题节点一句怎么线上化；改造价值与复杂度已评估。
+   系统不互通的节点不写原因、不计入缺项（但要写怎么线上化）。
 4. **申请 CTO 协助**：PM 在推进中写明事项发起，通知全部 CTO；CTO 响应加入后记入团队与动态。还没人响应的申请可以撤回；
    PM 或协助中的 CTO 可以结束。承接通过时仍在进行的协助自动结束。
 5. **技术可行性评估**（CTO；2026-11-29 v2 起可选、重写）：就是 G1 这一轮评审单（9.1 第 10 条），只在移交时出现。
-   只读区是整份分析：逐节点的原因（线下组、移动端组）、整体方案、给 CTO 的话。「逐节点分析」区仅当存在不互通或分行实施节点时出现，
+   只读区是整份分析：逐节点的原因（线下组、移动端组）、逐节点的怎么线上化、补充说明（没写不显示）、给 CTO 的话。「逐节点分析」区仅当存在不互通或分行实施节点时出现，
    分两组必填：系统不互通 · 衔接结论（每处一行，胶囊带「A ← B」衔接方向）、分行实施 · 可行性结论（每个分行节点一行，琥珀底）；
    缺项精确到节点、没填齐不能通过；表决请求体可以带逐节点结论先存再表决。总体意见选填 + 表决（通过转 PMO 终审 / 退回须写原因，
    退回回 PM 分析修改重提）。PM 主动要求评估但两类对象都没有时没有逐节点区，只总体意见 + 表决。原来的「结论四格 / 技术点逐点结论 /
@@ -1169,6 +1197,29 @@ PM 负责整体推进（流程是否完整；线下节点转线上、系统不�
 - 项目简报由固定四栏并成两段：本期进展（必填）+ 备注（选填，可写下期计划、风险与阻塞、需要的支持）；旧字段接口仍接受，存量简报在展示与导出时拼进「备注」（第 10 节已同步）。
 - 新建工作项只露类型、标题与负责人，其余收进「更多选项」折叠区；默认值不变（任务、优先级中、当前阶段），编辑态不折叠。
 
+**2026-12-14 线上化方案按节点写（同日晚些时候修订，取代当天早先的「按条填写」稿）**：
+
+- 线上化方案跟着节点走：卡片③的「逐个节点写怎么线上化」给每个问题节点一行（`problemNodeRefs`，`backend/intake.go`：线下 →
+  移动端 → 不互通，按 node_key 去重，与实施方式同一份清单）——一行 = 节点胶囊 + 类别小标签 + 输入框（占位「这个节点怎么线上化？」）
+  + 总行 / 分行实施；离开输入框即保存该节点。组件在 `intake-solution.tsx` 的 `PlanRow` / `SolutionCard`，行与缺项的同口径清单在
+  `lib/intake.ts`（`planMissing` / `problemNodes`）。
+- 存储：`intake_node_plans` 加 `plan TEXT`（一句话，去首尾空白、限长同 `reason`）；读取经 `GET /api/projects/{id}/intake` 的
+  `lines[].nodes[].plan`（`NodeView.plan`），写入走 `PUT /api/projects/{id}/intake/solution` 的 `nodes[].plan`。
+- 权限与节点数据同一口径：能管理项目的（PM / CTO / 管理员 / 被交付管理项目的 BH）与推进线负责人可写；被交由的经办只能改自己
+  节点的原因，请求里带 `plan`（或 `impl`）即 403（`backend/intake_http.go`）。
+- 缺项规则（`intakeMissing`，`backend/intake_store.go`）：每个问题节点都要写一句怎么线上化，缺项提示「「节点名」怎么线上化」，
+  行上加红「还差」标与红字「还没写」（小标题已说明每个节点都要写一句），提交卡记「还差 N 项」；只不互通的节点要写方案但
+  仍然不写原因（衔接结论归 CTO）。
+- 原「整体方案」降级为选填的「补充说明」：仍按条填写（`summaryItems`：一行一件事、去首尾空白、空条丢弃、一次最多 30 条，
+  编辑器与上限数在 `intake-summary-items.tsx` 与 `lib/intake.ts`，服务端准绳在 `backend/intake_http.go`）；空态是安静的
+  「添加一条」→「再添加一条」，无草稿预填、无「重新生成草稿」、无红状态；不计入缺项。存量整段 `summary` 与旧条目原样保留为
+  补充说明（`intakeRow.items()` 在没有条目时把整段当一条返回）。
+- 推进单元：`intakePlanUnits`（`backend/progress.go`）的 `summary` 单元由「整体方案」改名「线上化方案」，任一问题节点没写方案即
+  todo；补充说明不再是一条单元。
+- 只读视图（CTO 评估、PMO 终审、只读承接页）逐节点显示「怎么线上化 …」，补充说明为空时整段隐藏；导出报告逐节点
+  「…：怎么线上化 <内容>」、「补充说明」按条列清单、没写就整段省略（`backend/intake_export.go`）；
+  `summary` 仍恒等于条目的换行拼接（`buildIntakeView` 里成对生成），两套口径不会不一致。
+
 用户明确给的：这段承接流程的六个步骤与各自的人；CTO 评估的是技术可行性；三类节点的自动诊断；三个优先级的先后。
 下面这些是实现时的设计判断，**用户没有逐条确认过**：
 
@@ -1207,7 +1258,7 @@ PM 负责整体推进（流程是否完整；线下节点转线上、系统不�
 
 | 阶段 | 单元 |
 |---|---|
-| 承接（PM 推进中） | 每个线下 / 移动端节点的原因、实施方式、整体方案、CTO 协助请求 |
+| 承接（PM 推进中） | 每个线下 / 移动端节点的原因、实施方式、线上化方案（逐节点，任一问题节点没写就是待办）、CTO 协助请求 |
 | 承接（评审中） | 技术可行性评估、等 PMO 终审、协助请求 |
 | 其余阶段 | 当前阶段的必交付物；在途且阻塞或过截止日的工作项；待决评审 |
 
@@ -1216,7 +1267,7 @@ PM 负责整体推进（流程是否完整；线下节点转线上、系统不�
 **节点原因的四种情况**：原因空且没交由 → 该主负责 PM 写；原因空且已交由 → 在等被交由的 BH（过截止日变已超期）；
 原因非空、已交由、未确认 → 等 PM 确认；原因非空且（PM 自己写的 或 已确认）→ 完成。原因被改过要重新确认。
 
-**「几天没动」**：`events` 里最近一条进展事件距今天数（白名单 `progressEventKinds`：写原因 / 实施方式 / 整体方案、确认、
+**「几天没动」**：`events` 里最近一条进展事件距今天数（白名单 `progressEventKinds`：写原因 / 线上化方案 / 实施方式、确认、
 工作项状态变化、评审提交与表决、进入阶段、加成员、协助申请与加入）。没有进展事件时从阶段进入（或项目创建）算起。
 
 **项目级状态**（严重度从高到低）：有单元过截止日 → 已超期；有阻塞 → 卡住了；「几天没动」≥ 阶段预期天数的一半
@@ -1260,6 +1311,49 @@ PM 负责整体推进（流程是否完整；线下节点转线上、系统不�
 - 「卡在谁手里」只统计别人等了这个人几天，不是个人产出。
 - 阶段模板的「预期天数」只用于算截止日和「没动静」的门槛，界面上不直接显示；后台改模板页还没有它的输入框。
 - 简报弹层与大屏面板只核对了数据与类型，没有在浏览器里逐屏走查（工作台、概览、列表、承接页走查过）。
+
+---
+
+## 23. 整体交付：PM 把项目交给 BH 管理（2026-12-14）
+
+**起因**：PM 顾不过来时，把整个项目交给项目里的一位 BH 推进——不是逐件事授权，而是整体交付：被交付的 BH 在这个项目里与 PM
+同权，PM 自己的权力原样保留，随时收回。没有接受环节，交给即生效。
+
+### 23.1 规则
+
+- 交付与收回是同一批人的动作（`caps.transfer` / `caps.takeBack`，`backend/perms.go`）：项目 PM，CTO 与管理员兜底。
+  被交付的 BH 自己不能再转交给别人（接口不认，界面对 TA 也不显示这两颗按钮）；PMO 无权交付。
+- 只能交给**这个项目里现役的 BH**（`project_members` 里 `role = handler`），不是 BH 或不在项目里 400「只能交给这个项目里的
+  BH（业务经办）」；重复交给同一个人是空操作（不记事件、不通知）；项目已结束或取消 400「项目已结束，不能再调整管理」；
+  收回没有交付过的 400「当前没有交给 BH 管理」；无权 403。
+- 端点 `POST /api/projects/{id}/manager`，请求体 `{userId}`，空串 = 收回。事务里更新 `projects.manager_id`，同一事务写事件、发通知。
+- `loadCaps` 把 `manager_id` 解析成 `caps.Manager`（见 4.2）：被交付的 BH 在这个项目里 `manage()` 为真——改计划与项目信息、
+  提交 / 撤回评审、回退阶段、写承接方案的整体字段与方案、分配 BH（`canAssign(RoleHandler)` 含 Manager）；指派 PM 仍归 PMO
+  （`assign()`）、分配 TH 仍归 CTO，均不含 Manager。
+- **自动作废**：把被交付的 BH 移出项目（`PUT /api/projects/{id}/members` 的 `remove`）时，同一事务清掉 `manager_id`，
+  `member_removed` 事件的 detail 带 `manager: true`。视图侧 `managerOf`（`intake_store.go`）同口径兜底：`manager_id` 指向的人
+  已不在项目里或不再是 BH 时按没有交付报空（`ManagerID` / `ManagerName` 为空）。`loadCaps` 本身只认 `manager_id` 不查成员表，
+  项目外的人挂不上管理权靠的是移出成员时清列这一步。
+
+### 23.2 事件、通知与界面
+
+- 新事件两种：`project_transferred`（detail：`user`、`userId` = 被交付的 BH，`by` = 交付人显示名）与 `project_taken_back`
+  （detail：`user`、`userId` = 被收回者）。时间线写成「{PM} 把项目交给 {BH} 管理」「{PM} 收回了 {BH} 的管理」
+  （`activity-tab.tsx`）。
+- 通知发给被交付 / 被收回的人本人；`dedupe_key` 带上事件类型（`manager:transferred:{project}:{user}:{时间}` /
+  `manager:taken_back:…`），同一秒内先交再收，两种通知不会互相顶掉。
+- 界面痕迹：项目页头「由 {BH} 管理」徽章（被交付的 BH 看到的是「由你代管」与一句「这个项目由 {主负责 PM} 交给你管理」）；
+  成员与阶段轨上该 BH 的名片带「代管」小徽标；流程项目卡片副标题「… · 由 {BH} 代管 · …」。入口是项目页头「交给 BH 管理」
+  （弹层只列项目里的 BH，一人一颗「交给 TA」；项目还没有 BH 时提示先去添加成员）与「收回」（再确认一次，说明对方会收到通知）。
+- 工作台：`progressInput.leadMine()`（`backend/progress.go`）把主负责 PM 手上的事也算被交付 BH 的——承接的节点原因、线上化方案
+  等「等我推进」的单元，以及「今天要做的」「需要关注」两组，都按 PM 的口径把这个项目列给 TA（前端 `iAmPM` 把
+  `can.isManager` 与 PM 并列）。
+
+### 23.3 已知限制
+
+- 后台催办（`backend/notify.go`）仍只认 PM：项目「没动静」的每日提醒、节点原因超时的第 5 天提醒都发给主负责 PM（或全体 PM），
+  不发给被交付的 BH；交付后 TA 靠站内即时通知与工作台感知，收不到这类后台催办。
+- 一次只有一位 BH 在管：再交一次即换人，旧的管理权随之消失；交付只放大该 BH 在本项目的权力，不改变谁有权交付与收回。
 
 ---
 

@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -20,6 +21,8 @@ func registerProjectRoutes(mux *http.ServeMux, st *postgresStore) {
 	// 完成核准:PMO 对完成申请的通过/退回(申请由 POST status {status:"done"} 发起)
 	mux.HandleFunc("POST /api/projects/{id}/completion", st.handleCompletionDecision)
 	mux.HandleFunc("PUT /api/projects/{id}/members", st.handleMembers)
+	// 整体交付:PM 把整个项目交给一位 BH 管理(收回传空 userId),交付后该 BH 与 PM 同权
+	mux.HandleFunc("POST /api/projects/{id}/manager", st.handleProjectManager)
 	mux.HandleFunc("POST /api/projects/{id}/stages/{seq}/enter", st.handleStageEnter)
 	mux.HandleFunc("POST /api/projects/{id}/stages/{seq}/skip", st.handleStageSkip)
 	mux.HandleFunc("GET /api/projects/{id}/events", st.handleProjectEvents)
@@ -651,6 +654,14 @@ func (s *postgresStore) handleMembers(w http.ResponseWriter, r *http.Request) {
 				pr.ID, u.ID, body.Role); err != nil {
 				return err
 			}
+			// 被整体交付的 BH 移出项目:交付随之作废,不能让项目外的人挂着管理权
+			wasManager := false
+			if body.Role == RoleHandler && pr.ManagerID == u.ID {
+				wasManager = true
+				if _, err := tx.ExecContext(ctx, `UPDATE projects SET manager_id = '' WHERE id = $1`, pr.ID); err != nil {
+					return err
+				}
+			}
 			last := false
 			if body.Role == RolePM {
 				lead, err := syncLeadTx(ctx, tx, pr.ID)
@@ -669,7 +680,7 @@ func (s *postgresStore) handleMembers(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			return addEventTx(ctx, tx, pr.ID, "member", u.ID, a, "member_removed", map[string]any{
-				"user": displayName(u), "role": roleLabel, "last": last,
+				"user": displayName(u), "role": roleLabel, "last": last, "manager": wasManager,
 			})
 		}
 		// 需求承接:PMO 要先完成初级分析,才能指派第一位 PM(管理员不受此限,可以兜底)
@@ -719,6 +730,112 @@ func (s *postgresStore) handleMembers(w http.ResponseWriter, r *http.Request) {
 		}
 		return notifyTx(ctx, tx, u.ID, "member_added", pr.ID, "", "",
 			text, "member:"+pr.ID+":"+u.ID+":"+body.Role+":"+time.Now().Format("20060102150405"))
+	})
+	if err != nil {
+		writeErr(w, r, err)
+		return
+	}
+	s.writeProject(w, r, a, pathID(r))
+}
+
+// handleProjectManager POST /api/projects/{id}/manager —— PM 把整个项目交给一位 BH 管理(收回传空 userId)。
+// 交付后该 BH 在本项目里与 PM 同权(caps.Manager);指派 PM 仍归 PMO、分配 TH 仍归 CTO,PM 自己的权力不受影响。
+// 重复交给同一个人是空操作,不记事件、不通知;收回与移出成员都会清掉交付。
+func (s *postgresStore) handleProjectManager(w http.ResponseWriter, r *http.Request) {
+	a, ok := currentActor(w, r, s)
+	if !ok {
+		return
+	}
+	var body struct {
+		UserID string `json:"userId"` // 交给谁;空串 = 收回
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "请求数据格式不正确")
+		return
+	}
+	body.UserID = strings.TrimSpace(body.UserID)
+	var target *User
+	if body.UserID != "" {
+		u, err := s.GetUserByID(body.UserID)
+		if err != nil || u == nil {
+			writeError(w, http.StatusBadRequest, "用户不存在")
+			return
+		}
+		target = u
+	}
+	err := s.withProjectLock(r.Context(), pathID(r), func(tx *sql.Tx, pr *Project, stages []ProjectStage) error {
+		ctx := r.Context()
+		c, err := loadCaps(ctx, tx, pr.ID, a)
+		if err != nil {
+			return err
+		}
+		// 权限在前:交给谁(transfer)与收回(takeBack)是同一批人(PM,CTO 与管理员兜底)
+		if body.UserID != "" {
+			if !c.transfer() {
+				return noPermission()
+			}
+		} else if !c.takeBack() {
+			return noPermission()
+		}
+		if pr.Status == ProjDone || pr.Status == ProjCancelled {
+			return badRequest("项目已结束，不能再调整管理")
+		}
+		if body.UserID != "" {
+			// 已经交给这个人了:空操作,直接成功
+			if pr.ManagerID == target.ID {
+				return nil
+			}
+			// 只能交给这个项目里现役的 BH(业务经办)
+			var one int
+			err := tx.QueryRowContext(ctx, `SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2 AND role = $3`,
+				pr.ID, target.ID, RoleHandler).Scan(&one)
+			if errors.Is(err, sql.ErrNoRows) {
+				return badRequest("只能交给这个项目里的 BH（业务经办）")
+			}
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE projects SET manager_id = $2 WHERE id = $1`, pr.ID, target.ID); err != nil {
+				return err
+			}
+			if err := addEventTx(ctx, tx, pr.ID, "project", target.ID, a, "project_transferred", map[string]any{
+				"user": displayName(target), "userId": target.ID, "by": a.name(),
+			}); err != nil {
+				return err
+			}
+			if err := notifyTx(ctx, tx, target.ID, "project_transferred", pr.ID, "", "",
+				"「"+pr.Name+"」交给你管理，由 "+a.name()+" 交给你的",
+				// 去重键带上事件类型:同一秒内先交再收,两种通知不能互相顶掉
+				"manager:transferred:"+pr.ID+":"+target.ID+":"+time.Now().Format("20060102150405")); err != nil {
+				return err
+			}
+			audit(r, "project.transfer", "project", pr.ID, "userId", target.ID)
+			return nil
+		}
+		// 收回:没有交付过就没什么可收回的
+		if pr.ManagerID == "" {
+			return badRequest("当前没有交给 BH 管理")
+		}
+		former := pr.ManagerID
+		formerName, err := userNameOfTx(ctx, tx, former)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE projects SET manager_id = '' WHERE id = $1`, pr.ID); err != nil {
+			return err
+		}
+		if err := addEventTx(ctx, tx, pr.ID, "project", former, a, "project_taken_back", map[string]any{
+			"user": formerName, "userId": former,
+		}); err != nil {
+			return err
+		}
+		if err := notifyTx(ctx, tx, former, "project_taken_back", pr.ID, "", "",
+			"「"+pr.Name+"」已由 "+a.name()+" 收回管理",
+			"manager:taken_back:"+pr.ID+":"+former+":"+time.Now().Format("20060102150405")); err != nil {
+			return err
+		}
+		audit(r, "project.take_back", "project", pr.ID, "userId", former)
+		return nil
 	})
 	if err != nil {
 		writeErr(w, r, err)

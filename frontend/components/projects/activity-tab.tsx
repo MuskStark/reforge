@@ -57,7 +57,12 @@ export function eventLine(e: ProjectEvent): { title: string; body?: string; tone
         ? { title: `正式立项：PMO 指派 ${s(d.user)} 担任${s(d.role)}${d.lead === true ? "（主负责）" : ""}`, tone: "ok" }
         : { title: `${s(d.user)} 加入项目，担任${s(d.role)}${d.lead === true ? "（主负责）" : ""}`, tone: "ok" };
     case "member_removed":
-      return { title: `${s(d.user)} 不再担任${s(d.role)}${d.last === true ? "；项目回到待指派" : ""}`, tone: "warn" };
+      return { title: `${s(d.user)} 不再担任${s(d.role)}${d.last === true ? "；项目回到待指派" : ""}${d.manager === true ? "（同时不再由 TA 管理）" : ""}`, tone: "warn" };
+    // 整体交给 BH 管理 / 收回:d.user 是被交给(或被收回)的人,交给时 d.by 是动手的 PM
+    case "project_transferred":
+      return { title: `${s(d.by) || e.actorName} 把项目交给 ${s(d.user)} 管理`, tone: "info" };
+    case "project_taken_back":
+      return { title: `${e.actorName} 收回了 ${s(d.user)} 的管理`, tone: "info" };
     case "review_submitted":
       return {
         title: `${intake ? "提交" : "提交 "}${review}（第 ${n(d.round)} 轮）`,

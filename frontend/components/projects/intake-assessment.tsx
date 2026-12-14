@@ -2,7 +2,7 @@
 
 /**
  * CTO 的技术可行性评估(「技术可行性评估」环节),2026-11-29 分析简化 v2:
- * 打开看到的是整份分析——逐节点的原因(只读)、整体方案、给 CTO 的话;存在不互通或分行实施的节点时,
+ * 打开看到的是整份分析——逐节点的原因与怎么线上化(只读)、补充说明、给 CTO 的话;存在不互通或分行实施的节点时,
  * 逐节点给结论(衔接 / 可行性,没填齐不能通过),没有时直接给总体意见并表决。结论可以先存草稿,最后表决。
  * 业务取舍由 PM 负责,最终由 PMO 终审;结论交回后由 PM 跟进实施上线。
  * 存量项目(升级前的技术点)仍按旧规则逐点下结论,沿用上一轮的入口保留。
@@ -14,10 +14,11 @@ import { toast } from "sonner";
 import { authFetch, type SessionUser } from "@/lib/auth";
 import type { AnalysisKind, IntakePoint, IntakeView, NodeRef, ProjectView, Verdict } from "@/lib/types";
 import { MODE_LABEL, VERDICT_LABEL, VERDICT_NOTE_HINT } from "@/lib/labels";
-import { analysisDraftsFrom, analysisKey, analysisProblems, analysisTargets, carryPrevious, draftProblems, draftsClean, draftsFrom, nodeMeta, nodeLabel, type VerdictDraft } from "@/lib/intake";
+import { analysisDraftsFrom, analysisKey, analysisProblems, analysisTargets, carryPrevious, draftProblems, draftsClean, draftsFrom, nodeMeta, nodeLabel, nodePlanOf, type VerdictDraft } from "@/lib/intake";
 import { useAction } from "@/components/projects/intake-action";
 import { ReasonsReadonly } from "@/components/projects/intake-solution";
 import { AssessmentLines, PointList } from "@/components/projects/intake-solution";
+import { SummaryItems } from "@/components/projects/intake-summary-items";
 import { Dialog, DialogActions, DialogHeader, Field } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
@@ -113,7 +114,7 @@ export function IntakeAssessment({ v, project, me, onSaved }: { v: IntakeView; p
 
   return (
     <div className="grid gap-4">
-      {/* PM 交付的分析:逐节点原因(只读)+ 整体方案 + 给 CTO 的话 */}
+      {/* PM 交付的分析:逐节点原因与怎么线上化(只读)+ 补充说明 + 给 CTO 的话 */}
       <section className="glass-card p-5">
         <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
           {v.gate || "技术可行性评估"}
@@ -129,16 +130,24 @@ export function IntakeAssessment({ v, project, me, onSaved }: { v: IntakeView; p
         <div className="mt-3">
           <ReasonsReadonly v={v} />
         </div>
-        <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-[13px]">
-          <dt className="shrink-0 text-[color:var(--ink-2)]">线上化方案</dt>
-          <dd className="whitespace-pre-wrap text-neutral-900">{v.summary || "—"}</dd>
-          {project.review?.summary && (
-            <>
-              <dt className="shrink-0 text-[color:var(--ink-2)]">PM 给 CTO 的话</dt>
-              <dd className="whitespace-pre-wrap text-neutral-900">{project.review.summary}</dd>
-            </>
-          )}
-        </dl>
+        {(v.summaryItems.some((s) => s.trim()) || project.review?.summary) && (
+          <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-[13px]">
+            {v.summaryItems.some((s) => s.trim()) && (
+              <>
+                <dt className="shrink-0 text-[color:var(--ink-2)]">补充说明</dt>
+                <dd className="text-neutral-900">
+                  <SummaryItems items={v.summaryItems} />
+                </dd>
+              </>
+            )}
+            {project.review?.summary && (
+              <>
+                <dt className="shrink-0 text-[color:var(--ink-2)]">PM 给 CTO 的话</dt>
+                <dd className="whitespace-pre-wrap text-neutral-900">{project.review.summary}</dd>
+              </>
+            )}
+          </dl>
+        )}
       </section>
 
       {/* 逐节点分析:只在不互通或分行实施节点存在时出现 */}
@@ -372,6 +381,11 @@ function NodeAnalysisGroup({
                   </span>
                 ))}
               </div>
+              {/* PM 写的「这个节点怎么线上化」:评估人先看方案再下结论 */}
+              <p className="mt-1.5 flex flex-wrap gap-x-2 text-[12.5px] leading-relaxed">
+                <span className="shrink-0 font-medium text-[color:var(--tint-deep)]">怎么线上化</span>
+                <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-neutral-900">{(nodePlanOf(v, n.key)?.plan ?? "").trim() || "—"}</span>
+              </p>
               {canAssess ? (
                 <Textarea
                   aria-label={`「${nodeLabel(n)}」的${branch ? "可行性结论" : "衔接结论"}`}

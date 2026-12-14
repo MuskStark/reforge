@@ -80,7 +80,7 @@ func TestProgressNodeStates(t *testing.T) {
 	if u.DueDate != "2026-12-11" {
 		t.Fatalf("没设节点截止日应按阶段截止日: %+v", u)
 	}
-	// 同样该 PM 写的还有实施方式与整体方案
+	// 同样该 PM 写的还有实施方式与线上化方案
 	if p.Todo != 3 || p.Mine != 3 {
 		t.Fatalf("计数不符: todo=%d mine=%d", p.Todo, p.Mine)
 	}
@@ -163,6 +163,30 @@ func TestProgressNodeStates(t *testing.T) {
 	}
 }
 
+// 整体交付:项目交给某位 BH 管理后,主负责 PM 手上的单元(还没交由的节点、实施方式与线上化方案)也归这位 BH
+func TestProgressManagerMine(t *testing.T) {
+	pr, in := progFixture()
+	in.ManagerID = "bh"
+	in.Caps = caps{Manager: true}
+	in.MeID = "bh"
+	p := computeProgress(pr, actor{ID: "bh", JobRole: RoleHandler}, in)
+	u := findUnit(t, p, "node:offline:m:2:n1")
+	if !u.Mine || u.Action != "write" {
+		t.Fatalf("交付的 BH 看 PM 手上的单元应是去写: %+v", u)
+	}
+	// 同样归他的还有实施方式与线上化方案
+	if p.Mine != 3 {
+		t.Fatalf("交付的 BH 应看到 3 个自己的单元,得到 %d", p.Mine)
+	}
+	// 交付记录指向的人不在了(loadProgressInput 校验成员时会清掉):不视作自己的事
+	in.ManagerID = ""
+	p = computeProgress(pr, actor{ID: "bh", JobRole: RoleHandler}, in)
+	u = findUnit(t, p, "node:offline:m:2:n1")
+	if u.Mine || u.Action != "" {
+		t.Fatalf("没有交付时 BH 不该被标成负责人: %+v", u)
+	}
+}
+
 // ---- 「没动静」的门槛(ceil(预期天数 / 2)) ----
 
 func TestProgressStallThreshold(t *testing.T) {
@@ -188,8 +212,7 @@ func TestProgressStallThreshold(t *testing.T) {
 	}
 	// 已经交出去在等的单元不参与「没动静」:只剩这一条在等时,项目级按 wait 说
 	pr, in = progFixture()
-	in.Plans["m:2:n1"] = NodePlan{AssigneeID: "bh", AssignedAt: progTime("2026-12-02 09:00"), Impl: ImplHQ}
-	in.Row = intakeRow{Summary: "全部线上化"}
+	in.Plans["m:2:n1"] = NodePlan{AssigneeID: "bh", AssignedAt: progTime("2026-12-02 09:00"), Impl: ImplHQ, Plan: "影像化归档"}
 	p = computeProgress(pr, actor{ID: "pm"}, in)
 	if u := findUnit(t, p, "node:offline:m:2:n1"); u.State != ProgWait {
 		t.Fatalf("在等的单元不应变 stall: %+v", u)
@@ -300,7 +323,7 @@ func TestProgressReasonPhrases(t *testing.T) {
 
 func TestProgressUnitOrdering(t *testing.T) {
 	pr, in := progFixture()
-	// 承接阶段:一个 late(交由过截止日)、一个 wait、一个 done,加上没写的实施方式与整体方案
+	// 承接阶段:一个 late(交由过截止日)、一个 wait、一个 done,加上没写的实施方式与线上化方案
 	in.AsIs = []Step{{ID: "n1", Name: "节点一", Mode: "offline"}, {ID: "n2", Name: "节点二", Mode: "offline"}, {ID: "n3", Name: "节点三", Mode: "offline"}}
 	in.Plans["m:2:n1"] = NodePlan{AssigneeID: "bh", AssignedAt: progTime("2026-12-01 09:00"), DueDate: "2026-12-05"}
 	in.Plans["m:2:n2"] = NodePlan{AssigneeID: "bh", AssignedAt: progTime("2026-12-08 09:00")}
@@ -393,7 +416,7 @@ func TestProgressDateHelpers(t *testing.T) {
 	}
 }
 
-// ---- 协助 / 终审 / 评审 / 实施方式与整体方案单元 ----
+// ---- 协助 / 终审 / 评审 / 实施方式与线上化方案单元 ----
 
 func TestProgressOtherUnits(t *testing.T) {
 	// CTO 协助:已申请、没人加入 → wait,owner 置空但显示 CTO,标题带事项(截断 20 字)
@@ -432,20 +455,28 @@ func TestProgressOtherUnits(t *testing.T) {
 		t.Fatalf("经办关卡的评审单元不符: %+v", u)
 	}
 
-	// 实施方式与整体方案:没有问题节点时实施方式完成、整体方案照旧看有没有写
+	// 实施方式与线上化方案:没有问题节点时两条都完成
 	pr, in = progFixture()
 	in.AsIs = nil
 	p = computeProgress(pr, actor{ID: "pm"}, in)
 	if u := findUnit(t, p, "impl"); !u.Done {
 		t.Fatalf("没有问题节点时实施方式应完成: %+v", u)
 	}
-	if u := findUnit(t, p, "summary"); u.State != ProgTodo {
-		t.Fatalf("整体方案没写应为 todo: %+v", u)
+	if u := findUnit(t, p, "summary"); !u.Done {
+		t.Fatalf("没有问题节点时线上化方案应完成: %+v", u)
 	}
-	in.Row = intakeRow{Summary: "全部线上化"}
+	// 有问题节点但没写线上化方案:todo,该主负责 PM 写
+	pr, in = progFixture()
+	p = computeProgress(pr, actor{ID: "pm"}, in)
+	if u := findUnit(t, p, "summary"); u.State != ProgTodo || u.OwnerID != "pm" || u.Title != "线上化方案" || !u.Mine {
+		t.Fatalf("线上化方案没写应为 todo: %+v", u)
+	}
+	// 每个问题节点都写了线上化方案:完成(与实施方式一样按节点判断,补充说明不在单元里)
+	pr, in = progFixture()
+	in.Plans["m:2:n1"] = NodePlan{Plan: "影像化归档"}
 	p = computeProgress(pr, actor{ID: "pm"}, in)
 	if u := findUnit(t, p, "summary"); !u.Done {
-		t.Fatalf("整体方案写了应完成: %+v", u)
+		t.Fatalf("线上化方案写了应完成: %+v", u)
 	}
 	// 有问题节点但没选实施方式:todo
 	pr, in = progFixture()

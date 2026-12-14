@@ -10,7 +10,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Braces, ChevronDown, ClipboardList, Download, Eye, FileSignature, FileText, GitCompareArrows, History, Pencil, Route, UserCog, Users } from "lucide-react";
+import { Braces, ChevronDown, ClipboardList, Download, Eye, FileSignature, FileText, GitCompareArrows, History, Pencil, Route, Undo2, UserCog, Users } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, authFetchBlob, saveBlob, type SessionUser } from "@/lib/auth";
 import type { FlowProcess, ProgressUnit, ProjectComment, ProjectView, UserDir, WorkItem } from "@/lib/types";
@@ -22,7 +22,7 @@ import { OVERALL_MODE_LABEL, countersignMode } from "@/lib/step-checks";
 import { AppShell, PageHead, StateLine } from "@/components/shell/app-shell";
 import { ActionGuideCard } from "@/components/projects/action-guide";
 import { guideFor } from "@/lib/action-guide";
-import { MemberRow, StageRail, PendingOnBadge } from "@/components/projects/stage-rail";
+import { Avatar, MemberRow, StageRail, PendingOnBadge } from "@/components/projects/stage-rail";
 import { MembersDialog, canAssignMembers } from "@/components/projects/members-dialog";
 import { PlanTab } from "@/components/projects/plan-tab";
 import { ReviewTab } from "@/components/projects/review-tab";
@@ -99,6 +99,10 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
   const [statusAsk, setStatusAsk] = useState<"on_hold" | "active" | "done" | "cancelled" | null>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  /** 「交给 BH 管理」弹层与「收回」确认;managerBusy 挡住连点 */
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [takeBackAsk, setTakeBackAsk] = useState(false);
+  const [managerBusy, setManagerBusy] = useState(false);
   /** 提交人(无岗位)从行动卡点「修改需求」打开的改单弹层 */
   const [editSubmission, setEditSubmission] = useState<FlowProcess | null>(null);
 
@@ -182,6 +186,25 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
       toast.error("操作失败", { description: e instanceof Error && e.message !== "UNAUTHORIZED" ? e.message : "请重试" });
     } finally {
       setBusy(false);
+    }
+  };
+
+  // 把整个项目交给一位 BH 管理(收回传空 userId);接口返回最新项目视图,替换本地状态即可
+  const setManager = async (userId: string, name: string) => {
+    setManagerBusy(true);
+    try {
+      const p = await authFetch<ProjectView>(`/api/projects/${id}/manager`, {
+        method: "POST",
+        body: JSON.stringify({ userId }),
+      });
+      setProject(p);
+      toast.success(userId ? `已交给 ${name} 管理` : "已收回");
+      setTransferOpen(false);
+      setTakeBackAsk(false);
+    } catch (e) {
+      toast.error("操作失败", { description: e instanceof Error && e.message !== "UNAUTHORIZED" ? e.message : "请重试" });
+    } finally {
+      setManagerBusy(false);
     }
   };
 
@@ -275,6 +298,17 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
             <UserCog className="h-4 w-4" /> 成员
           </button>
         )}
+        {/* 交给 BH 管理 / 收回:项目 PM(CTO 与管理员兜底)的动作;被交给的 BH 自己不显示这两颗 */}
+        {project.can.transfer && project.status === "active" && !project.managerId && project.hasPm && !project.can.isManager && (
+          <button type="button" onClick={() => setTransferOpen(true)} className="btn btn-glass !h-10">
+            <Users className="h-4 w-4" /> 交给 BH 管理
+          </button>
+        )}
+        {project.can.takeBack && project.status === "active" && project.managerId && !project.can.isManager && (
+          <button type="button" onClick={() => setTakeBackAsk(true)} className="btn btn-glass !h-10">
+            <Undo2 className="h-4 w-4" /> 收回
+          </button>
+        )}
         {canEditFlow && (
           <button
             type="button"
@@ -321,6 +355,16 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
         {project.status === "active" && <PendingOnBadge on={project.pendingOn} />}
         {project.status === "active" && <span className={cn(healthClass(project.health), "!h-[24px]")}>健康度 · {HEALTH_LABEL[project.health]}</span>}
         <span className={cn(priorityClass(project.priority), "!h-[24px]")}>优先级 {PRIORITY_LABEL[project.priority]}</span>
+        {/* 整体交给 BH 管理中;被交到的 BH 看到的是对自己的说法 */}
+        {project.managerId && (
+          <span className="badge !h-[24px]" title="整个项目交给这位 BH 管理，TA 在这个项目里与 PM 同权">
+            {project.can.isManager ? "由你代管" : `由 ${project.managerName || "BH"} 管理`}
+          </span>
+        )}
+        {/* 被交给管理的 BH:进来就知道这是谁交给自己的 */}
+        {project.can.isManager && (
+          <span className="badge badge-plain !h-[24px]">这个项目由 {project.leadPmName || "PM"} 交给你管理</span>
+        )}
         {/* 提交人:谁填的这条流程。存量数据解析不出账号时,只能退回表单里填的申报人,如实标成「申报人」 */}
         {project.createdByName ? (
           <span className="badge !h-[24px]" title="提交这条流程的人">
@@ -409,6 +453,87 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
               className={cn("btn", statusAsk === "done" || statusAsk === "active" ? "btn-primary" : "btn-glass")}
             >
               {{ on_hold: "搁置", active: "恢复", done: project.can.assign ? "标记完成" : "提交申请", cancelled: "确认取消" }[statusAsk]}
+            </button>
+          </DialogActions>
+        </Dialog>
+      )}
+
+      {/* 交给 BH 管理:只列这个项目里的 BH,一人一颗「交给 TA」 */}
+      {transferOpen && (
+        <Dialog onClose={() => setTransferOpen(false)} labelledBy="transfer-title" className="max-w-[480px]">
+          <DialogHeader
+            id="transfer-title"
+            title="交给 BH 管理"
+            subtitle="交给谁，谁就能像 PM 一样推进这个项目：排任务、提交评审、写简报。你随时可以收回。"
+            onClose={() => setTransferOpen(false)}
+          />
+          {(() => {
+            const handlers = project.members.filter((m) => m.role === "handler");
+            if (handlers.length === 0) {
+              return (
+                <>
+                  <p className="mt-4 text-[13px] leading-relaxed text-[color:var(--ink-2)]">这个项目还没有 BH，先添加一位 BH 再交给 TA 管理。</p>
+                  <DialogActions>
+                    <button type="button" onClick={() => setTransferOpen(false)} className="btn btn-glass">
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTransferOpen(false);
+                        setMembersOpen(true);
+                      }}
+                      className="btn btn-primary"
+                    >
+                      <UserCog className="h-4 w-4" /> 去添加成员
+                    </button>
+                  </DialogActions>
+                </>
+              );
+            }
+            return (
+              <div className="mt-4 grid gap-1.5">
+                {handlers.map((m) => (
+                  <div
+                    key={m.userId}
+                    className="flex items-center gap-3 rounded-2xl bg-white/55 px-3.5 py-2.5 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]"
+                  >
+                    <Avatar name={m.displayName} size={30} />
+                    <span className="min-w-0 flex-1">
+                      <b className="block truncate text-[14px] font-semibold text-neutral-900">{m.displayName}</b>
+                      <span className="text-xs text-[color:var(--ink-2)]">BH · 业务经办</span>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={managerBusy}
+                      onClick={() => void setManager(m.userId, m.displayName)}
+                      className="btn btn-primary !h-9 shrink-0 !px-4 text-[13px] disabled:opacity-50"
+                    >
+                      交给 TA
+                    </button>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+        </Dialog>
+      )}
+
+      {/* 收回:再确认一次,被收回的人会收到通知 */}
+      {takeBackAsk && project.managerId && (
+        <Dialog onClose={() => setTakeBackAsk(false)} labelledBy="takeback-title" className="max-w-[440px]">
+          <DialogHeader
+            id="takeback-title"
+            title="收回"
+            subtitle={`收回后，${project.managerName || "TA"} 就不能再替你管理这个项目。TA 会收到通知。`}
+            onClose={() => setTakeBackAsk(false)}
+          />
+          <DialogActions>
+            <button type="button" onClick={() => setTakeBackAsk(false)} className="btn btn-glass">
+              取消
+            </button>
+            <button type="button" disabled={managerBusy} onClick={() => void setManager("", "")} className="btn btn-primary">
+              确认收回
             </button>
           </DialogActions>
         </Dialog>
@@ -1069,7 +1194,7 @@ function OverviewTab({ ctx, onStatus }: { ctx: DetailCtx; onStatus: (s: "on_hold
           </h2>
           <ul className="mt-3 space-y-2.5 text-[13px]">
             <MemberRow label="PM" full="项目经理" people={pms} leadId={project.leadPmId} hint={pms.length ? "" : project.intake && !project.intake.triageDone ? "待 PMO 初级分析后指派" : "未指派"} warn />
-            <MemberRow label="BH" full="业务经办" people={handlers} hint={handlers.length ? "" : "尚未添加"} />
+            <MemberRow label="BH" full="业务经办" people={handlers} managerId={project.managerId || undefined} hint={handlers.length ? "" : "尚未添加"} />
             {devs.length > 0 && <MemberRow label="TH" full="科技经办" people={devs} />}
             {viewers.length > 0 && <MemberRow label="PMO" full="项目管理办公室" people={viewers} />}
             <MemberRow label="CTO" full="首席技术官" people={ctos.map((u) => ({ userId: u.id, username: u.username, displayName: u.displayName, role: "pm" as const }))} hint={ctos.length ? "" : "未设置"} />

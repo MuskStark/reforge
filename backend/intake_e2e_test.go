@@ -16,24 +16,48 @@ func (e *env) intake(token, pid string) map[string]any {
 	return e.must(token, "GET", "/api/projects/"+pid+"/intake", nil)
 }
 
-// fillIntake 把承接方案填到可以提交:流程完整性确认「结构完整」、写整体线上化方案,并给每个线下与
-// 移动端节点各写一条原因(逐节点)。测试流程(processPayload / travelPayload)三类节点都有,
-// 不互通的节点按规则不写原因。全总行实施;要测分行实施的用例自己再改 impl。
+// fillIntake 把承接方案填到可以提交:流程完整性确认「结构完整」、写一条补充说明,给每个线下与
+// 移动端节点各写一条原因与线上化方案(逐节点),只不互通的节点再补一条线上化方案(它不用写原因)。
+// 测试流程(processPayload / travelPayload)三类节点都有。全总行实施;要测分行实施的用例自己再改 impl。
 func (e *env) fillIntake(pm, pid string) {
 	e.t.Helper()
 	v := e.intake(pm, pid)
-	nodes := []map[string]any{}
-	for _, raw := range dig(v, "lines").([]any) {
-		line := dig(raw, "key").(string)
-		if line != LineOffline && line != LineMobile {
-			continue
+	nodesOf := func(line string) []map[string]any {
+		out := []map[string]any{}
+		for _, raw := range dig(v, "lines").([]any) {
+			if dig(raw, "key").(string) != line {
+				continue
+			}
+			for _, nd := range dig(raw, "nodes").([]any) {
+				out = append(out, nd.(map[string]any))
+			}
 		}
-		for _, nd := range dig(raw, "nodes").([]any) {
+		return out
+	}
+	seen := map[string]bool{}
+	nodes := []map[string]any{}
+	for _, line := range []string{LineOffline, LineMobile} {
+		for _, nd := range nodesOf(line) {
+			key := dig(nd, "key").(string)
+			seen[key] = true
+			name := dig(nd, "name").(string)
 			nodes = append(nodes, map[string]any{
-				"key": dig(nd, "key"), "line": line,
-				"reason": "「" + dig(nd, "name").(string) + "」仍是老办法的原因",
+				"key": key, "line": line,
+				"reason": "「" + name + "」仍是老办法的原因",
+				"plan":   "「" + name + "」改为线上办理并接入移动端",
 			})
 		}
+	}
+	for _, nd := range nodesOf(LineInterop) { // 只不互通的节点(双计入的上面已写过):补线上化方案
+		key := dig(nd, "key").(string)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		nodes = append(nodes, map[string]any{
+			"key": key, "line": LineInterop,
+			"plan": "「" + dig(nd, "name").(string) + "」改为线上办理并接入移动端",
+		})
 	}
 	e.must(pm, "PUT", "/api/projects/"+pid+"/intake/solution", map[string]any{
 		"completeness": Complete, "completenessNote": "退回路径已补全",
@@ -188,12 +212,16 @@ func TestIntakeDiagnosisThroughAPI(t *testing.T) {
 			t.Fatalf("%s 应为数组: %#v", key, v[key])
 		}
 	}
-	// 提交评估前的缺项(2026-11-29 分析简化 v2):完整性、每个线下与移动端节点的原因(逐节点,精确到
-	// 节点;不互通的行程预订按移动端计)、整体方案、价值与复杂度
+	// 提交评估前的缺项(2026-12-14 线上化方案按节点写):完整性、每个线下与移动端节点的原因(逐节点,
+	// 精确到节点;不互通的行程预订按移动端计)、每个问题节点怎么线上化(线下 → 移动端 → 不互通去重)、
+	// 价值与复杂度;补充说明可选,不再出现
 	want := []string{"还没确认流程是否完整",
 		"「发票粘贴与签字」的原因", "「部门预算审核」的原因", "「纸质凭证归档」的原因",
 		"「行程预订」的原因", "「借款申请」的原因", "「报销单填写」的原因", "「财务复核」的原因",
-		"还没写整体线上化方案", "还没评估改造价值", "还没评估复杂度"}
+		"「发票粘贴与签字」怎么线上化", "「部门预算审核」怎么线上化", "「纸质凭证归档」怎么线上化",
+		"「行程预订」怎么线上化", "「借款申请」怎么线上化", "「报销单填写」怎么线上化", "「财务复核」怎么线上化",
+		"「付款结果回写」怎么线上化",
+		"还没评估改造价值", "还没评估复杂度"}
 	if missing := v["missing"].([]any); len(missing) != len(want) {
 		t.Fatalf("缺项: %v", missing)
 	} else {

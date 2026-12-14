@@ -4,7 +4,7 @@
  * PM 的承接方案(「PM 按优先级推进」环节),按四个问题走(2026-11-29 分析简化 v2):
  *   ① 流程是否完整——结构完整 / 有缺口;有缺口时「去补全」直达流程定义编辑,回来确认「结构完整」
  *   ② 原因分析——线下组、移动端组逐节点各写一条原因(不合并),可按节点交由一位 BH;不互通的节点不写原因
- *   ③ 线上化方案——逐节点选总行 / 分行实施(选分行的必须移交 CTO)+ 整体方案
+ *   ③ 线上化方案——逐节点写一句「怎么线上化」并选总行 / 分行实施(选分行的必须移交 CTO);下方补充说明选填
  *   ④ 技术支持——无不互通且无分行实施时自选,否则锁定「必须移交 CTO」
  * 旧的三条推进线 / 节点三态标注 / 技术点与批量标注退场;存量数据收进「历史承接记录」折叠区。
  * PM / CTO / 管理员能改全部;被交由的经办只能改自己节点的原因。申请 CTO 协助的入口在右栏团队卡片(intake-support.tsx)。
@@ -14,12 +14,13 @@ import { useEffect, useState } from "react";
 import { FileSignature, PencilLine } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, type SessionUser } from "@/lib/auth";
-import type { FlowProcess, IntakeAssessment, IntakeLineKey, IntakePoint, IntakeView, ProjectView, Verdict } from "@/lib/types";
+import type { FlowProcess, IntakeAssessment, IntakePoint, IntakeView, ProjectView, Verdict } from "@/lib/types";
 import { VERDICT_LABEL, fmtDateTime, isPastDay, mdDate, verdictClass } from "@/lib/labels";
-import { ctoDemand, completenessText, nodePlanOf, problemNodes, reasonRows, summaryTemplate } from "@/lib/intake";
+import { ctoDemand, completenessText, nodePlanOf, problemNodes, reasonRows } from "@/lib/intake";
 import { focusAnchor } from "@/lib/form-focus";
 import { NodeChip, lineMeta } from "@/components/projects/intake-bits";
 import { putSolution, useAction } from "@/components/projects/intake-action";
+import { SummaryItems, SummaryItemsEditor } from "@/components/projects/intake-summary-items";
 import { EditProcessModal } from "@/components/followup/edit-process-modal";
 import { Dialog, DialogActions, DialogHeader, Field } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
@@ -110,8 +111,8 @@ export function IntakeSolution({
           ) : (
             <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--ink-2)]">
               {demand.locked
-                ? "流程完整性、逐节点的原因与整体方案都已就绪；提交后移交 CTO 逐节点分析，结论交回并由 PMO 终审通过后才进入下一阶段。"
-                : "流程完整性、逐节点的原因与整体方案都已就绪；不需要技术支持时提交后直接等 PMO 终审。"}
+                ? "流程完整性、逐节点的原因与每个节点的线上化方案都已就绪；提交后移交 CTO 逐节点分析，结论交回并由 PMO 终审通过后才进入下一阶段。"
+                : "流程完整性、逐节点的原因与每个节点的线上化方案都已就绪；不需要技术支持时提交后直接等 PMO 终审。"}
             </p>
           )}
           <div className="mt-3.5 flex flex-wrap items-center gap-2.5">
@@ -394,63 +395,31 @@ function ReasonRow({
   );
 }
 
-/** ③ 线上化方案:全部问题节点按 node_key 去重后逐行选总行 / 分行(选分行琥珀高亮),下方整体方案 */
+/** ③ 线上化方案:全部问题节点按 node_key 去重后逐行写一句「怎么线上化」+ 选总行 / 分行(选分行琥珀高亮);
+ *  下方补充说明选填,按条填写(一行一件事)。方案与实施方式是节点属性,同一节点跨线只算一行 */
 function SolutionCard({ v, projectId, onSaved }: { v: IntakeView; projectId: string; onSaved: () => Promise<void> }) {
   const rows = problemNodes(v);
-  const draft = summaryTemplate(v);
-  // 整体方案为空时按诊断数字预填一句模板(只在为空时填,不覆盖已写内容);清空后可用「重新生成草稿」
-  const [summary, setSummary] = useState(() => (v.summary.trim() ? v.summary : draft));
-  const { busy, run } = useAction(onSaved);
   const demand = ctoDemand(v);
-  const saveSummary = () => {
-    if (summary !== v.summary) void run("保存失败", () => putSolution(projectId, { summary }), "已保存整体方案");
-  };
-  const setImpl = (key: string, line: IntakeLineKey, impl: "hq" | "branch") =>
-    run("保存失败", () => putSolution(projectId, { nodes: [{ key, line, impl }] }), impl === "branch" ? "已选分行实施：提交后必须移交 CTO" : undefined);
+  // 这张卡只在 v.can.edit 时渲染(见 IntakeSolution):能看到就能写,与服务端「管理者或推进线负责人」的校验对齐
+  const canWrite = v.can.edit;
   return (
     <section className="glass-card p-5">
       <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
         <span className="grid size-[22px] place-items-center rounded-full bg-[color:var(--tint-soft)] text-[13px] font-bold text-[color:var(--tint-deep)]">③</span>
         线上化方案
-        <span className="badge badge-plain !h-[20px] text-[11px]">实施方式 ＋ 整体方案</span>
+        <span className="badge badge-plain !h-[20px] text-[11px]">实施方式 ＋ 怎么线上化</span>
       </h2>
 
       <div className="mt-3.5">
         <p className="flex flex-wrap items-baseline gap-2 text-[13px] font-semibold text-neutral-900">
-          实施方式
-          <span className="text-[11px] font-normal text-[color:var(--ink-3)]">每个问题节点选一处落地:总行统一实施,或分行各自实施</span>
+          逐个节点写怎么线上化
+          <span className="text-[11px] font-normal text-[color:var(--red-deep)]">*</span>
+          <span className="text-[11px] font-normal text-[color:var(--ink-3)]">每个节点选一处落地（总行 / 分行），并写一句它怎么线上化</span>
         </p>
         <div className="mt-1.5 grid gap-1.5">
-          {rows.map((r) => {
-            const impl = nodePlanOf(v, r.node.key)?.impl === "branch" ? "branch" : "hq";
-            const primary = r.cats[0];
-            return (
-              <div
-                key={r.node.key}
-                className={cn(
-                  "flex flex-wrap items-center gap-2 rounded-xl px-2 py-1.5",
-                  impl === "branch"
-                    ? "bg-[color:var(--amber-soft)] shadow-[inset_0_0_0_0.5px_rgba(255,149,0,0.3)]"
-                    : "bg-white/45",
-                )}
-              >
-                <NodeChip node={r.node} line={primary} />
-                {r.cats.map((c) => (
-                  <span key={c} className="badge !h-[19px] text-[10.5px]" style={{ background: lineMeta(c).soft, color: lineMeta(c).deep }}>
-                    {c === "offline" ? "线下" : c === "mobile" ? "移动端" : "不互通"}
-                  </span>
-                ))}
-                <div className="seg seg-mini ml-auto" role="group" aria-label={`「${r.node.name}」的实施方式`}>
-                  <button type="button" disabled={busy} className={cn(impl === "hq" && "on")} onClick={() => void setImpl(r.node.key, primary, "hq")}>
-                    总行实施
-                  </button>
-                  <button type="button" disabled={busy} className={cn(impl === "branch" && "on")} onClick={() => void setImpl(r.node.key, primary, "branch")}>
-                    分行实施
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+          {rows.map((r) => (
+            <PlanRow key={r.node.key} v={v} projectId={projectId} row={r} canWrite={canWrite} onSaved={onSaved} />
+          ))}
         </div>
         <p className="mt-2 flex items-start gap-2 rounded-2xl bg-white/55 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[color:var(--ink-2)] shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
           <span className="shrink-0 text-[color:var(--amber)]">ⓘ</span>
@@ -475,23 +444,83 @@ function SolutionCard({ v, projectId, onSaved }: { v: IntakeView; projectId: str
       </div>
 
       <div className="mt-3.5">
-        <Field label="整个流程怎么实现线上化与移动化" required hint="整体方案;为空时按诊断数字预填一句模板,可改可清空">
-          <Textarea
-            aria-label="整体线上化方案"
-            value={summary}
-            onChange={(e) => setSummary(e.target.value)}
-            onBlur={saveSummary}
-            placeholder="如：将 3 个线下节点改为影像上传＋电子签名并线上归档;报销填写与财务复核接入移动待办"
-            className="min-h-[76px] !text-[13px]"
-          />
+        <Field label="补充说明" hint="选填；有上面写不下的整体想法再写，一条一件事">
+          <SummaryItemsEditor v={v} projectId={projectId} onSaved={onSaved} />
         </Field>
-        {summary.trim() === "" && draft && (
-          <button type="button" onClick={() => setSummary(draft)} className="mt-1 text-xs font-medium text-[color:var(--tint)] hover:underline">
-            重新生成草稿
-          </button>
-        )}
       </div>
     </section>
+  );
+}
+
+/** 一行方案:节点胶囊 + 类别 + 「这个节点怎么线上化」一句话 + 总行 / 分行(分行琥珀高亮,交由 CTO 分析)。
+ *  服务端说这个节点还缺方案时(v.missing 里的「节点名」怎么线上化),行上加红「还差」标,输入框下给一句提示。
+ *  1280 视口下本栏内容宽只有 ~524px(580 栏 − 卡片 40 − 行内边距 16),所以这里比原因行更紧:
+ *  类别与「还差」标 !px-2、总行/分行按钮 !px-2 !text-[12px](只动本行,不改全局 .seg/.seg-mini),
+ *  输入框在 xl 起把最小宽收到 120px(手机仍 160px、单独占一行);常见 1–2 个类别 ± 「还差」都能单行放下 */
+function PlanRow({
+  v,
+  projectId,
+  row,
+  canWrite,
+  onSaved,
+}: {
+  v: IntakeView;
+  projectId: string;
+  row: ReturnType<typeof problemNodes>[number];
+  canWrite: boolean;
+  onSaved: () => Promise<void>;
+}) {
+  const primary = row.cats[0];
+  const impl = nodePlanOf(v, row.node.key)?.impl === "branch" ? "branch" : "hq";
+  const [plan, setPlan] = useState(nodePlanOf(v, row.node.key)?.plan ?? "");
+  const { busy, run } = useAction(onSaved);
+  const missing = v.missing.includes(`「${row.node.name}」怎么线上化`);
+  const setImpl = (next: "hq" | "branch") =>
+    run("保存失败", () => putSolution(projectId, { nodes: [{ key: row.node.key, line: primary, impl: next }] }), next === "branch" ? "已选分行实施：提交后必须移交 CTO" : undefined);
+  const savePlan = () => {
+    if (canWrite && plan !== (nodePlanOf(v, row.node.key)?.plan ?? "")) {
+      void run("保存失败", () => putSolution(projectId, { nodes: [{ key: row.node.key, line: primary, plan }] }));
+    }
+  };
+  return (
+    <div
+      className={cn(
+        // gap-1.5(不是原因行的 gap-2):1280 视口下本栏只有 ~580px,加上 360px 右栏后一行放不下就要换行
+        "flex flex-wrap items-center gap-1.5 rounded-xl px-2 py-1.5",
+        impl === "branch"
+          ? "bg-[color:var(--amber-soft)] shadow-[inset_0_0_0_0.5px_rgba(255,149,0,0.3)]"
+          : "bg-white/45",
+      )}
+    >
+      <NodeChip node={row.node} line={primary} />
+      {row.cats.map((c) => (
+        <span key={c} className="badge shrink-0 !h-[19px] !px-2 text-[10.5px]" style={{ background: lineMeta(c).soft, color: lineMeta(c).deep }}>
+          {c === "offline" ? "线下" : c === "mobile" ? "移动端" : "不互通"}
+        </span>
+      ))}
+      {missing && <span className="badge badge-warn shrink-0 !h-[19px] !px-2 text-[10.5px]">还差</span>}
+      <div className="min-w-[160px] flex-1 xl:min-w-[120px]">
+        <input
+          value={plan}
+          readOnly={!canWrite}
+          disabled={busy}
+          onChange={(e) => setPlan(e.target.value)}
+          onBlur={savePlan}
+          placeholder={canWrite ? "这个节点怎么线上化？" : "由 PM 或推进线负责人填写"}
+          aria-label={`「${row.node.name}」怎么线上化`}
+          className="field !h-8 w-full !px-2.5 !text-[12.5px]"
+        />
+        {missing && <p className="mt-1 truncate px-1 text-[11px] leading-relaxed text-[color:var(--red-deep)]">还没写</p>}
+      </div>
+      <div className="seg seg-mini ml-auto shrink-0" role="group" aria-label={`「${row.node.name}」的实施方式`}>
+        <button type="button" disabled={busy} className={cn("!px-2 !text-[12px]", impl === "hq" && "on")} onClick={() => void setImpl("hq")}>
+          总行实施
+        </button>
+        <button type="button" disabled={busy} className={cn("!px-2 !text-[12px]", impl === "branch" && "on")} onClick={() => void setImpl("branch")}>
+          分行实施
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -546,8 +575,14 @@ function IntakeReadonly({
         <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-[13px]">
           <dt className="text-[color:var(--ink-2)]">流程是否完整</dt>
           <dd className="whitespace-pre-wrap text-neutral-900">{completenessText(v.completeness, v.completenessNote)}</dd>
-          <dt className="text-[color:var(--ink-2)]">整体方案</dt>
-          <dd className="whitespace-pre-wrap text-neutral-900">{v.summary || "—"}</dd>
+          {v.summaryItems.some((s) => s.trim()) && (
+            <>
+              <dt className="text-[color:var(--ink-2)]">补充说明</dt>
+              <dd className="text-neutral-900">
+                <SummaryItems items={v.summaryItems} />
+              </dd>
+            </>
+          )}
         </dl>
         {demand.locked && (
           <p className="mt-3 rounded-2xl bg-[color:var(--amber-soft)] px-3.5 py-2.5 text-[12.5px] text-[color:var(--amber-deep)]">
@@ -575,7 +610,9 @@ function IntakeReadonly({
   );
 }
 
-/** 逐节点原因的只读清单(评估、终审与回看都用它) */
+/** 逐节点原因的只读清单(评估、终审与回看都用它):
+ *  线下组、移动端组逐节点给原因与「怎么线上化」;只出现在不互通组里的节点 PM 不写原因,
+ *  但「怎么线上化」是必填,这里也要给出一行(不写原因,只展示方案),节点集合与顺序同编辑卡片的 problemNodes */
 export function ReasonsReadonly({ v, defaultOpen = true }: { v: IntakeView; defaultOpen?: boolean }) {
   const rows = reasonRows(v);
   const interopOnly = v.asIs.interop.filter((n) => !rows.some((r) => r.node.key === n.key));
@@ -605,6 +642,10 @@ export function ReasonsReadonly({ v, defaultOpen = true }: { v: IntakeView; defa
                       {plan?.assigneeName && <span className="text-[11px] text-[color:var(--ink-3)]">交由 {plan.assigneeName}</span>}
                     </div>
                     <p className="mt-1 whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-neutral-900">{plan?.reason || "—"}</p>
+                    <p className="mt-1 flex flex-wrap gap-x-2 text-[12.5px] leading-relaxed">
+                      <span className="shrink-0 font-medium text-[color:var(--tint-deep)]">怎么线上化</span>
+                      <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-neutral-900">{(plan?.plan ?? "").trim() || "—"}</span>
+                    </p>
                   </div>
                 );
               })}
@@ -612,6 +653,31 @@ export function ReasonsReadonly({ v, defaultOpen = true }: { v: IntakeView; defa
           </details>
         );
       })}
+      {interopOnly.length > 0 && (
+        <details open={defaultOpen || undefined} className="rounded-2xl bg-white/55 p-3.5 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
+          <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 text-[13px] [&::-webkit-details-marker]:hidden">
+            <b className="font-semibold text-neutral-900">不互通节点的线上化方案</b>
+            <span className="badge badge-plain !h-[19px] font-data text-[10.5px]">{interopOnly.length} 个 · 逐节点</span>
+          </summary>
+          <dl className="mt-2.5 grid gap-2">
+            {interopOnly.map((n) => {
+              const plan = nodePlanOf(v, n.key);
+              return (
+                <div key={n.key} className="rounded-xl bg-white/45 px-2.5 py-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <NodeChip node={n} line="interop" />
+                    {plan?.assigneeName && <span className="text-[11px] text-[color:var(--ink-3)]">交由 {plan.assigneeName}</span>}
+                  </div>
+                  <p className="mt-1 flex flex-wrap gap-x-2 text-[12.5px] leading-relaxed">
+                    <span className="shrink-0 font-medium text-[color:var(--tint-deep)]">怎么线上化</span>
+                    <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-neutral-900">{(plan?.plan ?? "").trim() || "—"}</span>
+                  </p>
+                </div>
+              );
+            })}
+          </dl>
+        </details>
+      )}
       {interopOnly.length > 0 && (
         <p className="text-xs leading-relaxed text-[color:var(--ink-3)]">
           系统不互通（{interopOnly.map((n) => n.name).join("、")}）:PM 不写原因,由 CTO 逐节点给出衔接结论。
@@ -715,7 +781,7 @@ function SubmitDialog({
           locked
             ? "存在系统不互通或分行实施的节点,提交后必须移交 CTO 逐节点分析;结论交回并由 PMO 终审通过后才进入下一阶段。"
             : wantCto
-              ? "提交后 CTO 会评估整体方案(没有逐节点对象时不逐项);终审仍由 PMO 把关。"
+              ? "提交后 CTO 会评估整个方案(没有逐节点对象时不逐项);终审仍由 PMO 把关。"
               : "提交后直接等 PMO 终审,不经过 CTO 评估;终审通过后进入下一阶段。"
         }
         onClose={onClose}

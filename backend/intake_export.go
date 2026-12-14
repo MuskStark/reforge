@@ -111,7 +111,7 @@ func completenessText(status, note string) string {
 	return head
 }
 
-// nodeText 诊断出的一个节点在报告里的写法:第几步、名称、会签方、实施方式、逐节点原因与说明
+// nodeText 诊断出的一个节点在报告里的写法:第几步、名称、会签方、实施方式、逐节点原因与说明、怎么线上化
 func nodeText(n NodeView) string {
 	s := "第" + itoa(n.Step) + "步 " + n.Name
 	if n.Path != "" {
@@ -134,6 +134,9 @@ func nodeText(n NodeView) string {
 	}
 	if strings.TrimSpace(n.Reason) != "" {
 		s += "：原因 " + mdCell(n.Reason)
+	}
+	if strings.TrimSpace(n.Plan) != "" {
+		s += "：怎么线上化 " + mdCell(n.Plan)
 	}
 	if strings.TrimSpace(n.Note) != "" {
 		s += "：" + mdCell(n.Note)
@@ -197,12 +200,17 @@ func intakeSectionMarkdown(ex *projectExport) string {
 	}
 	b.WriteString(mdTable([]string{"项目", "内容"}, facts))
 	b.WriteString("\n")
-	if s := mdText(v.Summary, maxIntakeText); s != "" {
-		fmt.Fprintf(&b, "**综合方案总述**：%s\n\n", s)
+	// 补充说明(可选,2026-12-14 前是必填的整体线上化方案条目):按条列成清单,没写就整段省略
+	if len(v.SummaryItems) > 0 {
+		b.WriteString("**补充说明**：\n\n")
+		for _, item := range v.SummaryItems {
+			fmt.Fprintf(&b, "- %s\n", mdCell(item))
+		}
+		b.WriteString("\n")
 	}
 
 	b.WriteString("三条推进线按解决顺序推进：先把线下节点转为线上，再打通系统互通，最后做线上节点的移动化。")
-	b.WriteString("原因逐节点记录（每个线下节点、每个不支持移动端的节点各写各的），实施方式按节点选总行或分行；系统不互通的节点由 CTO 给衔接结论。\n\n")
+	b.WriteString("原因逐节点记录（每个线下节点、每个不支持移动端的节点各写各的），每个问题节点写明怎么线上化，实施方式按节点选总行或分行；系统不互通的节点由 CTO 给衔接结论。\n\n")
 	rows := [][]string{}
 	for i, l := range v.Lines {
 		nodes := []string{}

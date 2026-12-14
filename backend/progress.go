@@ -33,7 +33,7 @@ type ProgressUnit struct {
 	Kind      string `json:"kind"`      // node | impl | summary | support | item | review | final
 	Line      string `json:"line"`      // 仅 node: offline | interop | mobile
 	NodeKey   string `json:"nodeKey"`   // 仅 node
-	Title     string `json:"title"`     // 大白话标题,如 「纸质归档」的原因 / 整体方案 / 实施方式 / 测试报告
+	Title     string `json:"title"`     // 大白话标题,如 「纸质归档」的原因 / 线上化方案 / 实施方式 / 测试报告
 	Group     string `json:"group"`     // 原因 | 线上化方案 | 协助 | 材料 | 评审
 	OwnerID   string `json:"ownerId"`   // 现在该动的人;空 = 还没轮到具体的人
 	OwnerName string `json:"ownerName"` // 显示名
@@ -48,7 +48,7 @@ type ProgressUnit struct {
 // Progress 一个项目的完整推进状态(详情接口)
 type Progress struct {
 	State        string         `json:"state"`        // 项目级: ok | wait | stall | late | block,严重度 late > block > stall > wait > ok
-	Reason       string         `json:"reason"`       // 一句话,如 "还有 4 条原因和整体方案没写"
+	Reason       string         `json:"reason"`       // 一句话,如 "还有 4 条原因和线上化方案没写"
 	StalledDays  int            `json:"stalledDays"`  // 几天没有进展;今天有进展为 0
 	ExpectedDays int            `json:"expectedDays"` // 当前阶段的 expectedDays
 	WaitDays     int            `json:"waitDays"`     // 在等的单元里等得最久的天数(没有则 0)
@@ -191,8 +191,8 @@ type progressInput struct {
 	HasPM        bool
 	LeadID       string // 主负责 PM
 	LeadName     string
+	ManagerID    string // 整体交付的 BH(已校验仍在项目里且是 BH);PM 手上的事也算他的,见 leadMine
 	AsIs         []Step // 立项时的流程(自动诊断的基准)
-	Row          intakeRow
 	Plans        map[string]NodePlan
 	Names        map[string]string // userID → 显示名
 	Review       *GateReview       // 当前阶段最近一轮评审(没有则 nil)
@@ -202,17 +202,20 @@ type progressInput struct {
 	Caps         caps              // 当前登录人在这个项目里的能力
 }
 
-// nodeKeyDup 是否问题节点(三类里任一类出现即算,按 node_key 跨线去重)
+// leadMine 主负责 PM 手上的事是否也算当前登录人的:PM 本人,或被 PM 交付管理整个项目的那位 BH
+func (in *progressInput) leadMine() bool {
+	if in.LeadID == "" {
+		return false
+	}
+	return in.LeadID == in.MeID || (in.ManagerID != "" && in.ManagerID == in.MeID)
+}
+
+// problemKeys 问题节点的标识(三类里任一类出现即算,按 node_key 跨线去重;清单同 intake.go 的 problemNodeRefs)
 func problemKeys(d Diagnosis) []string {
-	seen := map[string]bool{}
-	out := []string{}
-	for _, line := range intakeLineKeys {
-		for _, ref := range d.refs(line) {
-			if !seen[ref.Key] {
-				seen[ref.Key] = true
-				out = append(out, ref.Key)
-			}
-		}
+	refs := problemNodeRefs(d)
+	out := make([]string, len(refs))
+	for i, ref := range refs {
+		out[i] = ref.Key
 	}
 	return out
 }
@@ -237,10 +240,10 @@ func intakeNodeUnits(d Diagnosis, plans map[string]NodePlan, in progressInput) [
 			reasonEmpty := strings.TrimSpace(pl.Reason) == ""
 			switch {
 			case reasonEmpty && pl.AssigneeID == "":
-				// 还没交由:该主负责 PM 自己写
+				// 还没交由:该主负责 PM 自己写(项目交给哪位 BH 管理时,那位 BH 也能写)
 				u.State, u.OwnerID, u.OwnerName = ProgTodo, in.LeadID, in.LeadName
 				u.Days = daysSinceFull(in.Now, in.Stage.EnteredAt)
-				if in.LeadID != "" && in.LeadID == in.MeID {
+				if in.leadMine() {
 					u.Mine, u.Action = true, "write"
 				}
 			case reasonEmpty:
@@ -265,7 +268,7 @@ func intakeNodeUnits(d Diagnosis, plans map[string]NodePlan, in progressInput) [
 				if in.Caps.manage() {
 					u.Action = "confirm"
 				}
-				if in.LeadID != "" && in.LeadID == in.MeID {
+				if in.leadMine() {
 					u.Mine = true
 				}
 			default:
@@ -283,7 +286,8 @@ func intakeNodeUnits(d Diagnosis, plans map[string]NodePlan, in progressInput) [
 	return out
 }
 
-// intakePlanUnits 承接阶段的实施方式与整体方案两条单元
+// intakePlanUnits 承接阶段的实施方式与线上化方案两条单元。线上化方案(2026-12-14 起)按节点写,
+// 全部问题节点都写了才算完成;补充说明(整体方案条目)可选,不再是一条单元
 func intakePlanUnits(d Diagnosis, in progressInput) []ProgressUnit {
 	out := []ProgressUnit{}
 	impl := ProgressUnit{Key: "impl", Kind: "impl", Group: "线上化方案", Title: "实施方式"}
@@ -301,7 +305,7 @@ func intakePlanUnits(d Diagnosis, in progressInput) []ProgressUnit {
 			impl.State = ProgTodo
 			impl.OwnerID, impl.OwnerName = in.LeadID, in.LeadName
 			impl.Days = daysSinceFull(in.Now, in.Stage.EnteredAt)
-			if in.LeadID != "" && in.LeadID == in.MeID {
+			if in.leadMine() {
 				impl.Mine, impl.Action = true, "write"
 			}
 		} else {
@@ -309,17 +313,27 @@ func intakePlanUnits(d Diagnosis, in progressInput) []ProgressUnit {
 		}
 	}
 	out = append(out, impl)
-	summary := ProgressUnit{Key: "summary", Kind: "summary", Group: "线上化方案", Title: "整体方案"}
-	if strings.TrimSpace(in.Row.Summary) == "" {
-		summary.State = ProgTodo
-		summary.OwnerID, summary.OwnerName = in.LeadID, in.LeadName
-		summary.Days = daysSinceFull(in.Now, in.Stage.EnteredAt)
-		if in.LeadID != "" && in.LeadID == in.MeID {
-			summary.Mine, summary.Action = true, "write"
-		}
-	} else {
+	summary := ProgressUnit{Key: "summary", Kind: "summary", Group: "线上化方案", Title: "线上化方案"}
+	if !d.hasAny() {
 		summary.State, summary.Done = ProgDone, true
-		summary.Days = daysBetween(in.Stage.EnteredAt, in.Row.UpdatedAt)
+	} else {
+		missing := false
+		for _, key := range problemKeys(d) {
+			if strings.TrimSpace(in.Plans[key].Plan) == "" {
+				missing = true
+				break
+			}
+		}
+		if missing {
+			summary.State = ProgTodo
+			summary.OwnerID, summary.OwnerName = in.LeadID, in.LeadName
+			summary.Days = daysSinceFull(in.Now, in.Stage.EnteredAt)
+			if in.leadMine() {
+				summary.Mine, summary.Action = true, "write"
+			}
+		} else {
+			summary.State, summary.Done = ProgDone, true
+		}
 	}
 	return append(out, summary)
 }
@@ -411,6 +425,9 @@ func itemUnits(in progressInput) []ProgressUnit {
 		u.Days = daysSinceFull(in.Now, &it.UpdatedAt)
 		switch {
 		case u.OwnerID != "" && u.OwnerID == in.MeID:
+			u.Mine, u.Action = true, "view"
+		case in.leadMine() && u.OwnerID == in.LeadID:
+			// 没指派人的交付物算在主负责 PM 头上,交付管理的 BH 也算自己的
 			u.Mine, u.Action = true, "view"
 		case in.Caps.manage() && u.OwnerID != "":
 			u.Action = "remind"
@@ -595,9 +612,6 @@ func loadProgressInput(ctx context.Context, q runner, pr *Project, me actor) (*p
 	if in.AsIs, _, err = asIsStepsTx(ctx, q, pr.ID); err != nil {
 		return nil, err
 	}
-	if in.Row, err = loadIntakeRowTx(ctx, q, pr.ID); err != nil {
-		return nil, err
-	}
 	if in.Plans, err = loadNodePlansTx(ctx, q, pr.ID); err != nil {
 		return nil, err
 	}
@@ -619,6 +633,9 @@ func loadProgressInput(ctx context.Context, q runner, pr *Project, me actor) (*p
 		m.DisplayName = displayNameOr(dn, m.Username)
 		if m.Role == RolePM {
 			in.HasPM = true
+		}
+		if m.Role == RoleHandler && m.UserID == pr.ManagerID {
+			in.ManagerID = m.UserID // 整体交付的 BH 还在项目里且是 BH 才算数
 		}
 		members = append(members, m)
 	}
@@ -684,7 +701,7 @@ func loadProgressInput(ctx context.Context, q runner, pr *Project, me actor) (*p
 }
 
 // progressEventKinds 算「几天没动了」时的进展事件白名单(按现有代码里实际的 kind 取值):
-// 节点原因 / 实施方式 / 整体方案的写入(intake_solution_updated)、节点确认(intake_node_confirmed)、
+// 节点原因 / 线上化方案 / 实施方式的写入(intake_solution_updated)、节点确认(intake_node_confirmed)、
 // 工作项状态变为非 todo 的任何变化(item_status 由查询按 detail.to 过滤掉退回 todo)、
 // 评审的提交 / 表决 / 通过 / 驳回 / 管理员裁决、跳过 CTO 的方案提交(intake_submitted)、
 // 进入阶段(回退 / 跳过;正常通过即 review_approved)、加入成员、申请 / 加入 CTO 协助。

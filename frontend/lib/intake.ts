@@ -111,8 +111,8 @@ export function completenessText(status: string, note: string): string {
   return "尚未确认";
 }
 
-/* ---- 分析简化 v2(2026-11-29):逐节点的原因、实施方式与 CTO 的移交条件 ----
-   规则与服务端同一份(backend/intake.go 的 intakeMissing / branchNodeKeys),改一处要同步另一处。 */
+/* ---- 分析简化 v2(2026-11-29):逐节点的原因、怎么线上化与 CTO 的移交条件 ----
+   规则与服务端同一份(backend/intake_store.go 的 intakeMissing、backend/intake.go 的 branchNodeKeys),改一处要同步另一处。 */
 
 /** 全部问题节点按 node_key 去重(双计入只出现一次),按 线下 → 移动端 → 不互通 的顺序,带类别标签 */
 export interface ProblemNode {
@@ -175,16 +175,18 @@ export function ctoDemand(v: Pick<IntakeView, "asIs" | "lines">): { locked: bool
   return { locked: interop > 0 || branch > 0, interop, branch };
 }
 
-/** 整体方案的预填草稿:按诊断数字生成一句,只在为空时填、不覆盖已写内容 */
-export function summaryTemplate(v: Pick<IntakeView, "asIs">): string {
-  const parts: string[] = [];
-  const offline = countOf(v.asIs, "offline");
-  const interop = countOf(v.asIs, "interop");
-  const mobile = countOf(v.asIs, "mobile");
-  if (offline > 0) parts.push(`将 ${offline} 个线下节点转为线上办理`);
-  if (interop > 0) parts.push(`打通 ${interop} 处系统不互通`);
-  if (mobile > 0) parts.push(`让 ${mobile} 个线上节点支持移动端`);
-  return parts.length ? `${parts.join("，")}。` : "";
+/* ---- 补充说明按条填写(2026-12-14 起,选填):一行一件事,保存整组覆盖、空条丢弃;
+   必填的是逐节点方案——每个问题节点一句「怎么线上化」。上限数与缺项判断都与服务端同一份
+   (backend/intake.go 的 maxIntakeSummaryItems、backend/intake_store.go 的 intakeMissing),改一处要同步另一处。 ---- */
+
+/** 一次保存的条数上限(与服务端同一数) */
+export const MAX_SUMMARY_ITEMS = 30;
+
+/** 逐节点方案的缺项:问题节点没写一句「怎么线上化」时,v.missing 里对应的那串字(与服务端同一串) */
+export function planMissing(v: Pick<IntakeView, "asIs" | "lines">): string[] {
+  return problemNodes(v)
+    .filter((x) => !(nodePlanOf(v, x.node.key)?.plan ?? "").trim())
+    .map((x) => `「${x.node.name}」怎么线上化`);
 }
 
 /** CTO 逐节点分析的对象:不互通节点(衔接结论)+ 选了分行实施的节点(可行性结论) */

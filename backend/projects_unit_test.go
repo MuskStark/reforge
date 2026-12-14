@@ -132,47 +132,58 @@ func TestCapsMatrix(t *testing.T) {
 		name  string
 		a     actor
 		roles []string
+		mgr   bool // 项目已被 PM 交给此人管理(caps.Manager;loadCaps 从 projects.manager_id 解析,这里手工置上)
 		check func(c caps) bool
 		want  bool
 	}{
-		{"经办可评经办关卡但不能评 CTO 关卡", member, []string{RoleHandler}, func(c caps) bool { return c.canReview(RoleHandler) }, true},
-		{"经办不能评 CTO 关卡", member, []string{RoleHandler}, func(c caps) bool { return c.canReview(RoleCTO) }, false},
-		{"项目经理不能表决", member, []string{RolePM}, func(c caps) bool { return c.canReview(RoleCTO) || c.canReview(RoleHandler) }, false},
-		{"项目经理可推进", member, []string{RolePM}, func(c caps) bool { return c.manage() }, true},
-		{"项目经理不能指派 PM", member, []string{RolePM}, func(c caps) bool { return c.assign() }, false},
-		{"项目经理不能初析、不能终审", member, []string{RolePM}, func(c caps) bool { return c.triage() || c.finalReview() }, false},
-		{"CTO 全局可评 CTO 关卡", cto, nil, func(c caps) bool { return c.canReview(RoleCTO) }, true},
-		{"CTO 不能评经办关卡", cto, nil, func(c caps) bool { return c.canReview(RoleHandler) }, false},
-		{"CTO 可跳过阶段、不能指派 PM", cto, nil, func(c caps) bool { return c.skip() && !c.assign() }, true},
-		{"CTO 不能初析、不能终审", cto, nil, func(c caps) bool { return c.triage() || c.finalReview() }, false},
-		{"管理员全权", admin, nil, func(c caps) bool {
-			return c.assign() && c.skip() && c.manage() && c.canReview(RoleHandler) && c.triage() && c.finalReview()
+		{"经办可评经办关卡但不能评 CTO 关卡", member, []string{RoleHandler}, false, func(c caps) bool { return c.canReview(RoleHandler) }, true},
+		{"经办不能评 CTO 关卡", member, []string{RoleHandler}, false, func(c caps) bool { return c.canReview(RoleCTO) }, false},
+		{"项目经理不能表决", member, []string{RolePM}, false, func(c caps) bool { return c.canReview(RoleCTO) || c.canReview(RoleHandler) }, false},
+		{"项目经理可推进", member, []string{RolePM}, false, func(c caps) bool { return c.manage() }, true},
+		{"项目经理不能指派 PM", member, []string{RolePM}, false, func(c caps) bool { return c.assign() }, false},
+		{"项目经理不能初析、不能终审", member, []string{RolePM}, false, func(c caps) bool { return c.triage() || c.finalReview() }, false},
+		{"普通经办不能推进", member, []string{RoleHandler}, false, func(c caps) bool { return c.manage() }, false},
+		// 整体交付:被 PM 交给管理项目的 BH 与 PM 同权——可推进、可分配 BH,但仍指派不了 PM、分配不了 TH 与 PMO 成员,
+		// 也无权再把项目交付给别人或收回(那是 PM 的动作)
+		{"被交付的 BH 可推进、可分配 BH", member, []string{RoleHandler}, true, func(c caps) bool { return c.manage() && c.canAssign(RoleHandler) }, true},
+		{"被交付的 BH 不能指派 PM、不能分配 TH 与 PMO 成员", member, []string{RoleHandler}, true, func(c caps) bool {
+			return c.canAssign(RolePM) || c.canAssign(RoleDev) || c.canAssign(RoleViewer)
+		}, false},
+		{"被交付的 BH 不能交付或收回项目", member, []string{RoleHandler}, true, func(c caps) bool { return c.transfer() || c.takeBack() }, false},
+		{"CTO 全局可评 CTO 关卡", cto, nil, false, func(c caps) bool { return c.canReview(RoleCTO) }, true},
+		{"CTO 不能评经办关卡", cto, nil, false, func(c caps) bool { return c.canReview(RoleHandler) }, false},
+		{"CTO 可跳过阶段、不能指派 PM", cto, nil, false, func(c caps) bool { return c.skip() && !c.assign() }, true},
+		{"CTO 不能初析、不能终审", cto, nil, false, func(c caps) bool { return c.triage() || c.finalReview() }, false},
+		{"管理员全权", admin, nil, false, func(c caps) bool {
+			return c.assign() && c.skip() && c.manage() && c.canReview(RoleHandler) && c.triage() && c.finalReview() && c.transfer() && c.takeBack()
 		}, true},
 		// PMO 是全局岗位:初级分析、指派 PM、终审都不需要逐项目授予;除此以外仍然只读
-		{"PMO 可初析、指派 PM、终审", pmo, nil, func(c caps) bool { return c.triage() && c.assign() && c.finalReview() }, true},
-		{"PMO 不能推进、表决、跳过", pmo, nil, func(c caps) bool {
+		{"PMO 可初析、指派 PM、终审", pmo, nil, false, func(c caps) bool { return c.triage() && c.assign() && c.finalReview() }, true},
+		{"PMO 不能推进、表决、跳过", pmo, nil, false, func(c caps) bool {
 			return c.manage() || c.canReview(RoleCTO) || c.canReview(RoleHandler) || c.skip() || c.editFlow()
 		}, false},
-		{"PMO 不能分配 BH / TH / PMO 成员", pmo, nil, func(c caps) bool { return c.canAssign(RoleHandler) || c.canAssign(RoleDev) || c.canAssign(RoleViewer) }, false},
-		{"PMO 被加进项目后仍然只读(不参与评论与工作项)", pmo, []string{RoleViewer}, func(c caps) bool { return c.member() || c.manage() }, false},
-		{"观察者只读", member, []string{RoleViewer}, func(c caps) bool { return c.member() }, false},
-		{"只有 PMO 成员角色、岗位不是 PMO:没有初析与终审权", member, []string{RoleViewer}, func(c caps) bool { return c.triage() || c.assign() || c.finalReview() }, false},
-		{"非成员没有任何写权", member, nil, func(c caps) bool { return c.member() || c.manage() || c.assign() }, false},
+		{"PMO 不能分配 BH / TH / PMO 成员", pmo, nil, false, func(c caps) bool { return c.canAssign(RoleHandler) || c.canAssign(RoleDev) || c.canAssign(RoleViewer) }, false},
+		{"PMO 被加进项目后仍然只读(不参与评论与工作项)", pmo, []string{RoleViewer}, false, func(c caps) bool { return c.member() || c.manage() }, false},
+		{"观察者只读", member, []string{RoleViewer}, false, func(c caps) bool { return c.member() }, false},
+		{"只有 PMO 成员角色、岗位不是 PMO:没有初析与终审权", member, []string{RoleViewer}, false, func(c caps) bool { return c.triage() || c.assign() || c.finalReview() }, false},
+		{"非成员没有任何写权", member, nil, false, func(c caps) bool { return c.member() || c.manage() || c.assign() }, false},
 	}
 	for _, tc := range cases {
 		c := capsFor(tc.a, tc.roles)
+		c.Manager = tc.mgr
 		if got := tc.check(c); tc.want != got {
 			t.Errorf("%s: got %v want %v", tc.name, got, tc.want)
 		}
 		// 交给前端的能力表必须和实际判定一致
 		f := c.flags()
-		if f["triage"] != c.triage() || f["final"] != c.finalReview() || f["isPMO"] != c.PMO || f["assign"] != c.assign() {
+		if f["triage"] != c.triage() || f["final"] != c.finalReview() || f["isPMO"] != c.PMO || f["assign"] != c.assign() ||
+			f["manage"] != c.manage() || f["transfer"] != c.transfer() || f["takeBack"] != c.takeBack() || f["isManager"] != c.Manager {
 			t.Errorf("%s: 能力表与实际判定不一致: %v", tc.name, f)
 		}
 	}
 }
 
-// 流程的权限分配按类划分:管理员全部;PMO 指派 PM;CTO 分配科技侧经办(开发实施);项目经理分配业务侧经办(经办)
+// 流程的权限分配按类划分:管理员全部;PMO 指派 PM;CTO 分配科技侧经办(开发实施);项目经理与被交付的 BH 分配业务侧经办(经办)
 func TestAssignMatrix(t *testing.T) {
 	member := actor{SysRole: "member"}
 	all := []string{RolePM, RoleHandler, RoleDev, RoleViewer}
@@ -181,21 +192,25 @@ func TestAssignMatrix(t *testing.T) {
 		name  string
 		a     actor
 		roles []string
+		mgr   bool // 项目已被 PM 交给此人管理(见 caps.Manager)
 		want  map[string]bool
 	}{
-		{"管理员分配全部", actor{SysRole: "admin"}, nil, map[string]bool{RolePM: true, RoleHandler: true, RoleDev: true, RoleViewer: true}},
-		{"CTO 只分配科技侧经办", actor{SysRole: "member", JobRole: RoleCTO}, nil, map[string]bool{RolePM: false, RoleHandler: false, RoleDev: true, RoleViewer: false}},
-		{"PMO 只指派项目经理", actor{SysRole: "member", JobRole: RoleViewer}, nil, map[string]bool{RolePM: true, RoleHandler: false, RoleDev: false, RoleViewer: false}},
-		{"项目经理只分配业务侧经办", member, []string{RolePM}, map[string]bool{RolePM: false, RoleHandler: true, RoleDev: false, RoleViewer: false}},
-		{"经办不能分配任何人", member, []string{RoleHandler}, none},
-		{"开发实施不能分配任何人", member, []string{RoleDev}, none},
-		{"只有 PMO 成员角色、岗位不是 PMO:不能分配任何人", member, []string{RoleViewer}, none},
-		{"非成员不能分配任何人", member, nil, none},
-		{"CTO 兼项目经理:两侧经办都能分配,仍不能指派 PM", actor{SysRole: "member", JobRole: RoleCTO}, []string{RolePM}, map[string]bool{RolePM: false, RoleHandler: true, RoleDev: true, RoleViewer: false}},
-		{"PMO 兼项目经理:能指派 PM,也能分配 BH,不能分配 TH 与 PMO 成员", actor{SysRole: "member", JobRole: RoleViewer}, []string{RolePM}, map[string]bool{RolePM: true, RoleHandler: true, RoleDev: false, RoleViewer: false}},
+		{"管理员分配全部", actor{SysRole: "admin"}, nil, false, map[string]bool{RolePM: true, RoleHandler: true, RoleDev: true, RoleViewer: true}},
+		{"CTO 只分配科技侧经办", actor{SysRole: "member", JobRole: RoleCTO}, nil, false, map[string]bool{RolePM: false, RoleHandler: false, RoleDev: true, RoleViewer: false}},
+		{"PMO 只指派项目经理", actor{SysRole: "member", JobRole: RoleViewer}, nil, false, map[string]bool{RolePM: true, RoleHandler: false, RoleDev: false, RoleViewer: false}},
+		{"项目经理只分配业务侧经办", member, []string{RolePM}, false, map[string]bool{RolePM: false, RoleHandler: true, RoleDev: false, RoleViewer: false}},
+		{"经办不能分配任何人", member, []string{RoleHandler}, false, none},
+		{"开发实施不能分配任何人", member, []string{RoleDev}, false, none},
+		{"只有 PMO 成员角色、岗位不是 PMO:不能分配任何人", member, []string{RoleViewer}, false, none},
+		{"非成员不能分配任何人", member, nil, false, none},
+		// 整体交付后 BH 与 PM 同权:同样只分配业务侧经办
+		{"被交付的 BH 只分配业务侧经办", member, []string{RoleHandler}, true, map[string]bool{RolePM: false, RoleHandler: true, RoleDev: false, RoleViewer: false}},
+		{"CTO 兼项目经理:两侧经办都能分配,仍不能指派 PM", actor{SysRole: "member", JobRole: RoleCTO}, []string{RolePM}, false, map[string]bool{RolePM: false, RoleHandler: true, RoleDev: true, RoleViewer: false}},
+		{"PMO 兼项目经理:能指派 PM,也能分配 BH,不能分配 TH 与 PMO 成员", actor{SysRole: "member", JobRole: RoleViewer}, []string{RolePM}, false, map[string]bool{RolePM: true, RoleHandler: true, RoleDev: false, RoleViewer: false}},
 	}
 	for _, tc := range cases {
 		c := capsFor(tc.a, tc.roles)
+		c.Manager = tc.mgr
 		for _, role := range all {
 			if got := c.canAssign(role); got != tc.want[role] {
 				t.Errorf("%s: 分配 %s got %v want %v", tc.name, role, got, tc.want[role])

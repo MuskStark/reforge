@@ -31,10 +31,13 @@ CREATE TABLE IF NOT EXISTS intake_reviews (
   project_id        TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
   completeness      TEXT NOT NULL DEFAULT '',   -- complete | gaps:流程是否完整
   completeness_note TEXT NOT NULL DEFAULT '',
-  summary           TEXT NOT NULL DEFAULT '',   -- 综合方案总述
+  summary           TEXT NOT NULL DEFAULT '',   -- 补充说明(可选;2026-12-14 前是必填的综合方案总述)
   updated_by        TEXT NOT NULL DEFAULT '',
   updated_at        TIMESTAMPTZ NOT NULL
 );
+-- 整体线上化方案改为按条填写(2026-12-14):给已有表补条目列。summary 仍是整段文本(条目用换行拼接,
+-- 与条目同笔写入)。同日起线上化方案改为逐节点写(intake_node_plans.plan),这里的条目降级为可选的补充说明
+ALTER TABLE intake_reviews ADD COLUMN IF NOT EXISTS summary_items JSONB NOT NULL DEFAULT '[]';
 
 CREATE TABLE IF NOT EXISTS intake_lines (
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -65,6 +68,8 @@ CREATE TABLE IF NOT EXISTS intake_node_plans (
 ALTER TABLE intake_node_plans ADD COLUMN IF NOT EXISTS reason      TEXT NOT NULL DEFAULT '';
 ALTER TABLE intake_node_plans ADD COLUMN IF NOT EXISTS impl        TEXT NOT NULL DEFAULT '';
 ALTER TABLE intake_node_plans ADD COLUMN IF NOT EXISTS assignee_id TEXT NOT NULL DEFAULT '';
+-- 线上化方案改为逐节点写(2026-12-14):这个节点怎么线上化,PM 写,每条一句话(每个问题节点必填)
+ALTER TABLE intake_node_plans ADD COLUMN IF NOT EXISTS plan TEXT NOT NULL DEFAULT '';
 -- 推进监控(2026-11-30):节点的承接进度。交由时写 assigned_at、收回时清空;due_date 是这个节点
 -- 原因的截止日(没设时按所在阶段的截止日);reason_at 记原因最近一次从空变成非空的时间,
 -- 原因被改过就要重新确认(写原因时清 confirmed_at);PM 自己写的节点写完即算完成,不需要确认
@@ -174,25 +179,55 @@ func asIsStepsOf(ctx context.Context, q runner, projectIDs []string) (map[string
 
 // ---- 读取 ----
 
-// intakeRow 承接的整体把关与总述(每个项目最多一行)
+// intakeRow 承接的整体把关与补充说明(每个项目最多一行)
 type intakeRow struct {
 	Completeness     string
 	CompletenessNote string
 	Summary          string
+	SummaryItems     []string // 补充说明按条写的条目(2026-12-14 起;旧数据只有整段的 Summary)
 	UpdatedBy        string
 	UpdatedAt        *time.Time
+}
+
+// items 补充说明的有效条目:按条写的条目去掉空条后优先;没有条目时退回旧版的整段
+// summary(按一条算);两者都没有为空。IntakeView.summaryItems 以它为准(补充说明可选,不参与缺项判断)
+func (row intakeRow) items() []string {
+	out := []string{}
+	for _, s := range row.SummaryItems {
+		if strings.TrimSpace(s) != "" {
+			out = append(out, s)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+	if strings.TrimSpace(row.Summary) != "" {
+		return []string{row.Summary}
+	}
+	return out
 }
 
 func loadIntakeRowTx(ctx context.Context, q runner, projectID string) (intakeRow, error) {
 	var row intakeRow
 	var updated sql.NullTime
-	err := q.QueryRowContext(ctx, `SELECT completeness, completeness_note, summary, updated_by, updated_at
-		FROM intake_reviews WHERE project_id = $1`, projectID).Scan(&row.Completeness, &row.CompletenessNote, &row.Summary, &row.UpdatedBy, &updated)
+	var raw []byte
+	err := q.QueryRowContext(ctx, `SELECT completeness, completeness_note, summary, summary_items, updated_by, updated_at
+		FROM intake_reviews WHERE project_id = $1`, projectID).Scan(&row.Completeness, &row.CompletenessNote, &row.Summary, &raw, &row.UpdatedBy, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return intakeRow{}, nil
 	}
+	if err != nil {
+		return intakeRow{}, err
+	}
+	// JSONB 落到 []byte 再解;列非空且有默认 '[]',解出来不会是 NULL
+	if err := json.Unmarshal(raw, &row.SummaryItems); err != nil {
+		return intakeRow{}, err
+	}
+	if row.SummaryItems == nil {
+		row.SummaryItems = []string{}
+	}
 	row.UpdatedAt = nullTimePtr(updated)
-	return row, err
+	return row, nil
 }
 
 // lineRow 一条推进线的原因、方案与负责人
@@ -229,12 +264,13 @@ func loadLinesTx(ctx context.Context, q runner, projectID string) (map[string]li
 type planRow struct {
 	Status    string
 	Note      string
+	Plan      string
 	UpdatedBy string
 	UpdatedAt *time.Time
 }
 
 func loadPlansTx(ctx context.Context, q runner, projectID string) (map[string]map[string]planRow, error) {
-	rows, err := q.QueryContext(ctx, `SELECT line_key, node_key, status, note, updated_by, updated_at
+	rows, err := q.QueryContext(ctx, `SELECT line_key, node_key, status, note, plan, updated_by, updated_at
 		FROM intake_node_plans WHERE project_id = $1`, projectID)
 	if err != nil {
 		return nil, err
@@ -245,7 +281,7 @@ func loadPlansTx(ctx context.Context, q runner, projectID string) (map[string]ma
 		var line, key string
 		var pr planRow
 		var updated sql.NullTime
-		if err := rows.Scan(&line, &key, &pr.Status, &pr.Note, &pr.UpdatedBy, &updated); err != nil {
+		if err := rows.Scan(&line, &key, &pr.Status, &pr.Note, &pr.Plan, &pr.UpdatedBy, &updated); err != nil {
 			return nil, err
 		}
 		pr.UpdatedAt = nullTimePtr(updated)
@@ -257,12 +293,13 @@ func loadPlansTx(ctx context.Context, q runner, projectID string) (map[string]ma
 	return out, rows.Err()
 }
 
-// NodePlan 一个节点的逐项承接数据:原因、实施方式、被交由的经办与推进监控要用的几个时间点。
+// NodePlan 一个节点的逐项承接数据:原因、线上化方案、实施方式、被交由的经办与推进监控要用的几个时间点。
 // 按 node_key 跨线合并后的一份(实施方式是节点属性;Status / Note 是精简前的标注,只读不写)
 type NodePlan struct {
 	Status      string
 	Note        string
 	Reason      string
+	Plan        string // 这个节点怎么线上化,PM 写,每条一句话(2026-12-14 起,必填)
 	Impl        string
 	AssigneeID  string
 	AssignedAt  *time.Time // 交由给某人的时间;交给人时写、收回时清空
@@ -275,9 +312,9 @@ type NodePlan struct {
 }
 
 // loadNodePlansTx 项目里全部节点的承接数据,按 node_key 合并:同一节点计入两类时只算一份,
-// 原因 / 实施方式 / 交由取第一个非空值,处理状态取第一个非「待定」的值,时间点取第一个非空的
+// 原因 / 线上化方案 / 实施方式 / 交由取第一个非空值,处理状态取第一个非「待定」的值,时间点取第一个非空的
 func loadNodePlansTx(ctx context.Context, q runner, projectID string) (map[string]NodePlan, error) {
-	rows, err := q.QueryContext(ctx, `SELECT node_key, status, note, reason, impl, assignee_id,
+	rows, err := q.QueryContext(ctx, `SELECT node_key, status, note, reason, plan, impl, assignee_id,
 		assigned_at, COALESCE(due_date::text,''), reason_at, confirmed_at, confirmed_by, updated_by, updated_at
 		FROM intake_node_plans WHERE project_id = $1 ORDER BY line_key, node_key`, projectID)
 	if err != nil {
@@ -289,7 +326,7 @@ func loadNodePlansTx(ctx context.Context, q runner, projectID string) (map[strin
 		var key string
 		var p NodePlan
 		var assigned, reasonAt, confirmed, updated sql.NullTime
-		if err := rows.Scan(&key, &p.Status, &p.Note, &p.Reason, &p.Impl, &p.AssigneeID,
+		if err := rows.Scan(&key, &p.Status, &p.Note, &p.Reason, &p.Plan, &p.Impl, &p.AssigneeID,
 			&assigned, &p.DueDate, &reasonAt, &confirmed, &p.ConfirmedBy, &p.UpdatedBy, &updated); err != nil {
 			return nil, err
 		}
@@ -298,6 +335,9 @@ func loadNodePlansTx(ctx context.Context, q runner, projectID string) (map[strin
 		cur := out[key]
 		if cur.Reason == "" {
 			cur.Reason = p.Reason
+		}
+		if cur.Plan == "" {
+			cur.Plan = p.Plan
 		}
 		if cur.Impl == "" {
 			cur.Impl = p.Impl
@@ -331,29 +371,33 @@ func loadNodePlansTx(ctx context.Context, q runner, projectID string) (map[strin
 	return out, rows.Err()
 }
 
-// saveNodeTx 保存一个节点的逐项承接数据(原因 / 实施方式 / 交由 / 截止日;传 nil 的字段保持不变)。
-// 行按 (推进线, node_key) 落;实施方式是节点属性,写完把别的线上的同一节点同步成一样的值。
-// 推进监控的进度标记(推进监控见 progress.go):
+// saveNodeTx 保存一个节点的逐项承接数据(原因 / 线上化方案 / 实施方式 / 交由 / 截止日;传 nil 的字段保持不变)。
+// 行按 (推进线, node_key) 落;实施方式是节点属性,写完把别的线上的同一节点同步成一样的值
+// (线上化方案不跨线同步,读取时按 node_key 取第一个非空值)。线上化方案是 PM 的活,
+// 不参与原因的确认 / 收回流程,也不推进 reason_at / confirmed_at 这些进度标记(推进监控见 progress.go):
 //   - assignee_id 从空变成非空时写 assigned_at = now();被清空时 assigned_at、due_date 一起清空
 //   - 原因从空变成非空时写 reason_at = now();写下的原因与原值不同(被改过)就清掉 confirmed_at,要求重新确认
-func saveNodeTx(ctx context.Context, q runner, projectID, line, nodeKey string, reason, impl, assigneeID, dueDate *string, by string) error {
+func saveNodeTx(ctx context.Context, q runner, projectID, line, nodeKey string, reason, plan, impl, assigneeID, dueDate *string, by string) error {
 	if _, err := q.ExecContext(ctx, `INSERT INTO intake_node_plans (project_id, line_key, node_key, updated_by, updated_at)
 		VALUES ($1, $2, $3, $4, now()) ON CONFLICT (project_id, line_key, node_key) DO NOTHING`, projectID, line, nodeKey, by); err != nil {
 		return err
 	}
 	// 先读这一行的现状,据此推进度标记(项目行锁内串行执行,读到的是最新值)
-	var cur struct{ Reason, Impl, AssigneeID, DueDate, ConfirmedBy string }
+	var cur struct{ Reason, Plan, Impl, AssigneeID, DueDate, ConfirmedBy string }
 	var curAssigned, curReasonAt, curConfirmed, curUpdated sql.NullTime
-	if err := q.QueryRowContext(ctx, `SELECT reason, impl, assignee_id, COALESCE(due_date::text,''),
+	if err := q.QueryRowContext(ctx, `SELECT reason, plan, impl, assignee_id, COALESCE(due_date::text,''),
 		assigned_at, reason_at, confirmed_at, confirmed_by, updated_at
 		FROM intake_node_plans WHERE project_id = $1 AND line_key = $2 AND node_key = $3`,
-		projectID, line, nodeKey).Scan(&cur.Reason, &cur.Impl, &cur.AssigneeID, &cur.DueDate,
+		projectID, line, nodeKey).Scan(&cur.Reason, &cur.Plan, &cur.Impl, &cur.AssigneeID, &cur.DueDate,
 		&curAssigned, &curReasonAt, &curConfirmed, &cur.ConfirmedBy, &curUpdated); err != nil {
 		return err
 	}
-	finalReason, finalImpl, finalAssignee, finalDue, finalConfirmedBy := cur.Reason, cur.Impl, cur.AssigneeID, cur.DueDate, cur.ConfirmedBy
+	finalReason, finalPlan, finalImpl, finalAssignee, finalDue, finalConfirmedBy := cur.Reason, cur.Plan, cur.Impl, cur.AssigneeID, cur.DueDate, cur.ConfirmedBy
 	if reason != nil {
 		finalReason = *reason
+	}
+	if plan != nil {
+		finalPlan = *plan
 	}
 	if impl != nil {
 		finalImpl = *impl
@@ -394,10 +438,10 @@ func saveNodeTx(ctx context.Context, q runner, projectID, line, nodeKey string, 
 		}
 	}
 	if _, err := q.ExecContext(ctx, `UPDATE intake_node_plans SET
-		reason = $4, impl = $5, assignee_id = $6, assigned_at = $7, due_date = NULLIF($8,'')::date,
-		reason_at = $9, confirmed_at = $10, confirmed_by = $11, updated_by = $12, updated_at = now()
+		reason = $4, plan = $5, impl = $6, assignee_id = $7, assigned_at = $8, due_date = NULLIF($9,'')::date,
+		reason_at = $10, confirmed_at = $11, confirmed_by = $12, updated_by = $13, updated_at = now()
 		WHERE project_id = $1 AND line_key = $2 AND node_key = $3`,
-		projectID, line, nodeKey, finalReason, finalImpl, finalAssignee, finalAssigned, finalDue, finalReasonAt, finalConfirmed, finalConfirmedBy, by); err != nil {
+		projectID, line, nodeKey, finalReason, finalPlan, finalImpl, finalAssignee, finalAssigned, finalDue, finalReasonAt, finalConfirmed, finalConfirmedBy, by); err != nil {
 		return err
 	}
 	if impl != nil && *impl != "" {
@@ -509,17 +553,30 @@ func loadFinalsTx(ctx context.Context, q runner, projectID string) ([]*IntakeFin
 
 // ---- 写入(事务内调用;传 nil 的字段保持不变) ----
 
-func saveIntakeReviewTx(ctx context.Context, q runner, projectID string, completeness, completenessNote, summary *string, by string) error {
+// saveIntakeReviewTx 保存整体把关与补充说明(可选)。summary 与 summaryItems 成对落库:给了条目就整体覆盖,
+// 只给了旧版整段 summary 时把条目清空,两个口径不能不一致(读取时条目优先)
+func saveIntakeReviewTx(ctx context.Context, q runner, projectID string, completeness, completenessNote, summary *string, summaryItems *[]string, by string) error {
 	if _, err := q.ExecContext(ctx, `INSERT INTO intake_reviews (project_id, updated_by, updated_at)
 		VALUES ($1, $2, now()) ON CONFLICT (project_id) DO NOTHING`, projectID, by); err != nil {
 		return err
+	}
+	var items any
+	if summaryItems != nil {
+		one, err := json.Marshal(*summaryItems)
+		if err != nil {
+			return err
+		}
+		items = string(one)
+	} else if summary != nil {
+		items = "[]"
 	}
 	_, err := q.ExecContext(ctx, `UPDATE intake_reviews SET
 		completeness      = COALESCE($2, completeness),
 		completeness_note = COALESCE($3, completeness_note),
 		summary           = COALESCE($4, summary),
-		updated_by = $5, updated_at = now()
-		WHERE project_id = $1`, projectID, completeness, completenessNote, summary, by)
+		summary_items     = COALESCE($5::jsonb, summary_items),
+		updated_by = $6, updated_at = now()
+		WHERE project_id = $1`, projectID, completeness, completenessNote, summary, items, by)
 	return err
 }
 
@@ -721,9 +778,11 @@ func (s *postgresStore) intakePool(ctx context.Context) (*IntakeOverview, error)
 }
 
 // intakeMissing 提交承接方案前还差什么。d 是立项时的诊断;plans 是按 node_key 合并的逐节点数据。
-// 门槛(2026-11-29 分析简化 v2):流程完整性确认「结构完整」(有缺口要先补全)+ 每个线下节点与
+// 门槛(2026-12-14 线上化方案按节点写):流程完整性确认「结构完整」(有缺口要先补全)+ 每个线下节点与
 // 每个移动端节点各写原因(逐节点,不合并;既不互通又不支持移动端的节点只在移动端写原因,不互通
-// 本身由 CTO 给衔接结论,不计入缺项)+ 整体线上化方案 + 改造价值与复杂度已评估。
+// 本身由 CTO 给衔接结论,不计入缺项)+ 每个问题节点写明怎么线上化(与实施方式同一份节点清单,
+// 按 node_key 去重)+ 改造价值与复杂度已评估。整体方案条目(intake_reviews.summary_items)降级为
+// 可选的补充说明,不再计入缺项。
 func intakeMissing(d Diagnosis, row intakeRow, plans map[string]NodePlan, valueOK, complexityOK bool) []string {
 	out := []string{}
 	switch row.Completeness {
@@ -743,8 +802,11 @@ func intakeMissing(d Diagnosis, row intakeRow, plans map[string]NodePlan, valueO
 			out = append(out, "「"+ref.Name+"」的原因")
 		}
 	}
-	if d.hasAny() && strings.TrimSpace(row.Summary) == "" {
-		out = append(out, "还没写整体线上化方案")
+	// 线上化方案按节点判断:每个问题节点(线下 → 移动端 → 不互通,按 node_key 去重)都要写一句怎么线上化
+	for _, ref := range problemNodeRefs(d) {
+		if strings.TrimSpace(plans[ref.Key].Plan) == "" {
+			out = append(out, "「"+ref.Name+"」怎么线上化")
+		}
 	}
 	if !valueOK {
 		out = append(out, "还没评估改造价值")
@@ -774,6 +836,20 @@ func leadPmOf(pr *Project, members []MemberView) (string, string) {
 	lead := pr.LeadPmID
 	for _, m := range members {
 		if m.Role == RolePM && (lead == "" || lead == m.UserID) {
+			return m.UserID, m.DisplayName
+		}
+	}
+	return "", ""
+}
+
+// managerOf 整体交付的 BH 的 ID 与显示名:只有此人仍在项目里、角色还是 BH 时才算数;
+// 离开项目或被改了角色都当作没有交付(与 leadPmOf 同一口径,store_project.go 的视图据此报空)
+func managerOf(pr *Project, members []MemberView) (string, string) {
+	if pr.ManagerID == "" {
+		return "", ""
+	}
+	for _, m := range members {
+		if m.UserID == pr.ManagerID && m.Role == RoleHandler {
 			return m.UserID, m.DisplayName
 		}
 	}
@@ -813,7 +889,10 @@ func buildIntakeView(ctx context.Context, q runner, pr *Project, st StageTemplat
 	if err != nil {
 		return nil, err
 	}
-	v.Completeness, v.CompletenessNote, v.Summary = row.Completeness, row.CompletenessNote, row.Summary
+	v.Completeness, v.CompletenessNote = row.Completeness, row.CompletenessNote
+	// 补充说明按条返回(可选);summary 保持整段文本(条目用换行拼接,旧数据即原文),报告沿用
+	v.SummaryItems = row.items()
+	v.Summary = strings.Join(v.SummaryItems, "\n")
 	lines, err := loadLinesTx(ctx, q, pr.ID)
 	if err != nil {
 		return nil, err
@@ -822,7 +901,7 @@ func buildIntakeView(ctx context.Context, q runner, pr *Project, st StageTemplat
 	if err != nil {
 		return nil, err
 	}
-	// 逐节点的原因 / 实施方式 / 交由按 node_key 合并(同一节点跨线只算一份)
+	// 逐节点的原因 / 线上化方案 / 实施方式 / 交由按 node_key 合并(同一节点跨线只算一份)
 	merged, err := loadNodePlansTx(ctx, q, pr.ID)
 	if err != nil {
 		return nil, err
@@ -841,7 +920,7 @@ func buildIntakeView(ctx context.Context, q runner, pr *Project, st StageTemplat
 			}
 			lv.Nodes = append(lv.Nodes, NodeView{
 				NodeRef: ref, Status: pl.Status, Note: pl.Note,
-				Reason: merged[ref.Key].Reason, Impl: merged[ref.Key].Impl,
+				Reason: merged[ref.Key].Reason, Plan: merged[ref.Key].Plan, Impl: merged[ref.Key].Impl,
 				AssigneeID: merged[ref.Key].AssigneeID, AssigneeName: names[merged[ref.Key].AssigneeID],
 				UpdatedByName: names[pl.UpdatedBy], UpdatedAt: pl.UpdatedAt,
 			})

@@ -151,13 +151,15 @@ func TestIntakeLoop(t *testing.T) {
 	e.must(pm1, "DELETE", "/api/intake/points/"+p1["id"].(string))
 	e.fail(pm1, "DELETE", "/api/intake/points/"+p1["id"].(string), nil, 404, "不存在")
 
-	// ---- 缺项提示精确到节点:t7 的原因赵倩已写,其余按线下 → 移动端的顺序列出 ----
+	// ---- 缺项提示精确到节点:t7 的原因赵倩已写,原因按线下 → 移动端、线上化方案按线下 → 移动端 → 不互通列出 ----
 	e.fail(pm1, "POST", base+"/reviews", map[string]any{"summary": ""}, 400, "承接方案还不完整")
 	v = e.intake(pm1, pid)
 	wantMissing := []string{"流程还有缺口，补全并确认「结构完整」后才能提交", // 初析时标了「有缺口」
 		"「部门预算审核」的原因", "「纸质凭证归档」的原因",
 		"「行程预订」的原因", "「借款申请」的原因", "「报销单填写」的原因", "「财务复核」的原因",
-		"还没写整体线上化方案"}
+		"「发票粘贴与签字」怎么线上化", "「部门预算审核」怎么线上化", "「纸质凭证归档」怎么线上化",
+		"「行程预订」怎么线上化", "「借款申请」怎么线上化", "「报销单填写」怎么线上化", "「财务复核」怎么线上化",
+		"「付款结果回写」怎么线上化"}
 	if missing := v["missing"].([]any); len(missing) != len(wantMissing) {
 		t.Fatalf("缺项: %v", missing)
 	} else {
@@ -168,17 +170,19 @@ func TestIntakeLoop(t *testing.T) {
 		}
 	}
 
-	// ---- 填齐并提交:有不互通节点,强制移交 CTO(wantCto 无所谓) ----
+	// ---- 填齐并提交:原因之外,每个问题节点(含只不互通的付款结果回写)都要写线上化方案 ----
 	e.must(pm1, "PUT", sol, map[string]any{
 		"completeness": Complete, "completenessNote": "退回路径已补全",
 		"summary": "线下节点全部影像化并线上归档,商旅与费控由接口打通,报销与复核接入移动待办",
 		"nodes": []map[string]any{
-			{"key": nodeKey("0", "1"), "line": LineOffline, "reason": "预算员要求纸质单据逐笔核签"},
-			{"key": nodeKey("0", "2"), "line": LineOffline, "reason": "档案管理制度只收纸质凭证"},
-			{"key": nodeKey("2", "0"), "line": LineMobile, "reason": "商旅平台只有网页版"},
-			{"key": nodeKey("2", "1"), "line": LineMobile, "reason": "费控系统没有移动端"},
-			{"key": nodeKey("2", "2"), "line": LineMobile, "reason": "报销表单复杂,未做响应式布局"},
-			{"key": nodeKey("2", "3"), "line": LineMobile, "reason": "复核要对照大屏影像"},
+			{"key": nodeKey("0", "0"), "line": LineOffline, "plan": "拍照上传,OCR 识别后线上签字"}, // 原因赵倩已写,这里补线上化方案
+			{"key": nodeKey("0", "1"), "line": LineOffline, "reason": "预算员要求纸质单据逐笔核签", "plan": "预算表线上核签"},
+			{"key": nodeKey("0", "2"), "line": LineOffline, "reason": "档案管理制度只收纸质凭证", "plan": "影像化归档"},
+			{"key": nodeKey("2", "0"), "line": LineMobile, "reason": "商旅平台只有网页版", "plan": "接口对接商旅平台"},
+			{"key": nodeKey("2", "1"), "line": LineMobile, "reason": "费控系统没有移动端", "plan": "接入费控移动端"},
+			{"key": nodeKey("2", "2"), "line": LineMobile, "reason": "报销表单复杂,未做响应式布局", "plan": "移动端表单分步填写"},
+			{"key": nodeKey("2", "3"), "line": LineMobile, "reason": "复核要对照大屏影像", "plan": "影像同步到移动端"},
+			{"key": nodeKey("1", "2"), "line": LineInterop, "plan": "银企直连自动回写"}, // 只不互通:不用写原因
 		},
 	})
 	v = e.intake(pm1, pid)
@@ -783,4 +787,139 @@ func TestIntakeLegacyProject(t *testing.T) {
 	if _, _, csv := e.raw(admin, "/api/projects/export.csv"); !strings.Contains(csv, "无承接记录") || strings.Contains(csv, "承接完成") {
 		t.Fatalf("清单里应写「无承接记录」:\n%s", csv)
 	}
+}
+
+// 线上化方案按节点写(2026-12-14):每个问题节点都要写一句「这个节点怎么线上化」,PM(或推进线负责人)
+// 写,被交由的经办只能写原因;整体方案条目降级为可选的补充说明——按条填写、空条丢弃、上限 30 条、
+// 旧版整段 summary 仍然接受,写没写都不再计入缺项。
+func TestIntakePlanAndNotes(t *testing.T) {
+	e := newTestEnv(t)
+	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+	pmo, _ := e.createUser(admin, "周琳", RoleViewer)
+	pm, pmID := e.createUser(admin, "陈昊", RolePM)
+	bh, bhID := e.createUser(admin, "赵经办", RoleHandler) // 加进项目、被交由写原因的经办
+	out, _ := e.createUser(admin, "孙外人", RoleHandler)   // 有岗位但不在项目里:改不了方案
+	owner, ownerID := e.createUser(admin, "钱主任", RoleHandler)
+	pid, v := e.readyFor(admin, pmo, pm, pmID, "按条填写的流程")
+	base := "/api/projects/" + pid
+	sol := base + "/intake/solution"
+	offKey := dig(v, "lines", "0", "nodes", "0", "key").(string) // 纸质签字:线下节点
+	mobKey := dig(v, "lines", "2", "nodes", "0", "key").(string) // 复印登记:线上但不支持移动端
+	hasMissing := func(v map[string]any, want string) bool {
+		for _, raw := range dig(v, "missing").([]any) {
+			if raw == want {
+				return true
+			}
+		}
+		return false
+	}
+	// noSummaryMissing 补充说明可选:缺项里没有「线上化方案 / 整体」这类整体方案的提示
+	noSummaryMissing := func(v map[string]any) {
+		for _, raw := range dig(v, "missing").([]any) {
+			s := raw.(string)
+			if strings.Contains(s, "线上化方案") || strings.Contains(s, "整体") {
+				t.Fatalf("补充说明不应再计入缺项: %v", dig(v, "missing"))
+			}
+		}
+	}
+	// noPlanMissing 线上化方案按节点写齐:连「怎么线上化」的逐节点提示也没有
+	noPlanMissing := func(v map[string]any) {
+		noSummaryMissing(v)
+		for _, raw := range dig(v, "missing").([]any) {
+			if strings.Contains(raw.(string), "怎么线上化") {
+				t.Fatalf("线上化方案写齐后缺项里不该再有提示: %v", dig(v, "missing"))
+			}
+		}
+	}
+
+	// 问题节点没写线上化方案:缺项精确到节点;补充说明没写不算缺
+	v = e.intake(pm, pid)
+	if !hasMissing(v, "「纸质签字」怎么线上化") || !hasMissing(v, "「复印登记」怎么线上化") {
+		t.Fatalf("问题节点没写线上化方案应精确提示: %v", dig(v, "missing"))
+	}
+	noSummaryMissing(v)
+
+	// ---- 补充说明(原整体线上化方案条目):按条填的口径不变,写没写都不影响缺项 ----
+	// 三条里有一条空白:空条丢弃,summaryItems 只剩两条,summary 同步成换行拼接
+	e.must(pm, "PUT", sol, map[string]any{"summaryItems": []string{"发票影像采集与查验线上化", "  ", "商旅与费控接口自动回写"}})
+	v = e.intake(pm, pid)
+	if items := dig(v, "summaryItems").([]any); len(items) != 2 {
+		t.Fatalf("空条应被丢弃: %v", items)
+	}
+	got(t, v, "summaryItems", "0", "发票影像采集与查验线上化")
+	got(t, v, "summaryItems", "1", "商旅与费控接口自动回写")
+	got(t, v, "summary", "发票影像采集与查验线上化\n商旅与费控接口自动回写")
+	_, events := e.list(admin, base+"/events")
+	sawSections := false
+	for _, raw := range events {
+		if ev := raw.(map[string]any); ev["kind"] == "intake_solution_updated" && dig(ev, "detail", "sections", "0") == "整体线上化方案 ×2 条" {
+			sawSections = true
+		}
+	}
+	if !sawSections {
+		t.Fatalf("动态里应记「整体线上化方案 ×2 条」: %+v", events)
+	}
+
+	// 只写旧版的整段 summary:条目被清空,读取退回按一条算;缺项里仍然没有整体方案的提示
+	e.must(pm, "PUT", sol, map[string]any{"summary": "整段写的方案"})
+	v = e.intake(pm, pid)
+	got(t, v, "summary", "整段写的方案")
+	got(t, v, "summaryItems", "0", "整段写的方案")
+	if items := dig(v, "summaryItems").([]any); len(items) != 1 {
+		t.Fatalf("旧版整段应按一条算: %v", items)
+	}
+	noSummaryMissing(v)
+
+	// 上限与权限:一次最多 30 条;不在项目里的 BH 改不动
+	many := []string{}
+	for i := 0; i < 31; i++ {
+		many = append(many, "第"+itoa(i+1)+"条")
+	}
+	e.fail(pm, "PUT", sol, map[string]any{"summaryItems": many}, 400, "线上化方案一次最多 30 条")
+	e.fail(out, "PUT", sol, map[string]any{"summaryItems": []string{"越权的一条"}}, 403, "权限")
+
+	// 全空白条目等于没写:summary 清空,缺项里也不再提示(补充说明可选)
+	e.must(pm, "PUT", sol, map[string]any{"summaryItems": []string{"", " "}})
+	v = e.intake(pm, pid)
+	if items := dig(v, "summaryItems").([]any); len(items) != 0 {
+		t.Fatalf("全空白条目应清空: %v", items)
+	}
+	got(t, v, "summary", "")
+	noSummaryMissing(v)
+
+	// ---- 线上化方案按节点写:PM 保存,GET 在节点上能看到;写齐后缺项里不再有提示 ----
+	v = e.must(pm, "PUT", sol, map[string]any{"nodes": []map[string]any{
+		{"key": offKey, "line": LineOffline, "plan": "拍照上传,OCR 识别后线上签字"},
+		{"key": mobKey, "line": LineMobile, "plan": "接入移动端待办,手机上登记"},
+	}})
+	got(t, v, "lines", "0", "nodes", "0", "plan", "拍照上传,OCR 识别后线上签字")
+	got(t, v, "lines", "2", "nodes", "0", "plan", "接入移动端待办,手机上登记")
+	_, events = e.list(admin, base+"/events")
+	sawSections = false
+	for _, raw := range events {
+		if ev := raw.(map[string]any); ev["kind"] == "intake_solution_updated" && dig(ev, "detail", "sections", "0") == "线上化方案 ×2" {
+			sawSections = true
+		}
+	}
+	if !sawSections {
+		t.Fatalf("动态里应记「线上化方案 ×2」: %+v", events)
+	}
+	v = e.intake(pm, pid)
+	noPlanMissing(v)
+
+	// 被交由的经办只能写原因,写不了线上化方案;推进线的负责人可以写
+	e.must(pm, "PUT", base+"/members", map[string]any{"userId": bhID, "role": RoleHandler, "action": "add"})
+	e.must(pm, "PUT", base+"/members", map[string]any{"userId": ownerID, "role": RoleHandler, "action": "add"})
+	e.must(pm, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": offKey, "line": LineOffline, "assigneeId": bhID}}})
+	e.fail(bh, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": offKey, "line": LineOffline, "plan": "越权的方案"}}}, 403, "权限")
+	e.fail(out, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": offKey, "line": LineOffline, "plan": "越权的方案"}}}, 403, "权限")
+	v = e.must(bh, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": offKey, "line": LineOffline, "reason": "行政部要求纸质留底"}}})
+	got(t, v, "lines", "0", "nodes", "0", "reason", "行政部要求纸质留底")
+	e.must(pm, "PUT", sol, map[string]any{"lines": []map[string]any{{"key": LineOffline, "ownerId": ownerID}}})
+	v = e.must(owner, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": offKey, "line": LineOffline, "plan": "影像归档,签字线上化"}}})
+	got(t, v, "lines", "0", "nodes", "0", "plan", "影像归档,签字线上化")
+
+	// 方案齐备、补充说明为空:缺项里既没有「线上化方案」也没有「整体」
+	v = e.intake(pm, pid)
+	noPlanMissing(v)
 }

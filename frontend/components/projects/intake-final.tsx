@@ -17,6 +17,7 @@ import { completenessText, diagnosisChanged, nodeLabel, nodeMeta } from "@/lib/i
 import { useAction } from "@/components/projects/intake-action";
 import { CountTiles } from "@/components/projects/intake-bits";
 import { PointList, ReasonsReadonly } from "@/components/projects/intake-solution";
+import { SummaryItems } from "@/components/projects/intake-summary-items";
 import { Avatar } from "@/components/projects/stage-rail";
 import { Field } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
@@ -65,8 +66,14 @@ export function IntakeFinal({ v, project, me, onSaved }: { v: IntakeView; projec
           </dd>
           <dt className="text-[color:var(--ink-2)]">流程是否完整</dt>
           <dd className="whitespace-pre-wrap text-neutral-900">{completenessText(v.completeness, v.completenessNote)}</dd>
-          <dt className="text-[color:var(--ink-2)]">整体方案</dt>
-          <dd className="whitespace-pre-wrap text-neutral-900">{v.summary || "—"}</dd>
+          {v.summaryItems.some((s) => s.trim()) && (
+            <>
+              <dt className="text-[color:var(--ink-2)]">补充说明</dt>
+              <dd className="text-neutral-900">
+                <SummaryItems items={v.summaryItems} />
+              </dd>
+            </>
+          )}
         </dl>
         <p className="mt-3.5 text-xs font-semibold text-[color:var(--ink-2)]">自动诊断：提交时的三类节点，以及当前工作副本里还剩多少</p>
         <CountTiles lines={v.lines} className="mt-2" />

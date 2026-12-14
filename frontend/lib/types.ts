@@ -441,8 +441,14 @@ export interface ProjectCaps {
   triage: boolean;
   /** 需求承接的终审:PMO 岗位与管理员 */
   final: boolean;
+  /** 把整个项目交给一位 BH 管理:项目 PM、CTO 与管理员 */
+  transfer: boolean;
+  /** 收回交给 BH 的管理:同一批人 */
+  takeBack: boolean;
   isPM: boolean;
   isHandler: boolean;
+  /** 我是项目被交给管理的 BH:在本项目里与 PM 同权 */
+  isManager: boolean;
   isCTO: boolean;
   /** 岗位为 PMO(项目管理办公室) */
   isPMO: boolean;
@@ -456,6 +462,9 @@ export interface ProjectView extends Project {
   countersignN: number;
   hasPm: boolean;
   leadPmName: string;
+  /** 整个项目交给哪位 BH 管理;"" = 没有交付,PM 保留全权 */
+  managerId: string;
+  managerName: string;
   /** 完成申请发起人的显示名(能解析到才带) */
   completionRequestedByName?: string;
   stages: StageView[];
@@ -546,6 +555,8 @@ export interface IntakeNode extends NodeRef {
   /** v2:这个节点为什么是线下 / 不支持移动端;实施方式与被交由的经办(按 node_key 跨线同一份) */
   reason: string;
   impl: ImplMode | "";
+  /** v2:这个节点怎么线上化(一句);空串 = 还没写,提交前每个问题节点都要写 */
+  plan: string;
   /** 交由别人写时约定的「几号前写完」;"YYYY-MM-DD" 或空(选填) */
   dueDate?: string;
   assigneeId: string;
@@ -657,8 +668,9 @@ export interface IntakeView {
   /** 流程是否完整:complete | gaps | ""(尚未确认) */
   completeness: string;
   completenessNote: string;
-  /** 综合方案总述(整体线上化方案) */
+  /** 补充说明(选填):逐节点方案写不下的整体想法;没有也不算缺项 */
   summary: string;
+  summaryItems: string[];
   lines: IntakeLine[];
   points: IntakePoint[];
   /** 最近一轮评审里各位评审人的逐节点结论(跳过 CTO 的路径没有) */

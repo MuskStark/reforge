@@ -17,6 +17,7 @@ import {
   LifeBuoy,
   MessageSquare,
   Stamp,
+  Undo2,
   UserPlus,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -53,6 +54,11 @@ export function describe(n: NotificationItem): { Icon: typeof BellOff; tone: str
       return { Icon: MessageSquare, tone: "bg-[rgba(120,120,128,0.12)] text-[color:var(--ink-2)]", target: inProject("activity") };
     case "member_added":
       return { Icon: UserPlus, tone: "bg-[color:var(--green-soft)] text-[color:var(--green-deep)]", target: inProject() };
+    // 整体交给 BH 管理 / 收回:标题由后端直接给,这里只管图标与落点
+    case "project_transferred":
+      return { Icon: UserPlus, tone: "bg-[color:var(--green-soft)] text-[color:var(--green-deep)]", target: inProject() };
+    case "project_taken_back":
+      return { Icon: Undo2, tone: "bg-[rgba(120,120,128,0.12)] text-[color:var(--ink-2)]", target: inProject() };
     case "health":
       return { Icon: HeartPulse, tone: "bg-[color:var(--amber-soft)] text-[color:var(--amber-deep)]", target: inProject("overview") };
     case "stage_rewound":

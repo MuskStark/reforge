@@ -95,6 +95,8 @@ const (
 	maxIntakeNodeNote = 500
 	maxIntakePoints   = 100
 	maxIntakeNodes    = 500 // 单次请求最多改动的节点数
+
+	maxIntakeSummaryItems = 30 // 补充说明(原整体线上化方案条目)单次保存的条数上限
 )
 
 var (
@@ -332,13 +334,14 @@ func parseSupport(raw []byte) CtoSupport {
 }
 
 // NodeView 诊断出的节点 + 承接方案里对它的处理。
-// Reason / Impl / Assignee 是逐节点的数据,按 node_key 跨线去重后填进每条线的同名节点(同一节点
+// Reason / Plan / Impl / Assignee 是逐节点的数据,按 node_key 跨线去重后填进每条线的同名节点(同一节点
 // 计入两类时,两处视图里的值相同);Status / Note 是 2026-11-29 精简前的标注,只保留存量。
 type NodeView struct {
 	NodeRef
 	Status        string     `json:"status"`
 	Note          string     `json:"note"`
 	Reason        string     `json:"reason"`
+	Plan          string     `json:"plan"` // 这个节点怎么线上化(每条一句话,必填)
 	Impl          string     `json:"impl"`
 	AssigneeID    string     `json:"assigneeId"`
 	AssigneeName  string     `json:"assigneeName"`
@@ -443,11 +446,13 @@ type IntakeView struct {
 	AsIs    Diagnosis `json:"asIs"`
 	Current Diagnosis `json:"current"`
 
-	Completeness     string         `json:"completeness"`
-	CompletenessNote string         `json:"completenessNote"`
-	Summary          string         `json:"summary"`
-	Lines            []LineView     `json:"lines"`
-	Points           []*IntakePoint `json:"points"`
+	Completeness     string `json:"completeness"`
+	CompletenessNote string `json:"completenessNote"`
+	Summary          string `json:"summary"` // 补充说明的整段文本:条目用换行拼接(旧数据即原文);可选,不再是必填的整体方案
+	// 补充说明的条目(空条已丢弃;旧数据只有整段时按一条返回)
+	SummaryItems []string       `json:"summaryItems"`
+	Lines        []LineView     `json:"lines"`
+	Points       []*IntakePoint `json:"points"`
 	// 最近一轮评审里各位评审人的逐节点结论(没有评审、或这一轮还没人写时为空)
 	Analyses   []NodeAnalysis `json:"analyses"`
 	Finals     []*IntakeFinal `json:"finals"`
@@ -560,6 +565,24 @@ func branchNodeKeys(d Diagnosis, plans map[string]NodePlan) []string {
 				seen[ref.Key] = true
 				out = append(out, ref.Key)
 			}
+		}
+	}
+	return out
+}
+
+// problemNodeRefs 全部问题节点(三类诊断里出现过的节点,按 node_key 去重,双计入只保留第一次),
+// 按 线下 → 移动端 → 不互通 的顺序排列,与前端 problemNodes 同一份清单。线上化方案与实施方式
+// 按这份清单逐节点检查(原因除外——只不互通的节点不写原因)
+func problemNodeRefs(d Diagnosis) []NodeRef {
+	seen := map[string]bool{}
+	out := []NodeRef{}
+	for _, line := range []string{LineOffline, LineMobile, LineInterop} {
+		for _, ref := range d.refs(line) {
+			if seen[ref.Key] {
+				continue
+			}
+			seen[ref.Key] = true
+			out = append(out, ref)
 		}
 	}
 	return out

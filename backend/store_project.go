@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_active ON projects (process_id)
   WHERE status IN ('active', 'on_hold');
 CREATE INDEX IF NOT EXISTS idx_projects_status ON projects (status, current_stage);
+-- 整体交给某位 BH 管理:manager_id 指向项目里的一位 BH,其在本项目与 PM 同权(perms.go caps.Manager);空 = 没有交付
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS manager_id TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS project_stages (
   id         TEXT PRIMARY KEY,
@@ -191,7 +193,8 @@ const projectCols = `pr.id, pr.process_id, pr.name, pr.status, pr.current_stage,
 	pr.started_at, pr.completed_at, pr.version, pr.created_by, pr.created_at, pr.updated_at, pr.template,
 	COALESCE((SELECT COALESCE(NULLIF(su.display_name, ''), su.username) FROM users su WHERE su.id = pr.created_by), ''),
 	pr.lead_pm_id, pr.triage_done_at, pr.triage_by, pr.final_status, pr.final_review_id, pr.cto_support, pr.intake_passed_at,
-	pr.completion_status, pr.completion_requested_at, pr.completion_requested_by, pr.completion_note`
+	pr.completion_status, pr.completion_requested_at, pr.completion_requested_by, pr.completion_note,
+	pr.manager_id`
 
 func scanProject(sc scanner) (*Project, error) {
 	var pr Project
@@ -201,7 +204,8 @@ func scanProject(sc scanner) (*Project, error) {
 		&pr.Value, &pr.Complexity, &analysis, &pr.Health, &pr.DueDate,
 		&started, &completed, &pr.Version, &pr.CreatedBy, &pr.CreatedAt, &pr.UpdatedAt, &tpl, &pr.CreatedByName,
 		&pr.LeadPmID, &triaged, &pr.TriageBy, &pr.FinalStatus, &pr.FinalReviewID, &support, &intakePassed,
-		&pr.CompletionStatus, &completionAt, &pr.CompletionRequestedBy, &pr.CompletionNote); err != nil {
+		&pr.CompletionStatus, &completionAt, &pr.CompletionRequestedBy, &pr.CompletionNote,
+		&pr.ManagerID); err != nil {
 		return nil, err
 	}
 	pr.Analysis = rawOrNull(analysis)
@@ -954,6 +958,8 @@ func (b *projectBundle) view(pr *Project, users []*User, c caps) *ProjectView {
 		}
 	}
 	v.LeadPmID, v.LeadPmName = leadPmOf(pr, v.Members)
+	// 整体交付的 BH:人还在项目里且仍是 BH 才展示,否则报空(见 managerOf)
+	v.ManagerID, v.ManagerName = managerOf(pr, v.Members)
 	// 完成申请的发起人显示名:用户目录能解析就用,否则在成员里找(发起人通常是项目的 PM)
 	if pr.CompletionRequestedBy != "" {
 		for _, u := range users {

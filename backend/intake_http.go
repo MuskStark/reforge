@@ -209,7 +209,7 @@ func (s *postgresStore) handleIntakeTriage(w http.ResponseWriter, r *http.Reques
 			}
 		}
 		if body.Completeness != nil || body.CompletenessNote != nil {
-			if err := saveIntakeReviewTx(ctx, tx, pr.ID, body.Completeness, body.CompletenessNote, nil, a.ID); err != nil {
+			if err := saveIntakeReviewTx(ctx, tx, pr.ID, body.Completeness, body.CompletenessNote, nil, nil, a.ID); err != nil {
 				return err
 			}
 			changed = append(changed, "流程是否完整")
@@ -262,9 +262,13 @@ func (s *postgresStore) handleIntakeTriage(w http.ResponseWriter, r *http.Reques
 
 // ---- PM 的承接方案 ----
 
-// handleIntakeSolution PUT /api/projects/{id}/intake/solution —— 承接方案:流程是否完整、整体线上化方案,
-// 逐节点的原因 / 实施方式 / 交由(按节点粒度,同一节点跨线只算一份),以及旧版的三条推进线(存量兼容,不再必填)。
-// PM、CTO、管理员能改全部;被交由的经办只能改自己节点的原因。只能在 PM 推进时修改。
+// handleIntakeSolution PUT /api/projects/{id}/intake/solution —— 承接方案:流程是否完整,逐节点的
+// 原因 / 线上化方案 / 实施方式 / 交由(按节点粒度,同一节点跨线只算一份;plan 是「这个节点怎么线上化」
+// 的一句话,PM 写、每个问题节点必填),可选的补充说明(按条填写:summaryItems 是条目数组,空条丢弃、
+// 一次最多 30 条;旧版的整段 summary 仍然接受,两者同给时以条目为准;2026-12-14 起不再是必填的整体方案),
+// 以及旧版的三条推进线(存量兼容,不再必填)。
+// PM、CTO、管理员能改全部;推进线的负责人可以改自己那条的节点(含线上化方案);被交由的经办只能改
+// 自己节点的原因。只能在 PM 推进时修改。
 func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Request) {
 	a, ok := currentActor(w, r, s)
 	if !ok {
@@ -280,16 +284,18 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 		Key        string  `json:"key"`
 		Line       string  `json:"line"`
 		Reason     *string `json:"reason"`
+		Plan       *string `json:"plan"` // 这个节点怎么线上化(PM / 推进线负责人写)
 		Impl       *string `json:"impl"`
 		AssigneeID *string `json:"assigneeId"`
 		DueDate    *string `json:"dueDate"` // 这个节点原因的截止日(YYYY-MM-DD;空串清除)
 	}
 	var body struct {
-		Completeness     *string  `json:"completeness"`
-		CompletenessNote *string  `json:"completenessNote"`
-		Summary          *string  `json:"summary"`
-		Lines            []lineIn `json:"lines"`
-		Nodes            []nodeIn `json:"nodes"`
+		Completeness     *string   `json:"completeness"`
+		CompletenessNote *string   `json:"completenessNote"`
+		Summary          *string   `json:"summary"`
+		SummaryItems     *[]string `json:"summaryItems"`
+		Lines            []lineIn  `json:"lines"`
+		Nodes            []nodeIn  `json:"nodes"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "请求数据格式不正确")
@@ -343,6 +349,23 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 			t := trimRunes(*n.Reason, maxIntakeText)
 			n.Reason = &t
 		}
+		if n.Plan != nil {
+			t := trimRunes(*n.Plan, maxIntakeText)
+			n.Plan = &t
+		}
+	}
+	// 整体线上化方案按条填写:去首尾空白(限长)后丢弃空条;与旧版 summary 同时给时以条目为准
+	items := []string{}
+	if body.SummaryItems != nil {
+		if len(*body.SummaryItems) > maxIntakeSummaryItems {
+			writeError(w, http.StatusBadRequest, "线上化方案一次最多 "+itoa(maxIntakeSummaryItems)+" 条")
+			return
+		}
+		for _, s := range *body.SummaryItems {
+			if t := trimRunes(s, maxIntakeText); t != "" {
+				items = append(items, t)
+			}
+		}
 	}
 	err := s.withProjectLock(r.Context(), pathID(r), func(tx *sql.Tx, pr *Project, stages []ProjectStage) error {
 		ctx := r.Context()
@@ -355,7 +378,7 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 		}
 		// 权限:整体字段与方案要能管理项目;逐节点的数据,管理者或被交由的经办(只能改自己节点的原因)。
 		// 权限校验先于状态校验——与项目里其他接口一致
-		global := body.Completeness != nil || body.CompletenessNote != nil || body.Summary != nil
+		global := body.Completeness != nil || body.CompletenessNote != nil || body.Summary != nil || body.SummaryItems != nil
 		lines, err := loadLinesTx(ctx, tx, pr.ID)
 		if err != nil {
 			return err
@@ -400,8 +423,8 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 			if c.manage() || owns(n.Line) {
 				continue
 			}
-			// 被交由的经办:只能改自己节点的原因,实施方式与换人都归 PM
-			if n.Impl != nil || n.AssigneeID != nil || merged[n.Key].AssigneeID != a.ID {
+			// 被交由的经办:只能改自己节点的原因,线上化方案、实施方式与换人都归 PM(或推进线负责人)
+			if n.Impl != nil || n.Plan != nil || n.AssigneeID != nil || merged[n.Key].AssigneeID != a.ID {
 				return noPermission()
 			}
 		}
@@ -429,10 +452,19 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 		}
 		changed := []string{}
 		if global {
-			if err := saveIntakeReviewTx(ctx, tx, pr.ID, body.Completeness, body.CompletenessNote, body.Summary, a.ID); err != nil {
+			// 按条填写时两个口径一起写:summary_items 整体覆盖,summary 同步成条目的换行拼接;
+			// 只写旧版整段 summary 时由 saveIntakeReviewTx 把 summary_items 清空
+			summary, summaryItems := body.Summary, (*[]string)(nil)
+			if body.SummaryItems != nil {
+				joined := strings.Join(items, "\n")
+				summary, summaryItems = &joined, &items
+			}
+			if err := saveIntakeReviewTx(ctx, tx, pr.ID, body.Completeness, body.CompletenessNote, summary, summaryItems, a.ID); err != nil {
 				return err
 			}
-			if body.Summary != nil {
+			if body.SummaryItems != nil {
+				changed = append(changed, "整体线上化方案 ×"+itoa(len(items))+" 条")
+			} else if body.Summary != nil {
 				changed = append(changed, "整体线上化方案")
 			}
 			if body.Completeness != nil || body.CompletenessNote != nil {
@@ -463,7 +495,7 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 				}
 			}
 		}
-		// 逐节点的写入:原因、实施方式、交由。换了交由的人要通知,动态里也记一笔
+		// 逐节点的写入:原因、线上化方案、实施方式、交由。换了交由的人要通知,动态里也记一笔
 		nodeNames := nodeNames(diag, func() []string {
 			keys := make([]string, 0, len(body.Nodes))
 			for _, n := range body.Nodes {
@@ -471,13 +503,16 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 			}
 			return keys
 		}())
-		reasons, impls, assignees, dues := 0, 0, 0, 0
+		reasons, plans, impls, assignees, dues := 0, 0, 0, 0, 0
 		for _, n := range body.Nodes {
-			if err := saveNodeTx(ctx, tx, pr.ID, n.Line, n.Key, n.Reason, n.Impl, n.AssigneeID, n.DueDate, a.ID); err != nil {
+			if err := saveNodeTx(ctx, tx, pr.ID, n.Line, n.Key, n.Reason, n.Plan, n.Impl, n.AssigneeID, n.DueDate, a.ID); err != nil {
 				return err
 			}
 			if n.Reason != nil {
 				reasons++
+			}
+			if n.Plan != nil {
+				plans++
 			}
 			if n.Impl != nil {
 				impls++
@@ -508,6 +543,9 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 		}
 		if reasons > 0 {
 			changed = append(changed, "节点原因 ×"+itoa(reasons))
+		}
+		if plans > 0 {
+			changed = append(changed, "线上化方案 ×"+itoa(plans))
 		}
 		if impls > 0 {
 			changed = append(changed, "实施方式 ×"+itoa(impls))

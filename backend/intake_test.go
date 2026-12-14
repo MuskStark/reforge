@@ -405,8 +405,9 @@ func TestIntakeRules(t *testing.T) {
 		t.Fatalf("推进线的名称与顺序: %v", intakeLineKeys)
 	}
 
-	// 提交承接方案前的完整性(2026-11-29 分析简化 v2):完整性要确认「结构完整」;每个线下与移动端
-	// 节点各写原因(逐节点,缺哪个精确到节点);有待改造节点时要写整体方案;不互通节点不写原因;价值与复杂度已评估
+	// 提交承接方案前的完整性(2026-12-14 线上化方案按节点写):完整性要确认「结构完整」;每个线下与
+	// 移动端节点各写原因(逐节点,缺哪个精确到节点);每个问题节点(含只不互通的)写明怎么线上化;
+	// 价值与复杂度已评估。整体方案条目降级为可选的补充说明,不再计入缺项
 	no, yes := boolp(false), boolp(true)
 	d := Diagnose([]Step{
 		offline("a", "发票粘贴"),
@@ -415,35 +416,43 @@ func TestIntakeRules(t *testing.T) {
 		mstep("d", "付款回写", "费控", true, no),    // 只不互通:PM 不写原因
 		mstep("e", "报销填写", "费控", false, nil),  // 只不支持移动端
 	})
-	complete := intakeRow{Completeness: Complete, Summary: "整体方案"}
+	complete := intakeRow{Completeness: Complete, Summary: "可选的补充说明"}
 	plans := map[string]NodePlan{
-		mkey("a"): {Reason: "财务要求核对原件"},
-		mkey("c"): {Reason: "商旅平台只有网页"}, // 双计入节点的原因(记在移动端一份)
-		mkey("e"): {Reason: "表单复杂"},
+		mkey("a"): {Reason: "财务要求核对原件", Plan: "影像化后线上核对"},
+		mkey("c"): {Reason: "商旅平台只有网页", Plan: "接口对接商旅平台"}, // 双计入节点的原因(记在移动端一份)
+		mkey("e"): {Reason: "表单复杂", Plan: "移动端表单分步填写"},
+		mkey("d"): {Plan: "接口自动回写"}, // 只不互通的节点:没有原因,但线上化方案要写
 	}
-	// 缺「预算审核」的原因;不互通的付款回写不要求原因
-	wantStrings(t, intakeMissing(d, complete, plans, true, true), []string{"「预算审核」的原因"}, "缺一个节点的原因")
+	// 缺「预算审核」的原因与线上化方案;不互通的付款回写不要求原因
+	wantStrings(t, intakeMissing(d, complete, plans, true, true), []string{"「预算审核」的原因", "「预算审核」怎么线上化"}, "缺一个节点的原因")
 
-	// 全缺:完整性未确认 + 每个线下与移动端节点的原因 + 整体方案
+	// 全缺:完整性未确认 + 每个线下与移动端节点的原因 + 每个问题节点怎么线上化(线下 → 移动端 → 不互通)
 	wantStrings(t, intakeMissing(d, intakeRow{}, nil, true, true), []string{
 		"还没确认流程是否完整",
 		"「发票粘贴」的原因", "「预算审核」的原因",
 		"「行程预订」的原因", "「报销填写」的原因",
-		"还没写整体线上化方案",
+		"「发票粘贴」怎么线上化", "「预算审核」怎么线上化", "「行程预订」怎么线上化", "「报销填写」怎么线上化", "「付款回写」怎么线上化",
 	}, "全缺")
 
 	// 有缺口:补全并确认「结构完整」之前不能提交(其余缺项并列列出,这里只看完整性这一条)
-	gapPlans := map[string]NodePlan{mkey("a"): {Reason: "x"}, mkey("b"): {Reason: "x"}, mkey("c"): {Reason: "x"}, mkey("e"): {Reason: "x"}}
+	gapPlans := map[string]NodePlan{
+		mkey("a"): {Reason: "x", Plan: "x"}, mkey("b"): {Reason: "x", Plan: "x"},
+		mkey("c"): {Reason: "x", Plan: "x"}, mkey("e"): {Reason: "x", Plan: "x"}, mkey("d"): {Plan: "x"},
+	}
 	wantStrings(t, intakeMissing(d, intakeRow{Completeness: HasGaps, Summary: "整体方案"}, gapPlans, true, true),
 		[]string{"流程还有缺口，补全并确认「结构完整」后才能提交"}, "缺口未确认")
 
-	// 齐备:不互通的付款回写没有原因,也不计入缺项
-	plans[mkey("b")] = NodePlan{Reason: "预算员要求纸质单据逐笔核签"}
+	// 齐备:不互通的付款回写没有原因,也不计入缺项;补充说明没写不算缺
+	plans[mkey("b")] = NodePlan{Reason: "预算员要求纸质单据逐笔核签", Plan: "预算表线上核签"}
 	if got := intakeMissing(d, complete, plans, true, true); len(got) != 0 {
 		t.Fatalf("齐备时不应再有缺项: %v", got)
 	}
+	// 补充说明可选:整段与条目写了没写都不影响缺项
+	if got := intakeMissing(d, intakeRow{Completeness: Complete}, plans, true, true); len(got) != 0 {
+		t.Fatalf("补充说明没写不应计入缺项: %v", got)
+	}
 
-	// 三类都没有待改造节点:不要求整体方案,流程完整性仍要确认
+	// 三类都没有待改造节点:不要求原因与线上化方案,流程完整性仍要确认
 	empty := Diagnose([]Step{mstep("a", "提交", "OA", true, yes)})
 	if empty.hasAny() || len(intakeMissing(empty, complete, nil, true, true)) != 0 {
 		t.Fatalf("无待改造节点、流程完整性已确认时应齐备")
@@ -456,8 +465,8 @@ func TestIntakeRules(t *testing.T) {
 	wantStrings(t, intakeMissing(empty, complete, nil, true, false), []string{"还没评估复杂度"}, "缺复杂度")
 
 	// 分行实施的节点按诊断顺序去重:实施方式是节点属性,双计入节点(行程预订)只算一次
-	plans[mkey("b")] = NodePlan{Reason: "预算员要求纸质单据逐笔核签", Impl: ImplBranch}
-	plans[mkey("c")] = NodePlan{Reason: "商旅平台只有网页", Impl: ImplBranch}
+	plans[mkey("b")] = NodePlan{Reason: "预算员要求纸质单据逐笔核签", Plan: "预算表线上核签", Impl: ImplBranch}
+	plans[mkey("c")] = NodePlan{Reason: "商旅平台只有网页", Plan: "接口对接商旅平台", Impl: ImplBranch}
 	if keys := branchNodeKeys(d, plans); len(keys) != 2 || keys[0] != mkey("b") || keys[1] != mkey("c") {
 		t.Fatalf("分行实施的节点: %v", keys)
 	}
@@ -475,5 +484,35 @@ func TestParseSupport(t *testing.T) {
 	s := parseSupport([]byte(`{"status":"requested","reason":"接口能力需要预判"}`))
 	if s.Status != SupportRequested || s.Reason != "接口能力需要预判" {
 		t.Fatalf("解析申请协助现状: %+v", s)
+	}
+}
+
+// 补充说明(原整体线上化方案条目)的条目口径:按条写的条目去掉空条后优先;没有条目时退回旧版的
+// 整段 summary(按一条算);两者都没有为空。视图展示用同一份口径;缺项判断不再看它(2026-12-14 起可选)
+func TestIntakeRowItems(t *testing.T) {
+	for _, tc := range []struct {
+		what string
+		row  intakeRow
+		want []string
+	}{
+		{"按条写的优先,空条不算", intakeRow{SummaryItems: []string{"第一条", "  ", ""}, Summary: "旧版整段"}, []string{"第一条"}},
+		{"只有旧版整段时按一条算", intakeRow{Summary: "旧版整段"}, []string{"旧版整段"}},
+		{"条目全是空白等于没写", intakeRow{SummaryItems: []string{"", " "}}, []string{}},
+		{"条目为空数组", intakeRow{SummaryItems: []string{}}, []string{}},
+		{"两者都没有", intakeRow{}, []string{}},
+	} {
+		wantStrings(t, tc.row.items(), tc.want, tc.what)
+	}
+	// 缺项判断:补充说明可选,写了没写、全空白条目都不计入缺项(线上化方案改按节点,见 TestIntakeRules)
+	d := Diagnose([]Step{offline("a", "纸质归档")})
+	plans := map[string]NodePlan{mkey("a"): {Reason: "档案制度要求", Plan: "影像化归档"}}
+	if got := intakeMissing(d, intakeRow{Completeness: Complete, SummaryItems: []string{"  "}}, plans, true, true); len(got) != 0 {
+		t.Fatalf("全空白条目不应计入缺项: %v", got)
+	}
+	if got := intakeMissing(d, intakeRow{Completeness: Complete, SummaryItems: []string{"影像化归档"}}, plans, true, true); len(got) != 0 {
+		t.Fatalf("有条目时更不应有缺项: %v", got)
+	}
+	if got := intakeMissing(d, intakeRow{Completeness: Complete}, plans, true, true); len(got) != 0 {
+		t.Fatalf("补充说明没写也不应计入缺项: %v", got)
 	}
 }

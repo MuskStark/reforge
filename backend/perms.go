@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"net/http"
 )
 
@@ -46,6 +48,7 @@ type caps struct {
 	Dev     bool
 	Viewer  bool
 	PMO     bool // 岗位为 PMO:做需求承接的初级分析、指派 PM 与终审(全局生效,不需要逐项目添加)
+	Manager bool // 项目被 PM 交给某位 BH 管理,该 BH 在本项目里与 PM 同权
 }
 
 func capsFor(a actor, projectRoles []string) caps {
@@ -68,8 +71,9 @@ func capsFor(a actor, projectRoles []string) caps {
 // member 是否项目参与者(可看可评论的范围内的人;PMO 只读)
 func (c caps) member() bool { return c.Admin || c.CTO || c.PM || c.Handler || c.Dev }
 
-// manage 能否计划与推进:改计划、提交评审、回退阶段(成员的分配另见 canAssign)
-func (c caps) manage() bool { return c.Admin || c.CTO || c.PM }
+// manage 能否计划与推进:改计划、提交评审、回退阶段(成员的分配另见 canAssign);
+// 被 PM 整体交付管理项目的 BH 与 PM 同权
+func (c caps) manage() bool { return c.Admin || c.CTO || c.PM || c.Manager }
 
 // triage 能否做需求承接的初级分析:PMO 做,管理员兜底(见 intake.go)
 func (c caps) triage() bool { return c.Admin || c.PMO }
@@ -94,7 +98,7 @@ func (c caps) assign() bool { return c.Admin || c.PMO }
 
 // canAssign 能否增删某一类项目成员。流程的权限分配按类划分:
 //
-//	管理员 —— 全部;PMO —— PM(项目经理);CTO —— TH(科技经办);PM —— BH(业务经办)
+//	管理员 —— 全部;PMO —— PM(项目经理);CTO —— TH(科技经办);PM 与被交付的 BH —— BH(业务经办)
 //
 // PMO 成员(只读)不属于任何一侧,只有管理员能添加。
 func (c caps) canAssign(role string) bool {
@@ -104,12 +108,18 @@ func (c caps) canAssign(role string) bool {
 	case RoleViewer:
 		return c.Admin
 	case RoleHandler:
-		return c.Admin || c.PM
+		return c.Admin || c.PM || c.Manager
 	case RoleDev:
 		return c.Admin || c.CTO
 	}
 	return false
 }
+
+// transfer / takeBack 能否把整个项目交给一位 BH 管理、或收回:PM 的动作,CTO 与管理员兜底。
+// 交付只放大该 BH 在本项目里的权力(perms.go caps.Manager),不改变谁有权交付。
+func (c caps) transfer() bool { return c.Admin || c.CTO || c.PM }
+
+func (c caps) takeBack() bool { return c.Admin || c.CTO || c.PM }
 
 // skip 能否跳过阶段、取消项目
 func (c caps) skip() bool { return c.Admin || c.CTO }
@@ -131,8 +141,11 @@ func (c caps) flags() map[string]bool {
 		"reviewHandler": c.canReview(RoleHandler),
 		"triage":        c.triage(),
 		"final":         c.finalReview(),
+		"transfer":      c.transfer(),
+		"takeBack":      c.takeBack(),
 		"isPM":          c.PM,
 		"isHandler":     c.Handler,
+		"isManager":     c.Manager,
 		"isCTO":         c.CTO,
 		"isPMO":         c.PMO,
 		"isAdmin":       c.Admin,
@@ -175,7 +188,20 @@ func loadCaps(ctx context.Context, q runner, projectID string, a *actor) (caps, 
 		}
 		roles = append(roles, r)
 	}
-	return capsFor(*a, roles), rows.Err()
+	if err := rows.Err(); err != nil {
+		return c, err
+	}
+	// 整体交付:projects.manager_id 指向谁,谁就在这个项目里与 PM 同权;
+	// 没交付过(空串)或项目行不在(ErrNoRows)都保持 false
+	var managerID string
+	if err := q.QueryRowContext(ctx, `SELECT manager_id FROM projects WHERE id = $1`, projectID).Scan(&managerID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return c, err
+	}
+	c = capsFor(*a, roles)
+	if managerID != "" && managerID == a.ID {
+		c.Manager = true
+	}
+	return c, nil
 }
 
 func forbidden(w http.ResponseWriter) {

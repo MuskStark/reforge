@@ -97,6 +97,7 @@ type Project struct {
 
 	// ---- 需求承接(intake.go)----
 	LeadPmID       string          `json:"leadPmId"`     // 主负责 PM;为空或已不是 PM 时取最早到岗的 PM
+	ManagerID      string          `json:"managerId"`    // 整体交给哪位 BH 管理;空 = 没有交付(PM 保留全权,见 perms.go caps.Manager)
 	TriageDoneAt   *time.Time      `json:"triageDoneAt"` // PMO 完成初级分析的时间
 	TriageBy       string          `json:"-"`            // 完成初级分析的人(users.id)
 	FinalStatus    string          `json:"finalStatus"`  // "" | pending:技术可行性评估已通过,正在等 PMO 终审
@@ -295,11 +296,15 @@ type HandlerHint struct {
 // ProjectView 项目完整视图(列表与详情共用)
 type ProjectView struct {
 	Project
-	PendingOn    string        `json:"pendingOn"`
-	Applicant    string        `json:"applicant"`
-	CountersignN int           `json:"countersignN"`
-	HasPM        bool          `json:"hasPm"`
-	LeadPmName   string        `json:"leadPmName"`
+	PendingOn    string `json:"pendingOn"`
+	Applicant    string `json:"applicant"`
+	CountersignN int    `json:"countersignN"`
+	HasPM        bool   `json:"hasPm"`
+	LeadPmName   string `json:"leadPmName"`
+	// 整体交付的 BH(ID/显示名)。与内嵌 Project.ManagerID 同名:这里存的是校验过的值——
+	// 人已离开项目或不再是 BH 就报空;浅层字段胜出,JSON 里只有一个 managerId
+	ManagerID    string        `json:"managerId"`
+	ManagerName  string        `json:"managerName"`
 	Stages       []StageView   `json:"stages"`
 	Members      []MemberView  `json:"members"`
 	Review       *GateReview   `json:"review"`

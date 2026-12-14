@@ -52,6 +52,8 @@ const INTAKE_EVENTS = new Set([
   "intake_final_passed",
   "member_added",
   "member_removed",
+  "project_transferred",
+  "project_taken_back",
 ]);
 
 /** 细碎的改动:同一个人连续做这些时并成一条 */

@@ -49,6 +49,7 @@ export function ProjectCard({ p, dense, footer }: { p: ProjectView; dense?: bool
 
         <div className="mt-1.5 truncate text-[11.5px] text-[color:var(--ink-3)]">
           {who ? `${who} · ` : ""}
+          {p.managerName && `由 ${p.managerName} 代管 · `}
           {active ? `第 ${p.currentStage} 步 ${stage?.name ?? ""}` : STATUS_LABEL[p.status]}
         </div>
 

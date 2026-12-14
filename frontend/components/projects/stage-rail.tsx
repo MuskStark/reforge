@@ -151,7 +151,7 @@ export function MemberChip({
 }
 
 /** 成员列表里的一类人:岗位缩写 + 头像标签。没有人时显示一句提示(warn 时用提醒色)。
- *  leadId:主负责 PM 的用户 ID,标在对应的标签上。 */
+ *  leadId:主负责 PM 的用户 ID,标在对应的标签上;managerId:整体交给谁管理(BH 代管)。 */
 export function MemberRow({
   label,
   full,
@@ -159,6 +159,7 @@ export function MemberRow({
   hint,
   warn,
   leadId,
+  managerId,
 }: {
   /** 岗位缩写;full 是它的中文全称,做成悬停提示 */
   label: string;
@@ -167,6 +168,7 @@ export function MemberRow({
   hint?: string;
   warn?: boolean;
   leadId?: string;
+  managerId?: string;
 }) {
   return (
     <li className="flex items-start gap-2.5">
@@ -180,6 +182,7 @@ export function MemberRow({
               <Avatar name={m.displayName} size={18} />
               {m.displayName}
               {leadId === m.userId && <span className="badge badge-blue ml-1 !h-[18px] !px-1.5 text-[10px]">主负责</span>}
+              {managerId === m.userId && <span className="badge badge-plain ml-1 !h-[18px] !px-1.5 text-[10px]">代管</span>}
             </span>
           ))}
         </span>

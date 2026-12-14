@@ -172,7 +172,7 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
 
   if (!model) return <StateLine>加载中…</StateLine>;
 
-  const showRisk = model.oversee || isPM;
+  const showRisk = model.oversee || isPM || model.manages;
   const projectOf = (id: string) => projects?.find((p) => p.id === id);
   const stageOf = (p?: ProjectView) => p?.stages[p.currentStage - 1];
 
@@ -538,8 +538,8 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
                   );
                 })}
 
-              {/* 今天要做的(PM):没动静 / 已超期 / 在等别人 三组,都顺利的收起 */}
-              {isPM && model.today.total > 0 && (
+              {/* 今天要做的(PM 与代管项目的 BH):没动静 / 已超期 / 在等别人 三组,都顺利的收起 */}
+              {(isPM || model.manages) && model.today.total > 0 && (
                 <section className="glass-card act-card" aria-label="今天要做的">
                   <header className="act-head">
                     <span className="act-ic blue">
@@ -624,8 +624,8 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
                 </section>
               )}
 
-              {/* 今天没有要盯的:给 PM 一句确认,顶掉原来「没有等你推进的项目」的那行 */}
-              {isPM && model.today.total === 0 && (
+              {/* 今天没有要盯的:给 PM 与代管项目的 BH 一句确认,顶掉原来「没有等你推进的项目」的那行 */}
+              {(isPM || model.manages) && model.today.total === 0 && (
                 <p className="act-quiet">
                   <span>
                     <Check aria-hidden="true" />
@@ -731,7 +731,7 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
                 <span className={cn("badge !h-[20px] font-data text-[11px]", model.risky.length > 0 ? "badge-warn" : "badge-plain")}>{model.risky.length}</span>
               </header>
               {model.risky.length === 0 ? (
-                <p className="side-empty">{isPM && !model.oversee ? "你负责的项目状态都正常。" : "所有在途项目状态正常。"}</p>
+                <p className="side-empty">{(isPM || model.manages) && !model.oversee ? "你负责的项目状态都正常。" : "所有在途项目状态正常。"}</p>
               ) : (
                 model.risky.slice(0, 6).map((p) => (
                   <Link key={p.id} href={`/projects/${p.id}`} prefetch={false} className="risk-row">

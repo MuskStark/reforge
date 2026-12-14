@@ -186,6 +186,113 @@ func TestAssignmentRules(t *testing.T) {
 }
 
 // 流程定义的修改权限:节点上的经办人(PM / BH / TH)、CTO 与管理员都能改;GM 成员与项目外的人不能。
+// 整体交付:PM 把整个项目交给一位 BH 管理(POST /api/projects/{id}/manager,收回传空 userId)。
+// 交付后 BH 与 PM 同权:能改项目、能分配 BH;指派 PM 与分配 TH 依旧不行,交付与收回仍是 PM 的动作;
+// 重复交付是空操作;移出成员即作废交付。
+func TestManagerHandover(t *testing.T) {
+	e := newTestEnv(t)
+	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+	pm, pmID := e.createUser(admin, "李经理", RolePM)
+	bh, bhID := e.createUser(admin, "王经办", RoleHandler)
+	_, bh2ID := e.createUser(admin, "赵经办", RoleHandler)
+	_, pm2ID := e.createUser(admin, "周经理", RolePM)
+	_, thID := e.createUser(admin, "钱开发", RoleDev)
+	outsider, outsiderID := e.createUser(admin, "路人甲", RoleHandler)
+
+	pid := e.submitProject(admin, "采购申请审批流程")
+	e.must(admin, "PUT", "/api/projects/"+pid+"/members", map[string]any{"userId": pmID, "role": RolePM, "action": "add"})
+	e.must(admin, "PUT", "/api/projects/"+pid+"/members", map[string]any{"userId": bhID, "role": RoleHandler, "action": "add"})
+
+	// ---- 交付前:普通 BH 改不了项目信息、分配不了成员 ----
+	e.fail(bh, "PATCH", "/api/projects/"+pid, map[string]any{"priority": "high"}, 403, "没有执行此操作的权限")
+	e.expectCode(e.member(bh, pid, bh2ID, RoleHandler, "add"), 403, "普通 BH 不能分配成员")
+
+	// ---- 项目外的人动不了 manager 接口;只能交给项目里现役的 BH ----
+	e.fail(outsider, "POST", "/api/projects/"+pid+"/manager", map[string]any{"userId": bhID}, 403, "没有执行此操作的权限")
+	e.fail(pm, "POST", "/api/projects/"+pid+"/manager", map[string]any{"userId": thID}, 400, "BH（业务经办）")
+	e.fail(pm, "POST", "/api/projects/"+pid+"/manager", map[string]any{"userId": outsiderID}, 400, "BH（业务经办）")
+
+	// ---- PM 交付:立即生效,BH 与 PM 同权 ----
+	proj := e.must(pm, "POST", "/api/projects/"+pid+"/manager", map[string]any{"userId": bhID})
+	got(t, proj, "managerId", bhID)
+	got(t, proj, "managerName", "王经办")
+	view := e.must(bh, "GET", "/api/projects/"+pid, nil)
+	got(t, view, "managerId", bhID)
+	got(t, view, "managerName", "王经办")
+	got(t, view, "can", "manage", true)
+	got(t, view, "can", "isManager", true)
+	got(t, view, "can", "assignHandler", true)
+	got(t, view, "can", "transfer", false) // 交付与收回是 PM 的动作,BH 不能转交
+	got(t, view, "can", "takeBack", false)
+	// PM 的权力不受影响
+	view = e.must(pm, "GET", "/api/projects/"+pid, nil)
+	got(t, view, "can", "manage", true)
+	got(t, view, "can", "transfer", true)
+	got(t, view, "can", "takeBack", true)
+	got(t, view, "can", "isManager", false)
+
+	// ---- BH 能改项目信息、能分配 BH;指派 PM 与分配 TH 依旧不行 ----
+	e.must(bh, "PATCH", "/api/projects/"+pid, map[string]any{"priority": "high"})
+	e.expectCode(e.member(bh, pid, bh2ID, RoleHandler, "add"), 200, "交付的 BH 应能分配 BH")
+	e.expectCode(e.member(bh, pid, pm2ID, RolePM, "add"), 403, "交付的 BH 不能指派 PM")
+	e.expectCode(e.member(bh, pid, thID, RoleDev, "add"), 403, "交付的 BH 不能分配 TH")
+	if !hasKind(e.must(bh, "GET", "/api/notifications", nil)["list"], "project_transferred") {
+		t.Fatalf("被交付的 BH 应收到通知")
+	}
+
+	// ---- 再交一次给同一个人:空操作,不产生第二条事件 ----
+	e.must(pm, "POST", "/api/projects/"+pid+"/manager", map[string]any{"userId": bhID})
+	if n := countEvents(e, admin, pid, "project_transferred"); n != 1 {
+		t.Fatalf("重复交付不应产生新事件,project_transferred 共 %d 条", n)
+	}
+
+	// ---- PM 收回:BH 的管理权立即消失 ----
+	e.must(pm, "POST", "/api/projects/"+pid+"/manager", map[string]any{"userId": ""})
+	view = e.must(bh, "GET", "/api/projects/"+pid, nil)
+	got(t, view, "managerId", "")
+	got(t, view, "managerName", "")
+	got(t, view, "can", "manage", false)
+	got(t, view, "can", "isManager", false)
+	e.fail(pm, "POST", "/api/projects/"+pid+"/manager", map[string]any{"userId": ""}, 400, "当前没有交给 BH 管理")
+	if !hasKind(e.must(bh, "GET", "/api/notifications", nil)["list"], "project_taken_back") {
+		t.Fatalf("被收回的 BH 应收到通知")
+	}
+
+	// ---- 再交付;移出成员即作废交付 ----
+	e.must(pm, "POST", "/api/projects/"+pid+"/manager", map[string]any{"userId": bhID})
+	e.expectCode(e.member(admin, pid, bhID, RoleHandler, "remove"), 200, "管理员应能移出 BH")
+	view = e.must(admin, "GET", "/api/projects/"+pid, nil)
+	got(t, view, "managerId", "")
+	got(t, view, "managerName", "")
+	sawManagerCleared := false
+	_, events := e.list(admin, "/api/projects/"+pid+"/events")
+	for _, raw := range events {
+		if dig(raw, "kind") == "member_removed" && dig(raw, "targetId") == bhID && dig(raw, "detail", "manager") == true {
+			sawManagerCleared = true
+		}
+	}
+	if !sawManagerCleared {
+		t.Fatalf("移出被交付的 BH 应在事件里标记 manager: %+v", events)
+	}
+
+	// ---- 未登录一律 401 ----
+	e.fail("", "POST", "/api/projects/"+pid+"/manager", map[string]any{"userId": bhID}, 401, "未登录")
+}
+
+// countEvents 项目时间线里某种事件的条数
+func countEvents(e *env, token, pid, kind string) int {
+	e.t.Helper()
+	_, events := e.list(token, "/api/projects/"+pid+"/events")
+	n := 0
+	for _, raw := range events {
+		if dig(raw, "kind") == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// 流程定义的修改权限:节点上的经办人(PM / BH / TH)、CTO 与管理员都能改;GM 成员与项目外的人不能。
 // 能力表里的 editFlow 只放开「修改流程」,不带动计划与推进(那是 manage)。
 func TestEditFlowPermission(t *testing.T) {
 	e := newTestEnv(t)

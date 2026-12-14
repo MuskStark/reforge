@@ -47,14 +47,16 @@ export interface WorkbenchModel {
   submitted: ProjectView[];
   /** 管理员 / CTO:看全局 */
   oversee: boolean;
+  /** 我是某个在途项目被交给管理的 BH:这些项目按 PM 的口径进「今天要做的」与「需要关注」 */
+  manages: boolean;
   /** 各组合计 */
   total: number;
   /** 其中已经拖了的:等了 3 天以上的评审、逾期的任务与已超期的项目 */
   urgent: number;
 }
 
-/** 这个项目是不是"我"负责(PM)的 */
-export const iAmPM = (userId: string, p: ProjectView) => p.can.isPM || p.members.some((m) => m.userId === userId && m.role === "pm");
+/** 这个项目是不是"我"负责(PM)的;整体交给 BH 管理时,被交到的 BH 也算 */
+export const iAmPM = (userId: string, p: ProjectView) => p.can.isPM || p.can.isManager || p.members.some((m) => m.userId === userId && m.role === "pm");
 
 /** 提交人的改单窗口:自己提交的需求还没被处理(承接环节停在"等待初级分析"、项目在进行中)时可以自行修改。
  * 判据只用现成字段,与服务端 followup.go 的 submitterMayEdit 同口径;窗口关闭后入口随之消失。 */
@@ -92,7 +94,9 @@ export function computeWorkbench(me: { id: string; role: string; jobRole: string
 
   // 今天要做的(PM):按推进摘要的状态分三组;接口默认排序已是「要紧的在前」,这里只分组、不再重排。
   // 卡住了的并进「已超期」组,行内点出;都顺利的收起来,不占地方。
-  const pmActive = me.jobRole === "pm" ? active.filter((p) => iAmPM(myId, p)) : [];
+  // 整体被交给 BH 管理的人不在 PM 岗位上,但代管的这些项目同样要 TA 推进,按 PM 的口径纳入
+  const manages = active.some((p) => p.can.isManager);
+  const pmActive = me.jobRole === "pm" || manages ? active.filter((p) => iAmPM(myId, p)) : [];
   const stateOf = (p: ProjectView) => p.progress?.state ?? "ok";
   const today: TodayModel = {
     stall: pmActive.filter((p) => stateOf(p) === "stall"),
@@ -123,9 +127,9 @@ export function computeWorkbench(me: { id: string; role: string; jobRole: string
   const orderedFinal = [...final].sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
 
   // 需要关注:推进状态不顺利的(没动静 / 已超期 / 卡住了 / 在等别人)优先,其次是健康度、逾期与阻塞;
-  // 要紧的排前面,同档按几天没动降序
+  // 要紧的排前面,同档按几天没动降序。代管项目的 BH 与 PM 同口径,只看自己在管的
   const riskyAll = active.filter((p) => isRisky(p) || isAttentionProject(p) || stateOf(p) === "wait");
-  const risky = (oversee ? riskyAll : me.jobRole === "pm" ? riskyAll.filter((p) => iAmPM(myId, p)) : []).sort(
+  const risky = (oversee ? riskyAll : me.jobRole === "pm" || manages ? riskyAll.filter((p) => iAmPM(myId, p)) : []).sort(
     (a, b) => RISK_RANK[stateOf(b)] - RISK_RANK[stateOf(a)] || b.progress?.stalledDays - a.progress?.stalledDays,
   );
 
@@ -159,6 +163,7 @@ export function computeWorkbench(me: { id: string; role: string; jobRole: string
     mine,
     submitted,
     oversee,
+    manages,
     total: orderedReviews.length + orderedAssign.length + orderedFinal.length + today.total + openTasks.length + completeReq.length,
     urgent,
   };
