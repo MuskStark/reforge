@@ -1,0 +1,542 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReForge · Liquid Glass — 节点台账与逾期分级</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<style>
+  .page { max-width: 1160px; margin: 0 auto; padding: 22px 28px 40px; }
+  .pad { padding: 22px; }
+  .screen { min-height: 100vh; }
+
+  .off { background: var(--green-soft); color: var(--green-deep); }
+  .sys { background: var(--indigo-soft); color: var(--indigo-deep); }
+  .mob { background: var(--amber-soft); color: var(--amber-deep); }
+
+  /* 项目状态轨:没有阶段,只有项目状态 */
+  .life { display: flex; align-items: flex-start; padding: 16px 18px 14px; margin-top: 18px; }
+  .life-node { display: flex; flex-direction: column; align-items: center; width: 150px; flex-shrink: 0; }
+  .life-node .lb { margin-top: 7px; font: 600 13px/1.25 var(--font); color: var(--ink-2); text-align: center; }
+  .life-node .dt { font: 400 11px/1.3 var(--font); color: var(--ink-3); margin-top: 2px; text-align: center; font-variant-numeric: tabular-nums; }
+  .life-node.now .lb { color: var(--tint-deep); }
+  .life-seg { flex: 1; height: 2.5px; margin-top: 16px; border-radius: 2px; min-width: 18px;
+    background: linear-gradient(90deg, rgba(52,199,89,0.55), rgba(10,132,255,0.4)); }
+  .life-seg.todo { background: rgba(120,120,128,0.16); }
+  .life-node .rail-bead { width: 32px; height: 32px; font-size: 13px; }
+  .life-node .rail-bead.done { color: var(--green-deep); }
+  .life-node .rail-bead.now { color: #fff; background: linear-gradient(180deg, var(--tint-hi), var(--tint));
+    box-shadow: 0 0 0 4px rgba(0,113,227,0.16), 0 4px 12px -4px rgba(0,113,227,0.6); }
+
+  .title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 20px; }
+  .title-row h2 { font: 700 26px/1.2 var(--font); letter-spacing: -0.02em; }
+  .sec-t { font: 600 15px/1.3 var(--font); color: var(--ink); display: flex; align-items: center; gap: 8px; }
+
+  /* 总览 */
+  .summary { display: grid; grid-template-columns: 300px 1fr; gap: 18px; margin-top: 18px; align-items: stretch; }
+  .big-num { display: flex; align-items: baseline; gap: 8px; }
+  .big-num b { font: 700 44px/1 var(--font); letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+  .big-num span { font: 400 15px/1.3 var(--font); color: var(--ink-2); }
+  .trackbar { display: flex; gap: 8px; }
+  .track { flex: 1; border-radius: var(--r-inner); background: rgba(255,255,255,0.5);
+    box-shadow: inset 0 0 0 0.5px rgba(255,255,255,0.7), inset 0 0 0 0.5px rgba(0,0,0,0.04); padding: 12px 16px; }
+  .track .k { font: 600 12px/1 var(--font); color: var(--ink-2); display: flex; align-items: center; gap: 6px; }
+  .track .v { font: 700 22px/1.1 var(--font); margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .track .v small { font: 400 13px/1 var(--font); color: var(--ink-2); font-weight: 400; margin-left: 5px; }
+  .cats { display: flex; gap: 8px; margin-top: 8px; }
+  .cat { flex: 1; display: flex; align-items: center; gap: 7px; padding: 9px 12px; border-radius: var(--r-inner);
+    background: rgba(255,255,255,0.5); box-shadow: inset 0 0 0 0.5px rgba(255,255,255,0.7), inset 0 0 0 0.5px rgba(0,0,0,0.04);
+    font: 500 13px/1 var(--font); }
+  .cat i { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+  .cat b { margin-left: auto; font: 600 15px/1 var(--font); font-variant-numeric: tabular-nums; }
+  .cat b small { font: 400 12px/1 var(--font); color: var(--ink-3); font-weight: 400; }
+
+  /* 逾期等级 */
+  .lv { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px; border-radius: 980px;
+    font: 600 12.5px/1 var(--font); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .lv i { width: 7px; height: 7px; border-radius: 50%; }
+  .lv-ok    { background: rgba(120,120,128,0.1); color: var(--ink-2); }   .lv-ok i { background: var(--ink-3); }
+  .lv-soon  { background: rgba(255,214,10,0.2);  color: #7a5a00; }        .lv-soon i { background: #d99e00; }
+  .lv-1     { background: var(--amber-soft);     color: var(--amber-deep); } .lv-1 i { background: var(--amber); }
+  .lv-2     { background: var(--red-soft);       color: var(--red-deep); }    .lv-2 i { background: var(--red); }
+  .lv-3     { background: #a8201a;               color: #fff; box-shadow: 0 0 0 3.5px rgba(168,32,26,0.14); } .lv-3 i { background: #fff; }
+  .lv-idle  { background: rgba(120,120,128,0.1); color: var(--ink-3); }
+
+  /* 台账 */
+  .ledger { margin-top: 18px; }
+  .ledger-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .ledger-head .seg { width: 420px; margin-left: auto; }
+  .legend { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; padding: 10px 14px;
+    border-radius: var(--r-inner); background: rgba(255,255,255,0.42);
+    box-shadow: inset 0 0 0 0.5px rgba(255,255,255,0.65), inset 0 0 0 0.5px rgba(0,0,0,0.035); }
+  .legend .t { font: 600 12px/1 var(--font); color: var(--ink-2); margin-right: 2px; }
+  .legend .lv { height: 23px; font-size: 12px; }
+  .legend .lv::after { content: attr(data-d); font-weight: 400; color: var(--ink-2); margin-left: 2px; }
+  .legend .lv-3::after, .legend .lv-2::after, .legend .lv-1::after { color: inherit; opacity: .8; }
+
+  .grp { margin-top: 14px; border-radius: var(--r-inner); background: rgba(255,255,255,0.55);
+    box-shadow: inset 0 0 0 0.5px rgba(255,255,255,0.7), inset 0 0 0 0.5px rgba(0,0,0,0.035); overflow: hidden; }
+  .grp-h { display: flex; align-items: center; gap: 9px; padding: 12px 16px; background: rgba(255,255,255,0.35); }
+  .grp-h b { font: 600 15px/1.2 var(--font); }
+  .grp-h .mini { font: 400 12.5px/1 var(--font); color: var(--ink-2); }
+  .grp-h .badge { margin-left: auto; }
+  .row { display: grid; grid-template-columns: 34px minmax(0,1.7fr) 92px 128px 92px 150px 132px; align-items: center; gap: 12px;
+    min-height: 60px; padding: 9px 16px 9px 14px; }
+  .row + .row { box-shadow: inset 0 0.5px 0 var(--sep); }
+  .row.late { background: rgba(255,59,48,0.045); }
+  .row.top { background: rgba(168,32,26,0.07); box-shadow: inset 3px 0 0 #a8201a; }
+  .row .idx { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font: 700 12.5px/1 var(--font); }
+  .row .nm { min-width: 0; }
+  .row .nm b { font: 600 15px/1.3 var(--font); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .nm span { font: 400 12.5px/1.4 var(--font); color: var(--ink-2); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .st { font: 600 13.5px/1.2 var(--font); }
+  .row .who { display: flex; align-items: center; gap: 7px; font: 500 13.5px/1 var(--font); }
+  .avatar { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font: 600 11px/1 var(--font); flex-shrink: 0; }
+  .row .due { font: 600 14px/1.2 var(--font); font-variant-numeric: tabular-nums; }
+  .row .due small { display: block; font: 400 12px/1.3 var(--font); color: var(--ink-2); font-weight: 400; }
+  .row .act { display: flex; justify-content: flex-end; }
+  .sm { height: 32px; padding: 0 13px; font-size: 13px; }
+  .btn-primary.sm { box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), 0 3px 9px -4px rgba(0,113,227,0.55); }
+
+  /* 右侧详情抽屉 */
+  .sheet-wrap { position: absolute; inset: 0; z-index: 70; display: flex; justify-content: flex-end;
+    background: rgba(18,26,48,0.22); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
+  .drawer { width: 480px; height: 100%; padding: 22px 24px; overflow: hidden; display: flex; flex-direction: column;
+    border-radius: 30px 0 0 30px; background: linear-gradient(180deg, rgba(255,255,255,0.86), rgba(255,255,255,0.66));
+    -webkit-backdrop-filter: blur(36px) saturate(180%); backdrop-filter: blur(36px) saturate(180%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.98), inset 0 0 0 0.5px rgba(255,255,255,0.6), -30px 0 70px -30px rgba(12,22,48,0.4); }
+  .kv { display: grid; grid-template-columns: 84px 1fr; gap: 8px 12px; font: 400 13.5px/1.5 var(--font); }
+  .kv dt { color: var(--ink-2); } .kv dd { color: var(--ink); }
+  .steps { display: flex; align-items: center; gap: 0; margin-top: 4px; }
+  .stp { display: flex; align-items: center; flex: 1; }
+  .stp .d { width: 11px; height: 11px; border-radius: 50%; background: rgba(120,120,128,0.22); flex-shrink: 0; }
+  .stp .l { flex: 1; height: 2px; background: rgba(120,120,128,0.18); }
+  .stp:last-child { flex: 0 0 auto; }
+  .stp.on .d { background: var(--tint); box-shadow: 0 0 0 3.5px rgba(0,113,227,0.16); }
+  .stp.past .d { background: var(--green); } .stp.past .l { background: rgba(52,199,89,0.5); }
+  .stp-l { display: flex; justify-content: space-between; font: 500 11px/1.2 var(--font); color: var(--ink-2); margin-top: 7px; }
+  .stp-l b { color: var(--tint-deep); }
+  .tl-item { display: flex; gap: 12px; }
+  .tl-rail { display: flex; flex-direction: column; align-items: center; width: 30px; flex-shrink: 0; padding-top: 2px; }
+  .tl-ic { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,0.85);
+    box-shadow: inset 0 0 0 0.5px rgba(0,0,0,0.06), 0 2px 6px -3px rgba(23,42,80,0.25); color: var(--ink-2); z-index: 1; }
+  .tl-line { width: 2px; flex: 1; min-height: 14px; background: rgba(120,120,128,0.18); }
+  .tl-body { padding-bottom: 13px; flex: 1; min-width: 0; }
+  .tl-body .h { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .tl-body .h b { font: 600 13px/1.3 var(--font); }
+  .tl-body .h span { font: 400 11px/1.3 var(--font); color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .tl-body p { font: 400 12.5px/1.5 var(--font); color: var(--ink-2); margin-top: 2px; }
+  .hist { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px 12px; font: 400 12.5px/1.4 var(--font); padding: 8px 0; }
+  .hist + .hist { box-shadow: inset 0 0.5px 0 var(--sep); }
+  .hist .d { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .hist .r { color: var(--ink-2); }
+
+  /* PMO 全景 */
+  .lanes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-top: 16px; }
+  .lane { border-radius: var(--r-inner); background: rgba(255,255,255,0.55); padding: 14px; min-height: 250px;
+    box-shadow: inset 0 0 0 0.5px rgba(255,255,255,0.7), inset 0 0 0 0.5px rgba(0,0,0,0.035); }
+  .lane-h { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .lane-h b { font: 600 14px/1.2 var(--font); }
+  .lane-h .n { margin-left: auto; font: 700 20px/1 var(--font); font-variant-numeric: tabular-nums; }
+  .card-n { padding: 11px 12px; border-radius: 14px; background: rgba(255,255,255,0.8);
+    box-shadow: inset 0 0 0 0.5px rgba(0,0,0,0.05), 0 1px 4px -1px rgba(23,42,80,0.12); }
+  .card-n + .card-n { margin-top: 8px; }
+  .card-n b { font: 600 13.5px/1.3 var(--font); display: block; }
+  .card-n span { font: 400 12px/1.4 var(--font); color: var(--ink-2); display: block; margin-top: 2px; }
+  .card-n .f { display: flex; align-items: center; gap: 8px; margin-top: 7px; font: 400 11.5px/1 var(--font); color: var(--ink-3); }
+  table { width: 100%; border-collapse: collapse; }
+  th { font: 600 12px/1.2 var(--font); color: var(--ink-2); text-align: left; padding: 10px 12px; }
+  td { font: 400 14px/1.3 var(--font); padding: 11px 12px; }
+  tr + tr td { box-shadow: inset 0 0.5px 0 var(--sep); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .pbar { width: 96px; height: 6px; border-radius: 3px; background: rgba(120,120,128,0.16); display: inline-block; vertical-align: middle; margin-right: 8px; overflow: hidden; }
+  .pbar i { display: block; height: 100%; background: linear-gradient(90deg, var(--tint-hi), var(--tint)); border-radius: 3px; }
+  .pagefoot { text-align: center; padding: 26px 0 10px; }
+  .screen:not(:target) { display: none; }
+  .screen:target { display: block; }
+</style>
+</head>
+<body>
+<div class="wallpaper" aria-hidden="true">
+  <div class="orb orb-1"></div><div class="orb orb-2"></div>
+  <div class="orb orb-3"></div><div class="orb orb-4"></div>
+  <div class="orb orb-5"></div>
+</div>
+
+<!-- ══════════ 屏 A · 项目页:节点台账(推进中) ══════════ -->
+<div class="stage screen" id="a">
+<div class="page">
+  <header class="topbar lg-clear">
+    <button class="nav-action" style="margin-left:-4px">
+      <svg class="ic" style="font-size:15px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 6l-6 6 6 6"/></svg>
+      流程项目
+    </button>
+    <div class="spacer"></div>
+    <span class="footnote num">PR-2026-0007 · 今天 12-16</span>
+    <span class="avatar" style="width:30px;height:30px;background:linear-gradient(180deg,#c9e9d6,#9fd4b5);color:#1f5c36">周</span>
+  </header>
+
+  <div class="title-row">
+    <h2>员工差旅报销流程</h2>
+    <span class="badge blue" style="height:26px"><span class="dot"></span>推进中</span>
+    <span class="badge warn" style="height:26px"><span class="dot"></span>逾期 3 个节点 · 最长 7 天</span>
+    <span class="footnote">PM 陈昊 · 林悦</span>
+    <div style="margin-left:auto;display:flex;gap:10px">
+      <button class="btn btn-glass" style="height:38px;font-size:14px">查看流程图</button>
+      <button class="btn btn-glass" style="height:38px;font-size:14px">原因与方案</button>
+    </div>
+  </div>
+
+  <!-- 项目状态轨:没有阶段与关卡 -->
+  <div class="life lg-card" aria-label="项目状态">
+    <div class="life-node"><span class="rail-bead done">✓</span><span class="lb">PMO 初析</span><span class="dt">11-24</span></div>
+    <div class="life-seg"></div>
+    <div class="life-node"><span class="rail-bead done">✓</span><span class="lb">指派 PM</span><span class="dt">11-24</span></div>
+    <div class="life-seg"></div>
+    <div class="life-node"><span class="rail-bead done">✓</span><span class="lb">PM 分析定责</span><span class="dt">11-28 提交</span></div>
+    <div class="life-seg"></div>
+    <div class="life-node"><span class="rail-bead done">✓</span><span class="lb">CTO 评估</span><span class="dt">12-01 通过</span></div>
+    <div class="life-seg"></div>
+    <div class="life-node now"><span class="rail-bead now">5</span><span class="lb">推进中</span><span class="dt">已 15 天</span></div>
+    <div class="life-seg todo"></div>
+    <div class="life-node"><span class="rail-bead">6</span><span class="lb">PMO 最终确认</span><span class="dt">等全部节点完成</span></div>
+  </div>
+
+  <!-- 系统自动汇总 -->
+  <div class="summary">
+    <section class="lg-card pad" style="display:flex;flex-direction:column;justify-content:center">
+      <div class="big-num"><b>3<small style="font:500 18px/1 var(--font);color:var(--ink-2)"> / 8</small></b><span>个问题节点已关闭或上线</span></div>
+      <div class="bar" style="margin-top:14px;height:8px;border-radius:4px;background:rgba(120,120,128,0.16);overflow:hidden">
+        <i style="display:block;width:37.5%;height:100%;border-radius:4px;background:linear-gradient(90deg,var(--tint-hi),var(--tint))"></i>
+      </div>
+      <p class="footnote" style="margin-top:12px">这份进度由系统按节点状态自动生成,没有人手写。最后一次更新:今天 09:12,何俊。</p>
+    </section>
+    <div style="display:grid;gap:8px">
+      <div class="trackbar">
+        <div class="track"><div class="k">总行解决</div><div class="v">1<small>/ 4 已关闭</small></div><div class="footnote" style="margin-top:4px">临期 1 · 逾期 1</div></div>
+        <div class="track"><div class="k">分行解决</div><div class="v">2<small>/ 4 已上线</small></div><div class="footnote" style="margin-top:4px;color:var(--red-deep)">逾期 2 · 最长 7 天</div></div>
+        <div class="track"><div class="k">等 PM 确认</div><div class="v">2<small>个节点</small></div><div class="footnote" style="margin-top:4px">1 个已解决 · 1 个已移交测试</div></div>
+      </div>
+      <div class="cats">
+        <div class="cat"><i style="background:var(--green)"></i>线下节点<b>2<small>/ 3</small></b></div>
+        <div class="cat"><i style="background:var(--indigo)"></i>系统不互通<b>2<small>/ 3</small></b></div>
+        <div class="cat"><i style="background:var(--amber)"></i>无法实现移动端<b>1<small>/ 2</small></b></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 节点台账 -->
+  <section class="lg-card pad ledger">
+    <div class="ledger-head">
+      <div class="sec-t">
+        <svg class="ic" style="font-size:17px;color:var(--tint)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5h16M4 12h16M4 17.5h10"/><circle cx="18.5" cy="17.5" r="2"/></svg>
+        节点台账
+        <span class="badge plain">8 个节点 · 按要紧程度排</span>
+      </div>
+      <div class="seg">
+        <button class="on">全部 8</button><button>逾期 3</button><button>临期 1</button><button>等我处理 1</button>
+      </div>
+    </div>
+
+    <div class="legend">
+      <span class="t">结束日分级</span>
+      <span class="lv lv-ok" data-d="剩 7 天以上">正常</span>
+      <span class="lv lv-soon" data-d="剩 3–7 天">临期</span>
+      <span class="lv lv-1" data-d="逾期 1–3 天">逾期一级</span>
+      <span class="lv lv-2" data-d="逾期 4–7 天">逾期二级</span>
+      <span class="lv lv-3" data-d="逾期 7 天以上">逾期三级</span>
+      <span class="footnote" style="margin-left:auto">只对在办的节点计时,关闭 / 上线后停止</span>
+    </div>
+
+    <!-- 分行解决 -->
+    <div class="grp">
+      <div class="grp-h"><b>分行解决</b><span class="mini">开发阶段 CTO 更新,移交测试后 PM 确认</span>
+        <span class="badge warn">逾期 2</span></div>
+
+      <div class="row top">
+        <span class="idx sys">11</span>
+        <div class="nm"><b>付款结果回写</b><span>财务系统 → 费控 · 消费数据与付款状态对接</span></div>
+        <span class="badge blue">开发中</span>
+        <span class="who"><span class="avatar" style="background:linear-gradient(180deg,#d4cff7,#b3acee);color:#31279e">何</span>何俊</span>
+        <span class="due" style="color:#a8201a">12-09<small>逾期 7 天</small></span>
+        <span class="lv lv-3"><i></i>逾期三级</span>
+        <div class="act"><button class="btn btn-glass sm">看详情</button></div>
+      </div>
+      <div class="row late">
+        <span class="idx mob">9</span>
+        <div class="nm"><b>财务复核</b><span>移动端待办页 · 已移交测试 4 天</span></div>
+        <span class="badge amber">已移交测试</span>
+        <span class="who"><span class="avatar" style="background:linear-gradient(180deg,#b8ccff,#9db4ff);color:#21407a">陈</span>陈昊</span>
+        <span class="due" style="color:var(--red-deep)">12-12<small>逾期 4 天</small></span>
+        <span class="lv lv-2"><i></i>逾期二级</span>
+        <div class="act"><button class="btn btn-primary sm">确认测试状态</button></div>
+      </div>
+      <div class="row late">
+        <span class="idx sys">4</span>
+        <div class="nm"><b>行程预订</b><span>OA → 商旅平台 · 单点登录与审批结果推送</span></div>
+        <span class="badge blue">测试中</span>
+        <span class="who"><span class="avatar" style="background:linear-gradient(180deg,#b8ccff,#9db4ff);color:#21407a">陈</span>陈昊</span>
+        <span class="due" style="color:var(--amber-deep)">12-15<small>逾期 1 天</small></span>
+        <span class="lv lv-1"><i></i>逾期一级</span>
+        <div class="act"><button class="btn btn-glass sm">看详情</button></div>
+      </div>
+      <div class="row">
+        <span class="idx mob">6</span>
+        <div class="nm"><b>报销单填写</b><span>费控移动端组件 · 11-28 上线</span></div>
+        <span class="badge ok">已上线</span>
+        <span class="who"><span class="avatar" style="background:linear-gradient(180deg,#f4c6d9,#eaa9c6);color:#7c2148">林</span>林悦</span>
+        <span class="due">11-26<small>提前 2 天</small></span>
+        <span class="lv lv-ok"><i></i>正常</span>
+        <div class="act"></div>
+      </div>
+    </div>
+
+    <!-- 总行解决 -->
+    <div class="grp">
+      <div class="grp-h"><b>总行解决</b><span class="mini">BH 推进,PM 确认后关闭</span>
+        <span class="badge plain">临期 1 · 逾期 1</span></div>
+
+      <div class="row late">
+        <span class="idx off">8</span>
+        <div class="nm"><b>部门预算审核</b><span>预算校验并入费控 · 等 PM 确认 4 天</span></div>
+        <span class="badge amber">已解决待确认</span>
+        <span class="who"><span class="avatar" style="background:linear-gradient(180deg,#c9def7,#a9c8ea);color:#1e4c74">赵</span>赵倩</span>
+        <span class="due" style="color:var(--red-deep)">12-12<small>逾期 4 天</small></span>
+        <span class="lv lv-2"><i></i>逾期二级</span>
+        <div class="act"><button class="btn btn-primary sm">确认关闭</button></div>
+      </div>
+      <div class="row">
+        <span class="idx off">7</span>
+        <div class="nm"><b>发票粘贴与签字</b><span>发票影像上传 + 电子签名 · 上周起在费控试点</span></div>
+        <span class="badge blue">推进中</span>
+        <span class="who"><span class="avatar" style="background:linear-gradient(180deg,#c9def7,#a9c8ea);color:#1e4c74">赵</span>赵倩</span>
+        <span class="due">12-19<small>还剩 3 天</small></span>
+        <span class="lv lv-soon"><i></i>临期</span>
+        <div class="act"><button class="btn btn-glass sm">看详情</button></div>
+      </div>
+      <div class="row">
+        <span class="idx off">12</span>
+        <div class="nm"><b>纸质凭证归档</b><span>电子会计档案 · 12-10 关闭</span></div>
+        <span class="badge ok">已关闭</span>
+        <span class="who"><span class="avatar" style="background:linear-gradient(180deg,#f2d9c2,#e3bd97);color:#6e3d00">郑</span>郑阳</span>
+        <span class="due">12-11<small>提前 1 天</small></span>
+        <span class="lv lv-ok"><i></i>正常</span>
+        <div class="act"></div>
+      </div>
+      <div class="row">
+        <span class="idx sys mob" style="background:linear-gradient(90deg,var(--indigo-soft) 50%,var(--amber-soft) 50%);color:var(--indigo-deep)">5</span>
+        <div class="nm"><b>借款申请</b><span>商旅平台 → 费控 · 还没排期,不计时</span></div>
+        <span class="badge plain">待启动</span>
+        <span class="who"><span class="avatar" style="background:linear-gradient(180deg,#d3e8cd,#b2d5a8);color:#2d5e26">王</span>王磊</span>
+        <span class="due" style="color:var(--ink-2)">01-08</span>
+        <span class="lv lv-idle">未开始</span>
+        <div class="act"><button class="btn btn-glass sm">看详情</button></div>
+      </div>
+    </div>
+  </section>
+  <p class="pagefoot caption">概念稿 A · 项目页的节点台账(推进中) — 节点台账与逾期分级 · Liquid Glass</p>
+</div>
+</div>
+
+<!-- ══════════ 屏 B · 节点详情抽屉:状态轨迹 + 改结束日 ══════════ -->
+<div class="stage screen" id="b" style="position:relative">
+<div class="page" style="filter:saturate(.7)">
+  <header class="topbar lg-clear">
+    <button class="nav-action" style="margin-left:-4px">
+      <svg class="ic" style="font-size:15px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 6l-6 6 6 6"/></svg>
+      流程项目
+    </button>
+    <div class="spacer"></div>
+    <span class="footnote num">PR-2026-0007 · 今天 12-16</span>
+    <span class="avatar" style="width:30px;height:30px;background:linear-gradient(180deg,#d4cff7,#b3acee);color:#31279e">何</span>
+  </header>
+  <div class="title-row">
+    <h2>员工差旅报销流程</h2>
+    <span class="badge blue" style="height:26px"><span class="dot"></span>推进中</span>
+    <span class="badge warn" style="height:26px"><span class="dot"></span>逾期 3 个节点 · 最长 7 天</span>
+  </div>
+  <section class="lg-card pad" style="margin-top:18px;min-height:560px;opacity:.75">
+    <div class="sec-t">节点台账 <span class="badge plain">已点开第 11 个节点</span></div>
+    <div class="grp" style="margin-top:14px">
+      <div class="row top">
+        <span class="idx sys">11</span>
+        <div class="nm"><b>付款结果回写</b><span>财务系统 → 费控</span></div>
+        <span class="badge blue">开发中</span>
+        <span class="who"><span class="avatar" style="background:linear-gradient(180deg,#d4cff7,#b3acee);color:#31279e">何</span>何俊</span>
+        <span class="due" style="color:#a8201a">12-09<small>逾期 7 天</small></span>
+        <span class="lv lv-3"><i></i>逾期三级</span>
+        <div class="act"></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="sheet-wrap">
+  <aside class="drawer">
+    <div style="display:flex;align-items:flex-start;gap:10px">
+      <span class="idx sys" style="width:38px;height:38px;font-size:15px;border-radius:50%;display:grid;place-items:center;font:700 15px/1 var(--font)">11</span>
+      <div style="flex:1;min-width:0">
+        <div style="font:700 22px/1.2 var(--font);letter-spacing:-0.02em">付款结果回写</div>
+        <div style="display:flex;gap:6px;margin-top:7px;flex-wrap:wrap">
+          <span class="badge indigo">系统不互通</span><span class="badge plain">分行解决</span>
+        </div>
+      </div>
+      <span class="lv lv-3"><i></i>逾期三级</span>
+    </div>
+
+    <dl class="kv" style="margin-top:18px">
+      <dt>原因</dt><dd>财务系统与费控分属两家厂商,付款状态靠邮件 + Excel 人工回写</dd>
+      <dt>解决办法</dt><dd>财务系统在付款完成后调用费控接口回写付款状态与凭证号</dd>
+      <dt>负责人</dt><dd>何俊(CTO)· 开发阶段由 TA 更新</dd>
+    </dl>
+
+    <!-- 分行节点的状态串 -->
+    <div style="margin-top:18px">
+      <div class="steps">
+        <span class="stp past"><i class="d"></i><i class="l"></i></span>
+        <span class="stp on"><i class="d"></i><i class="l"></i></span>
+        <span class="stp"><i class="d"></i><i class="l"></i></span>
+        <span class="stp"><i class="d"></i></span>
+      </div>
+      <div class="stp-l"><span>待开发</span><b>开发中</b><span>已移交测试</span><span>测试中 → 上线</span></div>
+    </div>
+
+    <!-- 结束日 -->
+    <div class="subcard" style="margin-top:18px;padding:16px" classx="x">
+      <div style="display:flex;align-items:center">
+        <span style="font:600 14px/1 var(--font)">结束日</span>
+        <span style="font:700 20px/1 var(--font);color:#a8201a;margin-left:auto;font-variant-numeric:tabular-nums">12-09 · 逾期 7 天</span>
+      </div>
+      <p class="footnote" style="margin-top:6px">逾期三级:每天提醒 何俊、陈昊、林悦、CTO 与 PMO,直到节点关闭。</p>
+      <div class="inner" style="margin-top:12px;padding:14px;border-radius:14px">
+        <div style="display:flex;align-items:center;justify-content:space-between">
+          <span style="font:600 13.5px/1 var(--font)">改结束日</span>
+          <span class="footnote">往后改必须写原因</span>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr;gap:12px;margin-top:11px">
+          <div>
+            <div class="field-label"><span class="req">*</span>新的结束日</div>
+            <input class="field" value="2026-12-23" style="color:var(--red-deep);font-weight:600">
+          </div>
+          <div>
+            <div class="field-label"><span class="req">*</span>为什么往后改</div>
+            <textarea class="field" style="min-height:58px">费控厂商的付款回调接口本周才给到测试环境,联调顺延一周</textarea>
+          </div>
+        </div>
+        <p class="footnote" style="margin-top:10px;color:var(--amber-deep)">新日期超出了项目目标完成日 12-20,只有 PM 能改。</p>
+        <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:12px">
+          <button class="btn btn-glass sm">取消</button>
+          <button class="btn btn-primary sm">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 状态轨迹 -->
+    <div class="sec-t" style="margin-top:18px">状态轨迹<span class="badge plain" style="margin-left:auto">每次改动都留记录</span></div>
+    <div style="margin-top:12px">
+      <div class="tl-item">
+        <div class="tl-rail"><span class="tl-ic" style="color:var(--red)"><svg class="ic" style="font-size:13px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v9M12 18.5v.1"/></svg></span><span class="tl-line"></span></div>
+        <div class="tl-body"><div class="h"><b>进入逾期三级</b><span>今天 00:00 · 系统</span></div><p>超过结束日 7 天,已通知 PMO</p></div>
+      </div>
+      <div class="tl-item">
+        <div class="tl-rail"><span class="tl-ic" style="color:var(--tint-deep)"><svg class="ic" style="font-size:13px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></span><span class="tl-line"></span></div>
+        <div class="tl-body"><div class="h"><b>结束日 12-05 改为 12-09</b><span>12-04 10:20 · 何俊</span></div><p>费控测试环境延期开放</p></div>
+      </div>
+      <div class="tl-item">
+        <div class="tl-rail"><span class="tl-ic" style="color:var(--tint)"><svg class="ic" style="font-size:13px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4.5V10h5.5"/><path d="M20 10a8 8 0 1 0-2.3 6.3"/></svg></span><span class="tl-line"></span></div>
+        <div class="tl-body"><div class="h"><b>待开发 → 开发中</b><span>12-01 14:02 · 何俊</span></div><p>接口已排期,两周内出联调版本</p></div>
+      </div>
+      <div class="tl-item">
+        <div class="tl-rail"><span class="tl-ic" style="color:var(--green-deep)"><svg class="ic" style="font-size:13px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg></span></div>
+        <div class="tl-body"><div class="h"><b>节点建立 · 结束日 12-05</b><span>11-28 09:40 · 陈昊(PM)</span></div><p>PM 分析提交时按项目目标完成日统一给出</p></div>
+      </div>
+    </div>
+  </aside>
+</div>
+</div>
+
+<!-- ══════════ 屏 C · PMO 全景:按逾期等级 ══════════ -->
+<div class="stage screen" id="c">
+<div class="page">
+  <header class="topbar lg-clear">
+    <div class="brand"><span class="mark">R</span>ReForge</div>
+    <div class="spacer"></div>
+    <div class="seg mini"><button class="on">逾期节点</button><button>全部流程</button><button>等 PM 确认</button></div>
+    <span class="avatar" style="width:30px;height:30px;background:linear-gradient(180deg,#c9e9d6,#9fd4b5);color:#1f5c36">周</span>
+  </header>
+
+  <div class="large-title" style="margin-top:22px">
+    <div class="kicker">PMO · 进度总览</div>
+    <h1>逾期节点</h1>
+    <div class="title-row" style="margin-top:10px">
+      <span class="stat-chip lg-chip"><b>31</b>条流程在推进</span>
+      <span class="stat-chip lg-chip"><b>187</b>个问题节点</span>
+      <span class="stat-chip lg-chip"><b>131</b>已关闭或上线</span>
+      <span class="stat-chip lg-chip amber"><b>14</b>个节点逾期</span>
+      <span class="stat-chip lg-chip blue"><b>3</b>条等 PMO 最终确认</span>
+    </div>
+  </div>
+
+  <section class="lg-card pad" style="margin-top:18px">
+    <div class="sec-t">要盯的节点<span class="badge plain" style="margin-left:auto">实时按结束日算,不用人报</span></div>
+    <div class="lanes">
+      <div class="lane" style="box-shadow:inset 0 0 0 1.5px rgba(168,32,26,0.35)">
+        <div class="lane-h"><span class="lv lv-3"><i></i>逾期三级</span><span class="n" style="color:#a8201a">1</span></div>
+        <div class="card-n"><b>付款结果回写</b><span>开发中 · 逾期 7 天</span><div class="f">员工差旅报销流程 · 何俊</div></div>
+      </div>
+      <div class="lane" style="box-shadow:inset 0 0 0 1.5px rgba(255,59,48,0.3)">
+        <div class="lane-h"><span class="lv lv-2"><i></i>逾期二级</span><span class="n" style="color:var(--red-deep)">2</span></div>
+        <div class="card-n"><b>财务复核</b><span>已移交测试 · 逾期 4 天</span><div class="f">员工差旅报销流程 · 等陈昊</div></div>
+        <div class="card-n"><b>部门预算审核</b><span>已解决待确认 · 逾期 4 天</span><div class="f">员工差旅报销流程 · 等陈昊</div></div>
+      </div>
+      <div class="lane" style="box-shadow:inset 0 0 0 1.5px rgba(255,149,0,0.3)">
+        <div class="lane-h"><span class="lv lv-1"><i></i>逾期一级</span><span class="n" style="color:var(--amber-deep)">1</span></div>
+        <div class="card-n"><b>行程预订</b><span>测试中 · 逾期 1 天</span><div class="f">员工差旅报销流程 · 等陈昊</div></div>
+      </div>
+      <div class="lane">
+        <div class="lane-h"><span class="lv lv-soon"><i></i>临期</span><span class="n" style="color:#7a5a00">1</span></div>
+        <div class="card-n"><b>发票粘贴与签字</b><span>推进中 · 还剩 3 天</span><div class="f">员工差旅报销流程 · 赵倩</div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="lg-card pad" style="margin-top:18px">
+    <div class="sec-t">各流程进度<span class="badge plain" style="margin-left:auto">点进去看逐节点台账</span></div>
+    <div class="inner" style="margin-top:14px;border-radius:var(--r-inner);overflow:hidden">
+      <table>
+        <thead><tr><th>流程</th><th>PM</th><th>进度</th><th class="num">已完成 / 共</th><th class="num">逾期</th><th class="num">最长逾期</th><th>状态</th></tr></thead>
+        <tbody>
+          <tr style="background:rgba(168,32,26,0.06)">
+            <td style="font-weight:600">员工差旅报销流程</td><td>陈昊</td>
+            <td><span class="pbar"><i style="width:37.5%"></i></span></td><td class="num">3 / 8</td><td class="num" style="color:#a8201a;font-weight:600">3</td><td class="num" style="color:#a8201a;font-weight:600">7 天</td>
+            <td><span class="lv lv-3"><i></span>逾期三级</span></td>
+          </tr>
+          <tr>
+            <td style="font-weight:600">采购付款流程</td><td>林悦</td>
+            <td><span class="pbar"><i style="width:66%"></i></span></td><td class="num">4 / 6</td><td class="num">0</td><td class="num">—</td>
+            <td><span class="badge ok"><span class="dot"></span>顺利</span></td>
+          </tr>
+          <tr>
+            <td style="font-weight:600">员工入职办理流程</td><td>周琳</td>
+            <td><span class="pbar"><i style="width:20%"></i></span></td><td class="num">1 / 5</td><td class="num">0</td><td class="num">—</td>
+            <td><span class="badge plain"><span class="dot"></span>没动静 9 天</span></td>
+          </tr>
+          <tr>
+            <td style="font-weight:600">合同用印申请流程</td><td>陈昊</td>
+            <td><span class="pbar"><i style="width:100%"></i></span></td><td class="num">5 / 5</td><td class="num">0</td><td class="num">—</td>
+            <td><span class="badge blue"><span class="dot"></span>待 PMO 最终确认</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <p class="pagefoot caption">概念稿 C · PMO 进度总览(按逾期等级) — 节点台账与逾期分级 · Liquid Glass</p>
+</div>
+</div>
+
+<script>
+  // 截图用:#a / #b / #c 只显示对应一屏;没有 hash 时显示第一屏
+  if (!location.hash) history.replaceState(null, '', '#a');
+</script>
+</body>
+</html>
