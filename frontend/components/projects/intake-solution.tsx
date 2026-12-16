@@ -453,10 +453,10 @@ function SolutionCard({ v, projectId, onSaved }: { v: IntakeView; projectId: str
 }
 
 /** 一行方案:节点胶囊 + 类别 + 「这个节点怎么线上化」一句话 + 总行 / 分行(分行琥珀高亮,交由 CTO 分析)。
- *  服务端说这个节点还缺方案时(v.missing 里的「节点名」怎么线上化),行上加红「还差」标,输入框下给一句提示。
+ *  服务端说这个节点还缺方案时(v.missing 里的「节点名」怎么线上化),输入框下给一句红字提示。
  *  1280 视口下本栏内容宽只有 ~524px(580 栏 − 卡片 40 − 行内边距 16),所以这里比原因行更紧:
- *  类别与「还差」标 !px-2、总行/分行按钮 !px-2 !text-[12px](只动本行,不改全局 .seg/.seg-mini),
- *  输入框在 xl 起把最小宽收到 120px(手机仍 160px、单独占一行);常见 1–2 个类别 ± 「还差」都能单行放下 */
+ *  类别标 !px-2、总行/分行按钮 !px-2 !text-[12px](只动本行,不改全局 .seg/.seg-mini),
+ *  输入框在 xl 起把最小宽收到 120px(手机仍 160px、单独占一行);常见 1–2 个类别都能单行放下 */
 function PlanRow({
   v,
   projectId,
@@ -498,7 +498,6 @@ function PlanRow({
           {c === "offline" ? "线下" : c === "mobile" ? "移动端" : "不互通"}
         </span>
       ))}
-      {missing && <span className="badge badge-warn shrink-0 !h-[19px] !px-2 text-[10.5px]">还差</span>}
       <div className="min-w-[160px] flex-1 xl:min-w-[120px]">
         <input
           value={plan}
