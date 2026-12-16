@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReForge · Liquid Glass — 数据大屏 · 对外展示版</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<style>
+  /* ============================================================
+     数据大屏 · 对外展示版
+     给几米外的人看:整屏只有一句话、一条轨、一行最新动态。
+     不列项目名、不列人名、不堆图表;字大、留白多。
+     画布按 1920×1080 满屏布局。
+     ============================================================ */
+
+  .board {
+    position: relative; z-index: 1;
+    min-height: 100vh;
+    padding: 32px 72px 36px;
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    gap: 16px;
+  }
+
+  /* —— 顶栏 —— */
+  .top { display: flex; align-items: center; gap: 16px; }
+  .brand { display: inline-flex; align-items: center; gap: 12px; font: 600 26px/1 var(--font); letter-spacing: -.02em; }
+  .brand .mark { width: 42px; height: 42px; display: grid; place-items: center; color: #fff; border-radius: 12px;
+    background: linear-gradient(180deg, var(--tint-hi), var(--tint)); box-shadow: inset 0 1px 0 rgba(255,255,255,.35), 0 6px 16px -6px rgba(0,113,227,.7); }
+  .top .live { margin-left: 10px; padding-left: 20px; box-shadow: inset 1px 0 0 var(--sep); display: inline-flex; align-items: center; gap: 12px; font: 500 19px/1 var(--font); color: var(--ink-2); }
+  .top .live i { width: 12px; height: 12px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 6px var(--green-soft); }
+  .top .clock { margin-left: auto; font: 500 26px/1 var(--font); color: var(--ink-2); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+
+  /* —— 一句话结论 —— */
+  .verdict { margin: 10px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 16px; font: 500 40px/1.25 var(--font); letter-spacing: -.02em; color: var(--ink-2); }
+  .verdict .n { font: 800 112px/.95 var(--font); letter-spacing: -.05em; color: var(--ink); font-variant-numeric: tabular-nums; padding: 0 6px 0 2px; }
+  .verdict .n.warn { color: var(--red-deep); }
+
+  /* ============================================================
+     流程轨:每一步一格,格下的玻璃柱高 = 这一步的项目多少
+     ============================================================ */
+  .lanes { margin-top: 12px; position: relative; display: grid; grid-template-columns: 220px repeat(6, minmax(0, 1fr)) 220px; gap: 40px; align-items: stretch; }
+  .lanes::before {
+    content: ""; position: absolute; left: 110px; right: 110px; top: var(--line); height: 5px; border-radius: 5px;
+    background: linear-gradient(90deg, rgba(60,60,67,.16), rgba(0,113,227,.5)),
+                linear-gradient(90deg, transparent, rgba(10,132,255,.9) 50%, transparent);
+    background-size: 100% 100%, 34% 100%; background-repeat: no-repeat, no-repeat;
+    animation: flow 8s linear infinite;
+  }
+  @keyframes flow { from { background-position: 0 0, -34% 0; } to { background-position: 0 0, 300% 0; } }
+
+  .col { position: relative; display: flex; flex-direction: column; text-align: center; }
+  .col::before { /* 节点 */
+    content: ""; position: absolute; left: 50%; top: calc(var(--line) - 11px); width: 27px; height: 27px; margin-left: -13.5px; border-radius: 50%;
+    background: #fff; box-shadow: inset 0 0 0 7px var(--tint), 0 4px 12px -3px rgba(23,42,80,.4); }
+  .col.hot::before { box-shadow: inset 0 0 0 7px var(--amber), 0 4px 12px -3px rgba(154,98,0,.55); }
+  .col.cap-in::before { box-shadow: inset 0 0 0 7px var(--ink-3), 0 4px 12px -3px rgba(23,42,80,.3); }
+  .col.cap-out::before { background: var(--green); box-shadow: inset 0 2px 0 rgba(255,255,255,.55), 0 0 0 10px var(--green-soft), 0 6px 18px -4px rgba(52,199,89,.9); }
+  .col.stage:not(:nth-last-child(2))::after, .col.cap-in::after { /* 箭头:只画在有先后关系的地方 */
+    content: ""; position: absolute; right: -27px; top: calc(var(--line) - 8px); width: 14px; height: 14px;
+    border-top: 4px solid var(--ink-3); border-right: 4px solid var(--ink-3); border-radius: 2px; transform: rotate(45deg); }
+
+  .name { font: 600 34px/1.2 var(--font); letter-spacing: -.015em; white-space: nowrap; }
+  .pace { margin-top: 8px; font: 500 20px/1.3 var(--font); color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .col.hot .pace { color: var(--amber-deep); font-weight: 600; }
+  .cap .name { font-size: 28px; font-weight: 500; color: var(--ink-2); }
+
+  .below { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; padding-top: calc(var(--line) - 24px); }
+  .num { font: 800 104px/.9 var(--font); letter-spacing: -.055em; font-variant-numeric: tabular-nums; color: var(--ink); }
+  .cap-out .num { color: var(--green-deep); }
+  .cap-in .num { color: var(--ink-2); }
+  .unit { margin-top: 6px; font: 500 22px/1.3 var(--font); color: var(--ink-2); }
+  .bar { position: relative; margin-top: 28px; height: var(--h); border-radius: 26px;
+    background: linear-gradient(180deg, rgba(255,255,255,.62), rgba(255,255,255,.34));
+    -webkit-backdrop-filter: blur(24px) saturate(180%); backdrop-filter: blur(24px) saturate(180%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.95), inset 0 0 0 .5px rgba(255,255,255,.7), 0 18px 40px -22px rgba(23,42,80,.35); }
+  .bar::after { /* 柱顶一道高光,静止时也有玻璃感 */
+    content: ""; position: absolute; left: 18%; right: 18%; top: 0; height: 1px; background: linear-gradient(90deg, transparent, #fff, transparent); }
+  .bar.ghost::after { display: none; }
+  .bar .flag { position: absolute; left: 50%; top: 0; transform: translate(-50%, -52%); white-space: nowrap; display: inline-flex; align-items: center; gap: 12px; height: 56px; padding: 0 26px 0 22px; border-radius: 980px;
+    font: 700 26px/1 var(--font); font-variant-numeric: tabular-nums; }
+  .bar .flag i { width: 14px; height: 14px; border-radius: 50%; background: currentColor; }
+  .bar .flag.warn { color: #fff; background: linear-gradient(180deg, #ff6259, var(--red)); box-shadow: inset 0 1px 0 rgba(255,255,255,.4), 0 10px 24px -8px rgba(255,59,48,.75); }
+  .bar .flag.slow { color: var(--amber-deep); background: linear-gradient(180deg, #fff9ef, #ffedd2); box-shadow: inset 0 1px 0 #fff, inset 0 0 0 1px rgba(255,149,0,.4), 0 10px 24px -10px rgba(154,98,0,.5); }
+  .cap .bar { background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+  /* —— 底部:一行最新动态 + 图例 —— */
+  .foot { display: flex; align-items: center; gap: 28px; }
+  .latest { flex: 1; display: flex; align-items: center; gap: 20px; height: 84px; padding: 0 30px 0 26px; }
+  .latest .tag { display: inline-flex; align-items: center; gap: 10px; font: 700 20px/1 var(--font); color: var(--green-deep); white-space: nowrap; }
+  .latest .tag i { width: 12px; height: 12px; border-radius: 50%; background: var(--green); }
+  .latest p { font: 500 27px/1.3 var(--font); letter-spacing: -.01em; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .latest p b { font-weight: 700; }
+  .latest time { margin-left: auto; font: 500 20px/1 var(--font); color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .key { display: inline-flex; align-items: center; gap: 26px; font: 500 19px/1 var(--font); color: var(--ink-2); white-space: nowrap; }
+  .key span { display: inline-flex; align-items: center; gap: 10px; }
+  .key i { width: 16px; height: 16px; border-radius: 50%; }
+  .key .a i { background: var(--tint); } .key .b i { background: var(--amber); } .key .c i { background: var(--red); }
+
+  @media (max-width: 1400px) {
+    .board { padding: 24px 32px 32px; }
+    .verdict .n { font-size: 72px; } .verdict { font-size: 28px; }
+    .name { font-size: 24px; } .num { font-size: 88px; } .pace, .unit { font-size: 16px; }
+    .lanes { gap: 22px; } .bar .flag { height: 44px; font-size: 19px; padding: 0 18px 0 15px; }
+    .latest p { font-size: 19px; white-space: normal; }
+  }
+  @media (prefers-reduced-motion: reduce) { .lanes::before { animation: none; } }
+  :focus-visible { outline: 3px solid var(--tint); outline-offset: 3px; border-radius: 8px; }
+
+  .note { max-width: 1776px; margin: 18px auto 40px; padding: 12px 16px; border-radius: 14px; background: rgba(120,120,128,.08); font: 400 13px/1.65 var(--font); color: var(--ink-2); position: relative; z-index: 1; }
+  .note b { color: var(--ink); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="wallpaper"><div class="orb orb-1"></div><div class="orb orb-2"></div><div class="orb orb-3"></div><div class="orb orb-4"></div></div>
+
+<div class="board" style="--line: 112px">
+
+  <div class="top">
+    <div class="brand"><span class="mark">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v6a4 4 0 0 0 4 4h8"/><path d="M15 10l4 3-4 3"/><circle cx="6" cy="3" r="1.6" fill="currentColor"/></svg>
+    </span>流程再造工程</div>
+    <span class="live"><i></i>实时</span>
+    <span class="clock" id="now">12月10日 周四 09:30</span>
+  </div>
+
+  <h1 class="verdict">
+    在途 <span class="n">38</span> 个项目，其中 <span class="n warn">7</span> 个要盯一下
+  </h1>
+
+  <div class="lanes" aria-label="每个项目现在走到哪一步">
+    <div class="col cap cap-in">
+      <div class="name">提交进来</div>
+      <div class="below"><div class="num">59</div><div class="unit">今年以来</div>
+      <div class="bar ghost" style="--h: 132px"></div></div>
+    </div>
+
+    <div class="col stage hot" style="--h: 264px">
+      <div class="name">分析立项</div>
+      <div class="pace">这一步比平时慢</div>
+      <div class="below"><div class="num">6</div><div class="unit">个在途</div>
+        <div class="bar"><span class="flag warn"><i></i>3 个要盯</span></div></div>
+    </div>
+
+    <div class="col stage" style="--h: 396px">
+      <div class="name">需求确认</div>
+      <div class="pace">平均 7 天</div>
+      <div class="below"><div class="num">9</div><div class="unit">个在途</div>
+        <div class="bar"><span class="flag slow"><i></i>2 个要盯</span></div></div>
+    </div>
+
+    <div class="col stage hot" style="--h: 308px">
+      <div class="name">方案设计</div>
+      <div class="pace">这一步比平时慢</div>
+      <div class="below"><div class="num">7</div><div class="unit">个在途</div>
+        <div class="bar"><span class="flag warn"><i></i>2 个要盯</span></div></div>
+    </div>
+
+    <div class="col stage" style="--h: 352px">
+      <div class="name">系统改造</div>
+      <div class="pace">平均 5 天</div>
+      <div class="below"><div class="num">8</div><div class="unit">个在途</div>
+        <div class="bar ghost" style="background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none"></div></div>
+    </div>
+
+    <div class="col stage" style="--h: 220px">
+      <div class="name">试运行</div>
+      <div class="pace">平均 3 天</div>
+      <div class="below"><div class="num">5</div><div class="unit">个在途</div>
+        <div class="bar"><span class="flag slow"><i></i>1 个要盯</span></div></div>
+    </div>
+
+    <div class="col stage" style="--h: 132px">
+      <div class="name">验收上线</div>
+      <div class="pace">平均 2 天</div>
+      <div class="below"><div class="num">3</div><div class="unit">个在途</div>
+        <div class="bar"><span class="flag slow"><i></i>1 个要盯</span></div></div>
+    </div>
+
+    <div class="col cap cap-out">
+      <div class="name">已完成</div>
+      <div class="below"><div class="num">21</div><div class="unit">其中 17 个按期</div>
+      <div class="bar ghost" style="--h: 132px"></div></div>
+    </div>
+  </div>
+
+  <div class="foot">
+    <div class="latest lg-clear">
+      <span class="tag"><i></i>刚刚</span>
+      <p><b>周经理</b> 验收通过了 <b>物料入库</b>，已正式上线</p>
+      <time>14:20</time>
+    </div>
+    <div class="key">
+      <span class="a"><i></i>哪一步</span>
+      <span class="b"><i></i>比平时慢</span>
+      <span class="c"><i></i>有要盯的项目</span>
+    </div>
+  </div>
+
+</div>
+
+<p class="note">
+  <b>设计说明。</b>对外展示版:只留一句话、一条轨、一行最新动态。柱子的高度是这一步在途项目的多少;柱子上的标签是这一步有几个要盯;琥珀节点表示这一步比平时慢。项目名、人名列表、图表都不出现。数据仍是示意。
+</p>
+
+<script>
+  const wd = ["周日","周一","周二","周三","周四","周五","周六"];
+  const tick = () => { const d = new Date(), p = n => String(n).padStart(2, "0");
+    document.getElementById("now").textContent = `${d.getMonth()+1}月${d.getDate()}日 ${wd[d.getDay()]} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+  tick(); setInterval(tick, 15000);
+</script>
+</body>
+</html>

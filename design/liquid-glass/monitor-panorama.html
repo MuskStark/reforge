@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReForge · Liquid Glass — 数据大屏重设计 · 流程全景</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<style>
+  /* ============================================================
+     数据大屏重设计「流程全景」
+     一屏只讲一件事:每个项目走到了哪一步、谁被卡住、大家在等谁。
+     没有指标卡阵列,也没有环形图 / 折线图;主角是中间那条流程轨。
+     画布按 1920×1080 满屏布局,更小的屏幕改为单列自然滚动。
+     ============================================================ */
+
+  .board {
+    position: relative; z-index: 1;
+    min-height: 100vh;
+    padding: 26px 32px 28px;
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    gap: 16px 20px;
+  }
+
+  /* —— 顶栏:品牌 + 时间,不抢戏 —— */
+  .topbar { position: static; justify-self: start; padding-right: 8px; }
+  .topbar .meta { font: var(--t-subhead); color: var(--ink-2); display: inline-flex; align-items: center; gap: 10px; margin-left: 8px; padding-left: 16px; box-shadow: inset 1px 0 0 var(--sep); font-variant-numeric: tabular-nums; }
+  .topbar .live { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 4px var(--green-soft); }
+  .topbar .clock { position: static; margin-left: auto; align-self: start; height: 54px; padding: 0 20px; display: inline-flex; align-items: center; gap: 14px; font: 600 15px/1 var(--font); font-variant-numeric: tabular-nums; }
+  .topbar-row { display: flex; align-items: center; }
+
+  /* —— 开场:一句话结论就是标题 —— */
+  .verdict { padding: 2px 8px 6px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font: 500 26px/1.3 var(--font); letter-spacing: -.015em; color: var(--ink-2); }
+  .verdict .n { font: 700 60px/1 var(--font); letter-spacing: -.04em; color: var(--ink); font-variant-numeric: tabular-nums; padding: 0 2px; }
+  .verdict .n.warn { color: var(--red-deep); }
+  .verdict .n.quiet { font-size: 40px; font-weight: 600; color: var(--ink-2); }
+  .verdict .u { font-size: 22px; }
+  .verdict .sep { width: 1px; height: 40px; background: var(--sep); align-self: center; margin: 0 18px; }
+  .verdict .tail { margin-left: auto; font: 500 20px/1.3 var(--font); color: var(--ink-2); }
+  .verdict .tail b { color: var(--ink); font-weight: 700; }
+  .verdict .tail em { font-style: normal; color: var(--red-deep); font-weight: 700; }
+
+  /* ============================================================
+     主体:左 = 流程轨(占大半屏),右 = 在等谁
+     ============================================================ */
+  .main { display: grid; grid-template-columns: minmax(0, 1fr) 392px; grid-template-rows: minmax(0, 1fr) auto; align-content: stretch; gap: 16px 20px; }
+  .card { padding: 20px 22px 22px; min-width: 0; }
+  .card-h { display: flex; align-items: baseline; gap: 12px; margin-bottom: 16px; }
+  .card-h h2 { font: var(--t-title2); letter-spacing: -.02em; }
+  .card-h .sub { font: var(--t-subhead); color: var(--ink-3); }
+  .card-h .right { margin-left: auto; display: inline-flex; align-items: center; gap: 14px; }
+
+  /* —— 状态图例(图例只出现在这里,轨上的芯片不再写字) —— */
+  .lg { display: inline-flex; align-items: center; gap: 6px; font: 500 13px/1 var(--font); color: var(--ink-2); }
+  .lg i { width: 10px; height: 10px; border-radius: 50%; background: var(--c); }
+  .lg.ok { --c: var(--green); } .lg.wait { --c: var(--indigo); } .lg.stall { --c: var(--amber); } .lg.late { --c: var(--red); }
+  .lg.block i { background: var(--ink); }
+
+  /* —— 流程轨 —— */
+  .lanes { position: relative; display: grid; grid-template-columns: 132px repeat(6, minmax(0, 1fr)) 132px; gap: 16px; height: 100%; }
+  .lanes::before { /* 轨道本体 + 一道慢慢向右流的光 */
+    content: ""; position: absolute; left: 66px; right: 66px; top: 12px; height: 3px; border-radius: 3px;
+    background: linear-gradient(90deg, var(--sep), rgba(0,113,227,.45)) , linear-gradient(90deg, transparent 0, rgba(0,113,227,.0) 30%, rgba(0,113,227,.55) 50%, rgba(0,113,227,0) 70%, transparent);
+    background-size: 100% 100%, 50% 100%; background-repeat: no-repeat, no-repeat;
+    animation: flow 7s linear infinite;
+  }
+  @keyframes flow { from { background-position: 0 0, -50% 0; } to { background-position: 0 0, 200% 0; } }
+
+  .col { position: relative; display: flex; flex-direction: column; align-items: stretch; min-width: 0; }
+  .col::before { /* 节点 */ content: ""; position: absolute; left: 50%; top: 5px; width: 17px; height: 17px; margin-left: -8.5px; border-radius: 50%; background: #fff; box-shadow: inset 0 0 0 4px var(--tint), 0 2px 6px -2px rgba(23,42,80,.35); }
+  .col.hot::before { box-shadow: inset 0 0 0 4px var(--amber), 0 2px 6px -2px rgba(154,98,0,.5); }
+  .col.cap-in::before { box-shadow: inset 0 0 0 4px var(--ink-3), 0 2px 6px -2px rgba(23,42,80,.3); }
+  .col.cap-out::before { background: var(--green); box-shadow: inset 0 1px 0 rgba(255,255,255,.5), 0 2px 10px -2px rgba(52,199,89,.8); }
+  .col.stage:not(:nth-last-child(2))::after { /* 节点之间的箭头,只在有先后关系的地方出现 */ content: ""; position: absolute; right: -12px; top: 10px; width: 8px; height: 8px; border-top: 2.5px solid var(--ink-3); border-right: 2.5px solid var(--ink-3); transform: rotate(45deg); }
+  .col.cap-in::after { content: ""; position: absolute; right: -12px; top: 10px; width: 8px; height: 8px; border-top: 2.5px solid var(--ink-3); border-right: 2.5px solid var(--ink-3); transform: rotate(45deg); }
+
+  .col-h { padding-top: 30px; text-align: center; }
+  .col-h .name { font: 600 18px/1.25 var(--font); letter-spacing: -.01em; white-space: nowrap; }
+  .col-h .name .cnt { font: 700 13px/1 var(--font); color: var(--tint-deep); background: var(--tint-soft); border-radius: 980px; padding: 4px 8px; margin-left: 6px; vertical-align: 2px; font-variant-numeric: tabular-nums; }
+  .col-h .pace { margin-top: 5px; font: 500 13px/1.3 var(--font); color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .col.hot .col-h .pace { color: var(--amber-deep); }
+  .cap .col-h .name { font-size: 16px; font-weight: 500; color: var(--ink-2); }
+  .cap .col-h .big { margin-top: 4px; font: 700 44px/1 var(--font); letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+  .cap-in .col-h .big { color: var(--ink-2); }
+  .cap-out .col-h .big { color: var(--green-deep); }
+  .cap .col-h .pace { color: var(--ink-3); }
+
+  /* —— 项目芯片:一颗 = 一个在途项目,颜色 = 它现在的状态 —— */
+  .chips { list-style: none; margin-top: 14px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+  .chip { display: flex; align-items: center; gap: 9px; height: 48px; padding: 0 11px; border-radius: 15px; font: 500 16.5px/1 var(--font); letter-spacing: -.005em; white-space: nowrap; overflow: hidden;
+    background: linear-gradient(180deg, rgba(255,255,255,.78), rgba(255,255,255,.56));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.95), inset 0 0 0 .5px rgba(255,255,255,.65), 0 3px 9px -5px rgba(23,42,80,.25); }
+  .chip i { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; background: var(--c, var(--ink-3)); }
+  .chip span { overflow: hidden; text-overflow: ellipsis; }
+  .chip em { font-style: normal; margin-left: auto; padding-left: 4px; font: 600 12px/1 var(--font); flex-shrink: 0; color: var(--amber-deep); font-variant-numeric: tabular-nums; }
+  .chip.ok    { --c: var(--green); }
+  .chip.wait  { --c: var(--indigo); }
+    .chip.stall { --c: var(--amber); background: linear-gradient(180deg, rgba(255,247,235,.95), rgba(255,241,222,.85)); box-shadow: inset 0 1px 0 #fff, inset 0 0 0 .5px rgba(255,149,0,.38), 0 3px 9px -5px rgba(154,98,0,.4); }
+  .chip.late  { --c: #fff; background: linear-gradient(180deg, #ff6259, var(--red)); color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,.4), 0 5px 12px -5px rgba(255,59,48,.7); }
+  .chip.block { --c: var(--amber); background: var(--ink); color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 6px 14px -6px rgba(0,0,0,.6); }
+  .chip.more { justify-content: center; background: rgba(120,120,128,.1); box-shadow: inset 0 0 0 .5px rgba(60,60,67,.1); color: var(--ink-2); font-weight: 600; }
+
+  /* —— 现在大家在等谁 —— */
+  .waiters { list-style: none; display: flex; flex-direction: column; }
+  .waiter { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 13px 4px 15px; position: relative; }
+  .waiter + .waiter { box-shadow: inset 0 .5px 0 var(--sep); }
+  .waiter .av { width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; font: 700 19px/1 var(--font); color: #fff; background: linear-gradient(180deg, #8e8cf0, var(--indigo)); box-shadow: inset 0 1px 0 rgba(255,255,255,.4), 0 4px 10px -4px rgba(88,86,214,.7); }
+  .waiter.pm .av { background: linear-gradient(180deg, var(--tint-hi), var(--tint)); box-shadow: inset 0 1px 0 rgba(255,255,255,.4), 0 4px 10px -4px rgba(0,113,227,.7); }
+  .waiter .who b { display: block; font: 600 19px/1.25 var(--font); letter-spacing: -.01em; }
+  .waiter .who span { display: block; margin-top: 2px; font: 500 14px/1.3 var(--font); color: var(--ink-2); }
+  .waiter .who span u { text-decoration: none; color: var(--ink-3); margin-left: 6px; }
+  .waiter .who .bar { height: 5px; border-radius: 3px; margin-top: 9px; background: rgba(120,120,128,.14); overflow: hidden; }
+  .waiter .who .bar i { display: block; height: 100%; width: var(--w); border-radius: 3px; background: linear-gradient(90deg, var(--amber), #ffb340); }
+  .waiter:first-child .who .bar i { background: linear-gradient(90deg, var(--red), #ff736b); }
+  .waiter .days { text-align: right; font: 700 30px/1 var(--font); letter-spacing: -.03em; font-variant-numeric: tabular-nums; color: var(--amber-deep); }
+  .waiter:first-child .days { color: var(--red-deep); }
+  .waiter .days small { display: block; margin-top: 4px; font: 500 13px/1 var(--font); color: var(--ink-3); letter-spacing: 0; }
+
+  /* —— 最近发生了什么:横向时间线,左边最新 —— */
+  .events { padding: 18px 22px 20px; grid-column: 1 / -1; }
+  .feed { list-style: none; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 14px; margin-top: 2px; }
+  .ev { position: relative; padding: 14px 16px 14px 20px; border-radius: var(--r-inner); background: rgba(255,255,255,.5); box-shadow: inset 0 0 0 .5px rgba(255,255,255,.8), inset 0 0 0 .5px rgba(0,0,0,.04); min-width: 0; }
+  .ev::before { content: ""; position: absolute; left: 8px; top: 19px; width: 5px; height: 5px; border-radius: 50%; background: var(--c, var(--ink-3)); }
+  .ev { --c: var(--ink-3); }
+  .ev.new { --c: var(--green); background: linear-gradient(180deg, rgba(255,255,255,.85), rgba(255,255,255,.66)); }
+  .ev.warn { --c: var(--red); }
+  .ev time { display: block; font: 600 12px/1 var(--font); color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .ev p { margin-top: 7px; font: 500 15px/1.45 var(--font); letter-spacing: -.005em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .ev p b { font-weight: 700; }
+  .ev p .pj { color: var(--tint-deep); font-weight: 600; }
+
+  /* —— 小屏:单列自然滚动,流程轨改横向滚动 —— */
+  @media (max-width: 1180px) {
+    .board { grid-template-rows: none; grid-auto-rows: auto; }
+    .main { grid-template-columns: minmax(0, 1fr); }
+    .lanes { min-width: 1100px; }
+    .card.track { overflow-x: auto; }
+    .feed { grid-template-columns: 1fr; }
+    .verdict .n { font-size: 44px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .lanes::before { animation: none; } }
+
+  :focus-visible { outline: 3px solid var(--tint); outline-offset: 3px; border-radius: 8px; }
+
+  /* 说明条在画面之外,不计入大屏本身 */
+  .note { max-width: 1856px; margin: 18px auto 40px; padding: 12px 16px; border-radius: 14px; background: rgba(120,120,128,.08); font: 400 13px/1.65 var(--font); color: var(--ink-2); position: relative; z-index: 1; }
+  .note b { color: var(--ink); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="wallpaper"><div class="orb orb-1"></div><div class="orb orb-2"></div><div class="orb orb-3"></div><div class="orb orb-4"></div></div>
+
+<div class="board">
+
+  <!-- 顶栏 -->
+  <div class="topbar-row">
+    <div class="topbar lg-clear">
+      <div class="brand"><span class="mark">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v6a4 4 0 0 0 4 4h8"/><path d="M15 10l4 3-4 3"/><circle cx="6" cy="3" r="1.6" fill="currentColor"/></svg>
+      </span>流程再造 · 全景</div>
+      <span class="meta"><span class="live"></span>30 秒前更新</span>
+    </div>
+    <div class="topbar lg-clear clock"><span id="now">12月10日 周四 14:32</span></div>
+  </div>
+
+  <!-- 一句话结论 -->
+  <h1 class="verdict">
+    在途 <span class="n">38</span><span class="u">个项目</span>
+    <span class="sep"></span>
+    其中 <span class="n warn">7</span><span class="u">个要盯一下</span>
+    <span class="tail">大家现在最常等的是 <b>赵经办</b>，已经 <em>6 天</em> 了</span>
+  </h1>
+
+  <div class="main">
+
+    <!-- 流程轨 -->
+    <section class="card lg-card track" aria-labelledby="h-track">
+      <div class="card-h">
+        <h2 id="h-track">每个项目现在走到哪一步？</h2>
+        <span class="sub">今年提交 59 个，已完成 21 个</span>
+        <span class="right">
+          <span class="lg ok"><i></i>顺利</span><span class="lg wait"><i></i>在等别人</span><span class="lg stall"><i></i>没动静</span><span class="lg late"><i></i>已超期</span><span class="lg block"><i></i>卡住了</span>
+        </span>
+      </div>
+
+      <div class="lanes">
+        <div class="col cap cap-in">
+          <div class="col-h"><div class="name">提交进来</div><div class="big">59</div><div class="pace">本月新 9 个</div></div>
+        </div>
+
+        <div class="col stage hot">
+          <div class="col-h"><div class="name">分析立项<span class="cnt">6</span></div><div class="pace">平均 14 天 · 比平时慢</div></div>
+          <ul class="chips">
+            <li class="chip block"><i></i><span>专利申报</span><em>9 天</em></li>
+            <li class="chip late"><i></i><span>票据影像</span><em>晚 4 天</em></li>
+            <li class="chip stall"><i></i><span>仓库移库</span><em>8 天没动</em></li>
+            <li class="chip wait"><i></i><span>安全库存</span></li>
+            <li class="chip ok"><i></i><span>设备点检</span></li>
+            <li class="chip ok"><i></i><span>投标保证金</span></li>
+          </ul>
+        </div>
+
+        <div class="col stage">
+          <div class="col-h"><div class="name">需求确认<span class="cnt">9</span></div><div class="pace">平均 7 天</div></div>
+          <ul class="chips">
+            <li class="chip late"><i></i><span>差旅报销</span><em>晚 3 天</em></li>
+            <li class="chip stall"><i></i><span>调拨出库</span><em>6 天没动</em></li>
+            <li class="chip wait"><i></i><span>合同审批</span></li>
+            <li class="chip wait"><i></i><span>供应商准入</span></li>
+            <li class="chip ok"><i></i><span>物料领用</span></li>
+            <li class="chip ok"><i></i><span>员工入职</span></li>
+            <li class="chip ok"><i></i><span>用印申请</span></li>
+            <li class="chip ok"><i></i><span>费用分摊</span></li>
+            <li class="chip ok"><i></i><span>预算调整</span></li>
+          </ul>
+        </div>
+
+        <div class="col stage hot">
+          <div class="col-h"><div class="name">方案设计<span class="cnt">7</span></div><div class="pace">平均 11 天 · 比平时慢</div></div>
+          <ul class="chips">
+            <li class="chip late"><i></i><span>库存盘点</span><em>晚 5 天</em></li>
+            <li class="chip stall"><i></i><span>退货处理</span><em>5 天没动</em></li>
+            <li class="chip wait"><i></i><span>客户开户</span></li>
+            <li class="chip ok"><i></i><span>售后工单</span></li>
+            <li class="chip ok"><i></i><span>发票开具</span></li>
+            <li class="chip ok"><i></i><span>信用额度</span></li>
+            <li class="chip ok"><i></i><span>付款审批</span></li>
+          </ul>
+        </div>
+
+        <div class="col stage">
+          <div class="col-h"><div class="name">系统改造<span class="cnt">8</span></div><div class="pace">平均 5 天</div></div>
+          <ul class="chips">
+            <li class="chip wait"><i></i><span>样品管理</span></li>
+            <li class="chip wait"><i></i><span>外协加工</span></li>
+            <li class="chip ok"><i></i><span>排产计划</span></li>
+            <li class="chip ok"><i></i><span>固定资产</span></li>
+            <li class="chip ok"><i></i><span>销售返利</span></li>
+            <li class="chip ok"><i></i><span>会议采购</span></li>
+            <li class="chip ok"><i></i><span>车辆调度</span></li>
+            <li class="chip ok"><i></i><span>返修换货</span></li>
+          </ul>
+        </div>
+
+        <div class="col stage">
+          <div class="col-h"><div class="name">试运行<span class="cnt">5</span></div><div class="pace">平均 3 天</div></div>
+          <ul class="chips">
+            <li class="chip stall"><i></i><span>食堂结算</span><em>4 天没动</em></li>
+            <li class="chip ok"><i></i><span>质检放行</span></li>
+            <li class="chip ok"><i></i><span>请假加班</span></li>
+            <li class="chip ok"><i></i><span>培训报名</span></li>
+            <li class="chip wait"><i></i><span>报销复核</span></li>
+          </ul>
+        </div>
+
+        <div class="col stage">
+          <div class="col-h"><div class="name">验收上线<span class="cnt">3</span></div><div class="pace">平均 2 天</div></div>
+          <ul class="chips">
+            <li class="chip wait"><i></i><span>月结关账</span></li>
+            <li class="chip ok"><i></i><span>采购申请</span></li>
+            <li class="chip ok"><i></i><span>立项评审</span></li>
+          </ul>
+        </div>
+
+        <div class="col cap cap-out">
+          <div class="col-h"><div class="name">已完成</div><div class="big">21</div><div class="pace">其中 17 个按期</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 现在大家在等谁 -->
+    <section class="card lg-card" aria-labelledby="h-wait">
+      <div class="card-h">
+        <h2 id="h-wait">现在大家在等谁？</h2>
+        <span class="sub">共 14 件事</span>
+      </div>
+      <ul class="waiters">
+        <li class="waiter"><span class="av">赵</span><span class="who"><b>赵经办</b><span>业务经办<u>4 件事</u></span><span class="bar"><i style="--w:100%"></i></span></span><span class="days">6 天<small>最久的一件</small></span></li>
+        <li class="waiter"><span class="av">钱</span><span class="who"><b>钱经办</b><span>业务经办<u>3 件事</u></span><span class="bar"><i style="--w:100%"></i></span></span><span class="days">6 天<small>最久的一件</small></span></li>
+        <li class="waiter"><span class="av">王</span><span class="who"><b>王经办</b><span>业务经办<u>2 件事</u></span><span class="bar"><i style="--w:67%"></i></span></span><span class="days">4 天<small>最久的一件</small></span></li>
+        <li class="waiter pm"><span class="av">李</span><span class="who"><b>李经理</b><span>项目经理<u>2 件事</u></span><span class="bar"><i style="--w:50%"></i></span></span><span class="days">3 天<small>最久的一件</small></span></li>
+        <li class="waiter"><span class="av">张</span><span class="who"><b>张技术</b><span>技术负责<u>3 件事</u></span><span class="bar"><i style="--w:33%"></i></span></span><span class="days">2 天<small>最久的一件</small></span></li>
+      </ul>
+    </section>
+
+    <!-- 最近发生了什么 -->
+    <section class="card lg-card events" aria-labelledby="h-feed">
+      <div class="card-h"><h2 id="h-feed">最近发生了什么？</h2></div>
+      <ol class="feed">
+        <li class="ev new"><time>14:20</time><p><b>王经办</b>写完了 <span class="pj">差旅报销</span> 的需求确认</p></li>
+        <li class="ev warn"><time>13:47</time><p>系统提醒 <b>钱经办</b>：<span class="pj">合同审批</span> 的节点原因已经 5 天没写</p></li>
+        <li class="ev"><time>11:05</time><p><b>李经理</b>把 <span class="pj">库存盘点</span> 的节点原因交给了 <b>赵经办</b></p></li>
+        <li class="ev"><time>09:12</time><p><b>赵经办</b>提交了 <span class="pj">票据影像</span> 的节点原因</p></li>
+        <li class="ev"><time>09:52</time><p><b>张技术</b>通过了 <span class="pj">付款审批</span> 的方案评审</p></li>
+        <li class="ev"><time>昨天 16:32</time><p><b>周经理</b>验收通过了 <span class="pj">物料入库</span>，已上线</p></li>
+      </ol>
+    </section>
+
+  </div>
+</div>
+
+<p class="note">
+  <b>设计说明。</b>数据口径与现行接口相同（/api/overview?full=1 与 /api/progress 的阶段分布、每步平均天数、在等谁、要留意的项目、最新动态），只换了讲法。中间那条轨是这张屏的主角：左边是今年提交的总数，中间六格是流程的六步，右边是已完成；每颗芯片是一个在途项目，颜色是它现在的状态，要盯的排在每格最上面。轨上节点为琥珀色的两步表示这一步平均花的时间比平时长。右下和底部保留数字，标题一律写成问句。图中的项目名、人名和数字都是示意数据。<br>
+  <b>这一版没有的东西：</b>指标卡阵列、趋势折线、环形图、跑马灯和大时钟。已超期（红底）与卡住了（黑底）用整颗芯片的底色区分，远处也认得出。
+</p>
+
+<script>
+  // 大屏时间:与现行一样每秒走,这里只为稿子有真实日期
+  const wd = ["周日","周一","周二","周三","周四","周五","周六"];
+  const tick = () => { const d = new Date(), p = n => String(n).padStart(2, "0");
+    document.getElementById("now").textContent = `${d.getMonth()+1}月${d.getDate()}日 ${wd[d.getDay()]} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+  tick(); setInterval(tick, 15000);
+</script>
+</body>
+</html>
