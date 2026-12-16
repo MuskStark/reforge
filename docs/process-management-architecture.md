@@ -1390,6 +1390,17 @@ PM 负责整体推进（流程是否完整；线下节点转线上、系统不�
   「待 PMO 确认」复用 `completion_status = pending` 与「PMO 核准完成」机制；「已完成」= 核准通过。To-Be 基线快照在进入推进中时留，
   已发布版本在最终确认通过时留。
 
+**存量项目的自动迁移（2026-12-17 用户要求「旧的数据也要迁移到新的模板上」）**：启动时 `MigrateProjectsToLedger`
+（`backend/store_project.go`，排在 `EnsureProjects` 之后）把**还没开工的旧项目**一次性迁到台账模式。条件（全部满足）：
+项目 active、`current_stage = 1` 且第一阶段是 pending / in_progress、`intake_passed_at` 为空、`final_status` / `completion_status` 为空、
+没有 pending 的评审单、没有 To-Be / 已发布版本、没有 `project_migrated_to_ledger` 事件，且模板快照与**旧的七阶段内置默认形状一致**
+（seq / key / name / gate / reviewerRole / mode；没有模板快照的更老项目按旧默认算；只改过交付物名或任务清单的也算未定制）。
+迁移内容：模板换成单阶段「分析定责」；删 `project_stages` 里 seq > 1 的行（第一阶段的行原样不动）；删后面阶段未动过的
+required 交付物及其 `work_item_links`；写事件 `project_migrated_to_ledger`（时间线里是「项目已迁到节点台账（原 7 个阶段）」）。
+初析、主负责 PM 与成员、`intake_node_plans`、`intake_lines`、评论、自定义工作项、第一阶段的工作项、As-Is 快照全部保留。
+不满足条件的项目（已过 G1、在评审中、已完成、已搁置、定制过模板）完全不动，照旧走第 5、21 节。单个项目失败只记一条 WARN
+并跳过，不影响启动与其他项目；已迁的不会再迁。迁过去之后不互通节点的原因按新规则成为缺项，要 PM 补写。
+
 ### 24.3 节点台账
 
 台账扩展现有的 `intake_node_plans`（按 node_key 去重的那份），没有另建节点表。加列：`owner_id`（总行节点的负责人 BH，空 = PM 兼管）、

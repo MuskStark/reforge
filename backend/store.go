@@ -172,6 +172,14 @@ WHERE pr.process_id = p.id AND pr.created_by = ''
 		db.Close()
 		return nil, fmt.Errorf("项目提交人回填失败: %w", err)
 	}
+	// 存量项目迁到节点台账(幂等):升级前按旧七阶段默认立项、还停在「已指派 PM、没往下做」的项目,
+	// 换成单阶段台账模板继续走。每个项目一个事务,单个失败跳过并记日志,不影响启动
+	if n, err := s.MigrateProjectsToLedger(context.Background()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("存量项目台账迁移失败: %w", err)
+	} else if n > 0 {
+		slog.Info("已把存量项目迁到节点台账", "count", n)
+	}
 	if err := s.SeedSystemsFromProcesses(); err != nil {
 		db.Close()
 		return nil, err

@@ -46,7 +46,8 @@ var (
 		"intake_point_added": "新增技术点", "intake_point_updated": "修改技术点", "intake_point_deleted": "删除技术点",
 		"intake_assessed": "评估技术点", "intake_final_passed": "PMO 终审通过", "intake_final_returned": "PMO 终审退回",
 		"completion_requested": "申请标记完成", "completion_approved": "PMO 核准完成", "completion_rejected": "PMO 退回完成申请",
-		"ledger_running": "进入推进中", "ledger_confirm_pending": "全部节点处理完,待 PMO 确认",
+		"project_migrated_to_ledger": "迁到节点台账",
+		"ledger_running":             "进入推进中", "ledger_confirm_pending": "全部节点处理完,待 PMO 确认",
 		"node_ledger_created": "节点建档", "node_state_changed": "节点状态变更", "node_due_changed": "节点结束日变更",
 		"node_owner_changed":    "节点负责人变更",
 		"cto_support_requested": "申请 CTO 协助", "cto_support_withdrawn": "撤回 CTO 协助申请",
@@ -1010,6 +1011,12 @@ func describeEvent(ex *projectExport, e Event) string {
 			return "由存量流程迁入"
 		}
 		return ""
+	case "project_migrated_to_ledger":
+		s := "项目已迁到节点台账"
+		if n := num("fromCount"); n > 0 {
+			s += "（原 " + itoa(n) + " 个阶段）"
+		}
+		return s
 	}
 	// 旧跟进体系迁入的事件等:原样列出字段
 	parts := []string{}

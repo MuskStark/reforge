@@ -112,6 +112,13 @@ export function eventLine(e: ProjectEvent): { title: string; body?: string; tone
       return { title: "分析定责完成,进入推进中", body: "每个问题节点一行台账,改状态、盯结束日都在「节点台账」里", tone: "ok" };
     case "ledger_confirm_pending":
       return { title: "全部节点已处理完,待 PMO 确认", body: s(d.note), tone: "info" };
+    // 升级到节点台账时,还停在第一阶段、没提交过评审的旧项目由系统一次性迁过来(初析、成员、已写的原因都在)
+    case "project_migrated_to_ledger":
+      return {
+        title: `项目已迁到节点台账${d.fromCount ? `(原 ${s(d.fromCount)} 个阶段)` : ""}`,
+        body: "没有阶段和关卡了:先做原因分析,再录实施方案,之后在「节点台账」里逐个节点推进",
+        tone: "info",
+      };
     case "intake_solution_updated":
       return { title: "更新承接方案", body: Array.isArray(d.sections) ? d.sections.map(String).join("、") : undefined };
     case "intake_submitted":
