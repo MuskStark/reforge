@@ -1,6 +1,6 @@
 "use client";
 
-/** 通知中心:评审、指派、@提及、逾期、阶段变动，以及需求承接的终审与 CTO 协助。 */
+/** 通知中心:评审、指派、@提及、逾期、阶段变动，以及需求承接的终审与 CTO 协助、节点台账的推进动态。 */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   AtSign,
   BellOff,
+  CalendarClock,
   CheckCheck,
   ClipboardCheck,
   FileSignature,
@@ -19,6 +20,7 @@ import {
   Stamp,
   Undo2,
   UserPlus,
+  Waypoints,
 } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch } from "@/lib/auth";
@@ -44,6 +46,26 @@ export function describe(n: NotificationItem): { Icon: typeof BellOff; tone: str
   }
   if (n.kind.startsWith("cto_support")) {
     return { Icon: LifeBuoy, tone: n.kind === "cto_support_joined" ? "bg-[color:var(--green-soft)] text-[color:var(--green-deep)]" : "bg-[color:var(--amber-soft)] text-[color:var(--amber-deep)]", target: inProject("intake") };
+  }
+  // 节点台账(2026-12-16):进入推进、待最终确认、节点逾期与节点的状态 / 结束日 / 负责人变化,都落到「台账」标签
+  if (n.kind.startsWith("ledger_") || n.kind.startsWith("node_")) {
+    switch (n.kind) {
+      case "ledger_confirm_pending":
+        return { Icon: Stamp, tone: "bg-[color:var(--indigo-soft)] text-[color:var(--indigo-deep)]", target: inProject("ledger") };
+      case "ledger_running":
+        return { Icon: Waypoints, tone: "bg-[color:var(--green-soft)] text-[color:var(--green-deep)]", target: inProject("ledger") };
+      case "node_overdue":
+        return { Icon: AlertTriangle, tone: "bg-[color:var(--red-soft)] text-[color:var(--red-deep)]", target: inProject("ledger") };
+      case "node_due_soon":
+        return { Icon: CalendarClock, tone: "bg-[color:var(--amber-soft)] text-[color:var(--amber-deep)]", target: inProject("ledger") };
+      case "node_due_changed":
+        return { Icon: CalendarClock, tone: "bg-[color:var(--amber-soft)] text-[color:var(--amber-deep)]", target: inProject("ledger") };
+      case "node_owner_changed":
+        return { Icon: UserPlus, tone: "bg-[color:var(--green-soft)] text-[color:var(--green-deep)]", target: inProject("ledger") };
+      default:
+        // node_ledger_created / node_state_changed 等
+        return { Icon: Waypoints, tone: "bg-[color:var(--indigo-soft)] text-[color:var(--indigo-deep)]", target: inProject("ledger") };
+    }
   }
   switch (n.kind) {
     case "overdue":
@@ -112,7 +134,7 @@ function InboxBody() {
 
   return (
     <>
-      <PageHead title="通知" subtitle="评审、指派、提及、逾期与阶段变动都会汇到这里。">
+      <PageHead title="通知" subtitle="评审、指派、提及、逾期、阶段变动与节点台账的推进动态都会汇到这里。">
         {unread > 0 && (
           <button type="button" onClick={() => void mark({ all: true })} className="btn btn-glass !h-9 !px-3.5 text-[13px]">
             <CheckCheck className="h-3.5 w-3.5" /> 全部已读

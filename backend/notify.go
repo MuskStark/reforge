@@ -120,7 +120,7 @@ func startScheduler(st *postgresStore) {
 }
 
 // runScheduledJobs 依次执行各项扫描;每项只发当日一次通知(dedupe_key 带日期)。
-// 哪一项失败就在错误里带上它的名字。
+// 哪一项失败就在错误里带上它的名字。台账模式的分级提醒在 scanLedgerNodes。
 func runScheduledJobs(ctx context.Context, st *postgresStore) error {
 	for _, job := range []struct {
 		name string
@@ -134,6 +134,7 @@ func runScheduledJobs(ctx context.Context, st *postgresStore) error {
 		{"节点原因", scanNodeReasonAging},
 		{"没动静", scanStalledProjects},
 		{"协助请求", scanSupportAging},
+		{"节点台账分级", scanLedgerNodes},
 	} {
 		if err := job.run(ctx, st); err != nil {
 			return fmt.Errorf("%s: %w", job.name, err)
@@ -206,7 +207,8 @@ func memberUserIDsByRoleTx(ctx context.Context, q runner, projectID, role string
 	return ids, rows.Err()
 }
 
-// scanOverdueStages 当前阶段已过截止日:通知项目经理,知会 CTO
+// scanOverdueStages 当前阶段已过截止日:通知项目经理,知会 CTO。
+// 台账模式的项目没有阶段轨(唯一的阶段推进中即已通过),不产生阶段逾期提醒——逾期按节点结束日分级提醒。
 func scanOverdueStages(ctx context.Context, st *postgresStore) error {
 	rows, err := st.db.QueryContext(ctx, `SELECT pr.id, pr.name, pr.current_stage, ps.due_date::text, pr.template
 		FROM projects pr JOIN project_stages ps ON ps.project_id = pr.id AND ps.seq = pr.current_stage
@@ -227,6 +229,9 @@ func scanOverdueStages(ctx context.Context, st *postgresStore) error {
 		var x row
 		if err := rows.Scan(&x.pid, &x.pname, &x.seq, &x.due, &x.tpl); err != nil {
 			return err
+		}
+		if ledgerMode(parseTemplate(x.tpl)) {
+			continue
 		}
 		all = append(all, x)
 	}
@@ -256,7 +261,8 @@ func scanOverdueStages(ctx context.Context, st *postgresStore) error {
 	return nil
 }
 
-// scanReviewAging 待决超过 3 天的评审:提醒还没投票的评审人,知会管理员
+// scanReviewAging 待决超过 3 天的评审:提醒还没投票的评审人,知会管理员。
+// 台账模式的 CTO 评估不是关卡,不产生评审积压提醒(分级提醒只看节点结束日)。
 func scanReviewAging(ctx context.Context, st *postgresStore) error {
 	rows, err := st.db.QueryContext(ctx, `SELECT r.id, pr.id, pr.name, r.stage_seq, pr.template
 		FROM gate_reviews r JOIN projects pr ON pr.id = r.project_id
@@ -275,6 +281,9 @@ func scanReviewAging(ctx context.Context, st *postgresStore) error {
 		var x row
 		if err := rows.Scan(&x.rid, &x.pid, &x.pname, &x.seq, &x.tpl); err != nil {
 			return err
+		}
+		if ledgerMode(parseTemplate(x.tpl)) {
+			continue
 		}
 		all = append(all, x)
 	}

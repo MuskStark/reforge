@@ -1,6 +1,7 @@
-import type { PendingReview, ProjectView, WorkItem } from "@/lib/types";
+import type { LedgerView, PendingReview, ProjectView, WorkItem } from "@/lib/types";
 import { dueInfo } from "@/lib/labels";
 import { isAttentionProject } from "@/lib/progress";
+import { ledgerConfirming, ledgerOf, type LedgerTodoRow } from "@/lib/ledger-view";
 
 /** 需要关注的排序:越要紧越靠前 */
 const RISK_RANK: Record<string, number> = { late: 5, block: 4, stall: 3, wait: 2, ok: 0 };
@@ -12,9 +13,12 @@ import { needsMyFinal, needsMyTriage } from "@/lib/intake";
  *
  *   待我评审      我是当前关卡的评审人,且有等我决定的评审(含 CTO 的技术可行性评估)
  *   待我初析指派  PMO 与管理员:新流程还没有 PM,等初级分析与指派
- *   待我终审      PMO 与管理员:技术可行性评估已通过,等终审
+ *   待我终审      PMO 与管理员:技术可行性评估已通过,等终审(台账模式没有终审,不出现)
+ *   待我最终确认  PMO 与管理员:台账项目全部节点处理完,等最终确认(通过 / 退回)
  *   今天要做的    仅 PM:我负责的项目里没动静 / 已超期 / 在等别人的,按状态分三组(推进摘要)
  *   我的任务      所有人:分配给我的未完成任务
+ *   台账的节点行  PM / BH / CTO:「等我确认的节点」「等我推进的节点」由工作台页面按
+ *                 ledgerTodoRows 从各项目的台账视图里算(节点只有台账里有)
  */
 
 /** 「今天要做的」的三组:没动静 / 已超期(卡住了的并进这组)/ 在等别人;顺序即要紧程度 */
@@ -32,7 +36,9 @@ export interface WorkbenchModel {
   review: PendingReview[];
   assign: ProjectView[];
   final: ProjectView[];
-  /** 待我核准完成:PM 发起了完成申请,等 PMO 通过/退回 */
+  /** 待我最终确认:台账项目全部节点处理完,系统自动提交,等 PMO 通过 / 退回 */
+  ledgerConfirm: ProjectView[];
+  /** 待我核准完成:PM 发起了完成申请,等 PMO 通过/退回(存量项目) */
   completeReq: ProjectView[];
   /** 今天要做的(PM):没动静 / 已超期 / 在等别人 */
   today: TodayModel;
@@ -87,9 +93,12 @@ export function computeWorkbench(me: { id: string; role: string; jobRole: string
   // 初析、指派与终审都是 PMO 的职责,管理员兜底
   const isPMO = me.role === "admin" || me.jobRole === "viewer";
   const assign = isPMO ? active.filter((p) => p.can.assign && needsMyTriage(p, me)) : [];
-  const final = isPMO ? active.filter((p) => needsMyFinal(p, me)) : [];
-  // 完成核准:PM 申请标记完成后,到这里通过/退回
-  const completeReq = active.filter((p) => p.completionStatus === "pending" && p.can.assign)
+  // 待我终审只属于存量项目:台账项目没有终审(全部节点处理完走「待我最终确认」)
+  const final = isPMO ? active.filter((p) => !ledgerOf(p) && needsMyFinal(p, me)) : [];
+  // 待我最终确认:台账项目全部节点处理完,系统自动提交,等 PMO 通过 / 退回
+  const ledgerConfirm = isPMO ? active.filter((p) => !!ledgerOf(p) && ledgerConfirming(p) && p.can.assign) : [];
+  // 完成核准(存量项目):PM 申请标记完成后,到这里通过/退回;台账项目的完成走最终确认,不在这里
+  const completeReq = active.filter((p) => !ledgerOf(p) && p.completionStatus === "pending" && p.can.assign)
     .sort((a, b) => (a.completionRequestedAt ?? "").localeCompare(b.completionRequestedAt ?? ""));
 
   // 今天要做的(PM):按推进摘要的状态分三组;接口默认排序已是「要紧的在前」,这里只分组、不再重排。
@@ -155,6 +164,7 @@ export function computeWorkbench(me: { id: string; role: string; jobRole: string
     review: orderedReviews,
     assign: orderedAssign,
     final: orderedFinal,
+    ledgerConfirm,
     completeReq,
     today,
     smooth,
@@ -164,7 +174,65 @@ export function computeWorkbench(me: { id: string; role: string; jobRole: string
     submitted,
     oversee,
     manages,
-    total: orderedReviews.length + orderedAssign.length + orderedFinal.length + today.total + openTasks.length + completeReq.length,
+    total: orderedReviews.length + orderedAssign.length + orderedFinal.length + ledgerConfirm.length + today.total + openTasks.length + completeReq.length,
     urgent,
   };
+}
+
+/* ---- 台账的节点行(工作台页面用;节点数据只在各项目的台账视图里) ---- */
+
+/** 分级的要紧程度:小者在前(与后端 nodeGradeSeverity 同一份) */
+const GRADE_SEVERITY: Record<string, number> = { overdue_3: 0, overdue_2: 1, overdue_1: 2, due_soon: 3, normal: 4, not_started: 5, none: 6 };
+
+const settledState = (s: string) => s === "closed" || s === "online" || s === "paused_online";
+
+/**
+ * 一份台账视图里「等我确认的节点」与「等我推进的节点」:
+ *   confirm  已解决待确认 / 已移交测试 —— 等 PM 一方(PM 与被整体交付的 BH)确认;pmSide 时算我的
+ *   push     其他在办节点落在我手上:总行节点负责人是我,或没指定负责人由我(PM 一方)兼管;
+ *            分行节点在移交测试前由 CTO 岗位排期推进(ctoRole 时算我的)
+ * 已关闭 / 已上线 / 暂不上线的不出现。每类里要紧的(逾期久的)在前。
+ */
+export function ledgerTodoRows(
+  p: ProjectView,
+  led: Pick<LedgerView, "nodes">,
+  me: { id: string; jobRole: string },
+  opts: { pmSide: boolean; ctoRole: boolean },
+): { confirm: LedgerTodoRow[]; push: LedgerTodoRow[] } {
+  const confirm: LedgerTodoRow[] = [];
+  const push: LedgerTodoRow[] = [];
+  for (const n of led.nodes) {
+    if (!n.state || settledState(n.state)) continue;
+    const base = {
+      projectId: p.id,
+      projectName: p.name,
+      nodeKey: n.nodeKey,
+      name: n.name,
+      impl: n.impl,
+      implLabel: n.implLabel,
+      state: n.state,
+      stateLabel: n.stateLabel,
+      grade: n.grade,
+      gradeLabel: n.gradeLabel,
+      overdueDays: n.overdueDays,
+      remainDays: n.remainDays,
+      dueDate: n.dueDate,
+      waitingOn: n.waitingOn,
+      confirm: false,
+    };
+    if (n.state === "resolved" || n.state === "handed_test") {
+      if (opts.pmSide) confirm.push({ ...base, confirm: true });
+      continue;
+    }
+    const mine =
+      n.ownerId === me.id ||
+      (opts.pmSide && n.impl === "hq" && n.ownerId === "") ||
+      (opts.ctoRole && n.ownerId === "" && n.impl === "branch");
+    if (mine) push.push(base);
+  }
+  const byGrade = (a: LedgerTodoRow, b: LedgerTodoRow) =>
+    (GRADE_SEVERITY[a.grade] ?? 9) - (GRADE_SEVERITY[b.grade] ?? 9) || b.overdueDays - a.overdueDays || a.dueDate.localeCompare(b.dueDate);
+  confirm.sort(byGrade);
+  push.sort(byGrade);
+  return { confirm, push };
 }

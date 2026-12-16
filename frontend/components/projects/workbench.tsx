@@ -19,12 +19,13 @@ import { AppShell, PageHead, StateLine, announceTodo } from "@/components/shell/
 import { MembersDialog } from "@/components/projects/members-dialog";
 import { EditProcessModal } from "@/components/followup/edit-process-modal";
 import { PendingOnBadge } from "@/components/projects/stage-rail";
-import { computeWorkbench, canEditSubmission, riskWhy } from "@/lib/workbench";
+import { computeWorkbench, canEditSubmission, iAmPM, ledgerTodoRows, riskWhy } from "@/lib/workbench";
 import { inIntakeStage, intakeHref, isIntakeReview } from "@/lib/intake";
 import { isAttentionProject, unitHref } from "@/lib/progress";
-import { ReasonText, StateDot } from "@/components/projects/progress-bits";
+import { ledgerConfirming, ledgerHref, ledgerOf, ledgerSummaryLine, type LedgerTodoRow } from "@/lib/ledger-view";
+import { LedgerGradeChip, ReasonText, StateDot } from "@/components/projects/progress-bits";
 import { authFetch, type SessionUser } from "@/lib/auth";
-import type { FlowProcess, MyProgressGroup, PendingReview, ProgressUnit, ProjectView, UserDir, WorkItem } from "@/lib/types";
+import type { FlowProcess, LedgerView, MyProgressGroup, PendingReview, ProgressUnit, ProjectView, UserDir, WorkItem } from "@/lib/types";
 import { HEALTH_LABEL, ITEM_STATUS_LABEL, MODE_LABEL, PRIORITY_LABEL, PROGRESS_LABEL, STATUS_LABEL, dueInfo, fmtDate, isPastDay, mdDate, priorityClass, progressChipClass, statusClass } from "@/lib/labels";
 import { cn } from "@/lib/utils";
 
@@ -86,6 +87,8 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
   const [reminding, setReminding] = useState(false);
   /** 正在修改的自己提交的流程(未被处理时可以改) */
   const [editing, setEditing] = useState<FlowProcess | null>(null);
+  /** 我参与(负责 / 代管 / 成员)的台账项目的台账视图:节点行只有台账里有 */
+  const [ledgerViews, setLedgerViews] = useState<Record<string, LedgerView>>({});
 
   const isAdmin = me.role === "admin";
   const isPM = me.jobRole === "pm";
@@ -119,13 +122,53 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
     void load();
   }, [load]);
 
+  // 台账项目的节点只有台账视图里有:把与我相关的(负责 / 代管 / 成员)拉一遍,算「等我推进 / 等我确认」的节点行
+  useEffect(() => {
+    if (!projects) return;
+    const targets = projects
+      .filter((p) => p.status === "active" && ledgerOf(p) && (p.can.isPM || p.can.isManager || p.can.manage || p.members.some((m) => m.userId === me.id)))
+      .slice(0, 12);
+    if (targets.length === 0) {
+      setLedgerViews({});
+      return;
+    }
+    let live = true;
+    Promise.all(targets.map((t) => authFetch<LedgerView>(`/api/projects/${t.id}/ledger`, { cache: "no-store" }).catch(() => null))).then((views) => {
+      if (!live) return;
+      const next: Record<string, LedgerView> = {};
+      targets.forEach((t, i) => {
+        if (views[i]) next[t.id] = views[i] as LedgerView;
+      });
+      setLedgerViews(next);
+    });
+    return () => {
+      live = false;
+    };
+  }, [projects, me.id]);
+
   const model = useMemo(() => (projects ? computeWorkbench(me, projects, reviews, tasks) : null), [me, projects, reviews, tasks]);
+
+  /** 台账的节点行:等我确认的(PM 一方)与等我推进的(负责人是我 / PM 兼管 / CTO 岗位) */
+  const ledgerRows = useMemo(() => {
+    const confirm: LedgerTodoRow[] = [];
+    const push: LedgerTodoRow[] = [];
+    for (const p of projects ?? []) {
+      const led = ledgerViews[p.id];
+      if (!led) continue;
+      const r = ledgerTodoRows(p, led, { id: me.id, jobRole: me.jobRole }, { pmSide: iAmPM(me.id, p), ctoRole: me.jobRole === "cto" });
+      confirm.push(...r.confirm);
+      push.push(...r.push);
+    }
+    return { confirm, push };
+  }, [projects, ledgerViews, me.id, me.jobRole]);
 
   // 别人交给我、还没写完的事:与「今天要做的」一样计入待办数字
   const handed = (u: ProgressUnit) => !u.done && u.kind === "node" && u.action === "write" && (u.state === "wait" || u.state === "late");
   const helperCount = helperGroups.reduce((n, g) => n + g.units.filter(handed).length, 0);
+  // 台账的节点行与分组待办一样计数:BH 手上只有节点时,工作台也不能显示「都处理完了」
+  const ledgerNodeCount = ledgerRows.push.length + ledgerRows.confirm.length;
   // 侧栏「工作台」后面的数字:这里已经算好,直接告诉外壳,外壳不必再请求一遍
-  const total = model ? model.total + helperCount : undefined;
+  const total = model ? model.total + helperCount + ledgerNodeCount : undefined;
   useEffect(() => {
     if (total != null) announceTodo(total);
   }, [total]);
@@ -175,6 +218,12 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
   const showRisk = model.oversee || isPM || model.manages;
   const projectOf = (id: string) => projects?.find((p) => p.id === id);
   const stageOf = (p?: ProjectView) => p?.stages[p.currentStage - 1];
+  /** 需要关注里的一句话:台账项目用节点自动汇总(不是阶段口径的原因) */
+  const whyText = (p: ProjectView) => {
+    const led = ledgerOf(p);
+    if (led) return ledgerSummaryLine(led, ledgerConfirming(p));
+    return p.progress && p.progress.state !== "ok" ? p.progress.reason : riskWhy(p) || HEALTH_LABEL[p.health];
+  };
 
   /** 四类行动:顺序固定,人人一样;不适用的组不出现 */
   const groups = [
@@ -278,6 +327,37 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
       ),
     }),
     group<ProjectView>({
+      key: "ledgerConfirm",
+      icon: Stamp,
+      tone: "indigo",
+      title: "待我最终确认",
+      empty: "没有等你最终确认的流程",
+      items: model.ledgerConfirm,
+      keyOf: (p) => p.id,
+      // PMO 岗位与管理员:台账项目全部节点处理完,系统自动提交最终确认(通过 / 退回)
+      applies: isAdmin || isPMO,
+      render: (p) => {
+        const led = ledgerOf(p);
+        return (
+          <div className="act-row">
+            <Link href={ledgerHref(p.id)} prefetch={false} className="act-main">
+              <span className="act-title">{p.name}</span>
+              <span className="act-meta">
+                全部 {led?.total ?? 0} 个节点已处理完，等 PMO 最终确认
+                {p.completionRequestedAt && ` · 系统于 ${fmtDate(p.completionRequestedAt)} 自动提交`}
+              </span>
+            </Link>
+            <span className="act-tags">
+              <span className="badge badge-indigo !h-[20px] !px-2 text-[11px]">最终确认</span>
+            </span>
+            <Link href={ledgerHref(p.id)} prefetch={false} className="btn-tint">
+              去确认
+            </Link>
+          </div>
+        );
+      },
+    }),
+    group<ProjectView>({
       key: "completeReq",
       icon: ClipboardCheck,
       tone: "green",
@@ -362,6 +442,7 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
     : model.oversee
       ? [
           { icon: Waypoints, label: "流程项目", href: "/projects" },
+          { icon: Presentation, label: "进度总览", href: "/projects?view=overview" },
           { icon: Presentation, label: "数据大屏", href: "/monitor" },
           { icon: Plus, label: "提交流程", href: "/" },
         ]
@@ -390,7 +471,11 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
         </span>
         <span className="proj-bottom">
           <span className="min-w-0 truncate text-[12px] leading-none text-[color:var(--ink-2)]">
-            第 {p.currentStage} 步 · {stageOf(p)?.name ?? ""}
+            {(() => {
+              const led = ledgerOf(p);
+              if (!led) return `第 ${p.currentStage} 步 · ${stageOf(p)?.name ?? ""}`;
+              return ledgerConfirming(p) ? "待 PMO 最终确认" : `节点台账 · 已解决 ${led.done} / 共 ${led.total}`;
+            })()}
           </span>
         </span>
       </Link>
@@ -413,14 +498,16 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
     </p>
   );
 
-  /** 「今天要做的」里的一行:项目名 + 服务端的一句话(数字加粗)+ 天数 + 一颗按钮 */
+  /** 「今天要做的」里的一行:项目名 + 一句人话(台账项目是节点自动汇总)+ 天数 + 一颗按钮 */
   const todayRow = (p: ProjectView) => {
     const st = p.progress?.state ?? "ok";
     const brief = p.progress;
     // 在等别人看等了几天,已超期看晚了几天;没有这类单元时退回「几天没动」
     const days = st === "wait" ? brief?.waitDays || brief?.stalledDays || 0 : st === "late" ? brief?.lateDays || brief?.stalledDays || 0 : brief?.stalledDays ?? 0;
-    // 还停在承接阶段的项目,事在「承接」标签里;其余进「概览」
-    const href = inIntakeStage(p) ? intakeHref(p) : `/projects/${p.id}?tab=overview`;
+    // 台账项目直达节点台账;还停在承接阶段的,事在「承接」标签里;其余进「概览」
+    const led = ledgerOf(p);
+    const confirming = led ? ledgerConfirming(p) : false;
+    const href = led ? ledgerHref(p.id) : inIntakeStage(p) ? intakeHref(p) : `/projects/${p.id}?tab=overview`;
     const mineFirst = (brief?.mine ?? 0) > 0;
     return (
       <div key={p.id} className="act-row">
@@ -428,14 +515,20 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
         <Link href={href} prefetch={false} className="act-main">
           <span className="act-title">{p.name}</span>
           <span className="act-meta">
-            <ReasonText text={brief?.reason ?? ""} />
+            <ReasonText text={led ? ledgerSummaryLine(led, confirming) : (brief?.reason ?? "")} />
           </span>
         </Link>
         <span className="act-tags">
-          {st === "late" && days > 0 && <span className="act-when warn">晚了 {days} 天</span>}
+          {/* 台账项目的汇总句里已经写了「逾期 N 个节点,最长 Y 天」,不再另挂「晚了几天」 */}
+          {!led && st === "late" && days > 0 && <span className="act-when warn">晚了 {days} 天</span>}
           {st === "wait" && days > 0 && <span className="act-when" style={{ color: "var(--amber-deep)", fontWeight: 600 }}>已经 {days} 天</span>}
         </span>
-        {st === "wait" ? (
+        {/* 台账项目的推进在节点台账里,一颗「去推进」直达;在等别人的照旧可以提醒 */}
+        {led ? (
+          <Link href={href} prefetch={false} className="btn btn-primary !h-9 shrink-0 !px-4 text-[13px]">
+            {confirming ? "去看看" : "去推进"}
+          </Link>
+        ) : st === "wait" ? (
           <button type="button" disabled={reminding} onClick={() => void remindOne(p)} className="btn btn-glass !h-9 shrink-0 !px-4 text-[13px] disabled:opacity-50">
             提醒一下
           </button>
@@ -444,6 +537,28 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
             {mineFirst ? "去写" : "去看看"}
           </Link>
         )}
+      </div>
+    );
+  };
+
+  /** 台账节点行(等我推进 / 等我确认共用):等级胶囊 + 节点名 + 所属流程与结束日 + 一颗按钮 */
+  const ledgerNodeRow = (r: LedgerTodoRow, action: "push" | "confirm") => {
+    const overdue = r.grade === "overdue_1" || r.grade === "overdue_2" || r.grade === "overdue_3";
+    return (
+      <div key={r.projectId + r.nodeKey} className="act-row">
+        <LedgerGradeChip grade={r.grade} className="!h-[22px] shrink-0 !px-2.5 text-[11.5px]" />
+        <Link href={ledgerHref(r.projectId, r.nodeKey)} prefetch={false} className="act-main">
+          <span className="act-title">{r.name}</span>
+          <span className="act-meta">
+            属于「{r.projectName}」 · {r.stateLabel}
+            {r.dueDate && <> · {overdue ? `本来 ${mdDate(r.dueDate)} 要完成` : `${mdDate(r.dueDate)} 前完成`}</>}
+            {overdue && <b className="warn"> · 已逾期 {r.overdueDays} 天</b>}
+            {!overdue && r.grade === "due_soon" && <span style={{ color: "var(--amber-deep)" }}> · 还剩 {r.remainDays} 天</span>}
+          </span>
+        </Link>
+        <Link href={ledgerHref(r.projectId, r.nodeKey)} prefetch={false} className="btn btn-primary !h-9 shrink-0 !px-4 text-[13px]">
+          {action === "confirm" ? "去确认" : "去推进"}
+        </Link>
       </div>
     );
   };
@@ -497,7 +612,7 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
                 <Check />
               </span>
               <h2 className="text-[22px] font-bold tracking-[-0.02em] text-neutral-900">都处理完了</h2>
-              <p className="mx-auto mt-2 max-w-[30em] text-[15px] leading-relaxed text-[color:var(--ink-2)]">现在没有等你评审、初析指派、终审或办理的事情。新的待办一出现就会列在这里。</p>
+              <p className="mx-auto mt-2 max-w-[30em] text-[15px] leading-relaxed text-[color:var(--ink-2)]">现在没有等你评审、初析指派、最终确认或办理的事情。新的待办一出现就会列在这里。</p>
               <div className="mt-5 flex flex-wrap justify-center gap-2.5 border-t border-[color:var(--sep)] pt-5">
                 {quick.map(({ icon: Icon, label, href }) => (
                   <Link
@@ -538,6 +653,36 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
                   );
                 })}
 
+              {/* 台账的节点行:等我推进的(负责人是我 / PM 兼管 / CTO 岗位)——一颗「去推进」直达那条台账 */}
+              {ledgerRows.push.length > 0 && (
+                <section className="glass-card act-card" aria-label="等我推进的节点">
+                  <header className="act-head">
+                    <span className="act-ic blue">
+                      <Waypoints aria-hidden="true" />
+                    </span>
+                    <h2>等我推进的节点</h2>
+                    <span className="badge badge-plain !h-[20px] font-data text-[11px]">{ledgerRows.push.length}</span>
+                  </header>
+                  <p className="pm-card-hint">按结束日要紧的排在最上面，「去推进」直达那条台账</p>
+                  {ledgerRows.push.map((r) => ledgerNodeRow(r, "push"))}
+                </section>
+              )}
+
+              {/* 台账的节点行:等我确认的(已解决待确认 / 已移交测试)——PM 与代管项目的 BH */}
+              {ledgerRows.confirm.length > 0 && (
+                <section className="glass-card act-card" aria-label="等我确认的节点">
+                  <header className="act-head">
+                    <span className="act-ic indigo">
+                      <IconListCheck aria-hidden="true" />
+                    </span>
+                    <h2>等我确认的节点</h2>
+                    <span className="badge badge-plain !h-[20px] font-data text-[11px]">{ledgerRows.confirm.length}</span>
+                  </header>
+                  <p className="pm-card-hint">对方说做完了，你确认无误它才算关闭</p>
+                  {ledgerRows.confirm.map((r) => ledgerNodeRow(r, "confirm"))}
+                </section>
+              )}
+
               {/* 今天要做的(PM 与代管项目的 BH):没动静 / 已超期 / 在等别人 三组,都顺利的收起 */}
               {(isPM || model.manages) && model.today.total > 0 && (
                 <section className="glass-card act-card" aria-label="今天要做的">
@@ -569,15 +714,21 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
                   )}
                   {model.smooth.length > 0 && (
                     <>
-                      {expanded.smooth && model.smooth.map((p) => (
-                        <Link key={p.id} href={inIntakeStage(p) ? intakeHref(p) : `/projects/${p.id}?tab=overview`} prefetch={false} className="act-row">
-                          <StateDot state="ok" />
-                          <span className="act-main">
-                            <span className="act-title">{p.name}</span>
-                            <span className="act-meta">{p.progress?.reason || "都在正常往前走"}</span>
-                          </span>
-                        </Link>
-                      ))}
+                      {expanded.smooth && model.smooth.map((p) => {
+                        const led = ledgerOf(p);
+                        const href = led ? ledgerHref(p.id) : inIntakeStage(p) ? intakeHref(p) : `/projects/${p.id}?tab=overview`;
+                        return (
+                          <Link key={p.id} href={href} prefetch={false} className="act-row">
+                            <StateDot state="ok" />
+                            <span className="act-main">
+                              <span className="act-title">{p.name}</span>
+                              <span className="act-meta">
+                                <ReasonText text={led ? ledgerSummaryLine(led, ledgerConfirming(p)) : (p.progress?.reason || "都在正常往前走")} />
+                              </span>
+                            </span>
+                          </Link>
+                        );
+                      })}
                       <button type="button" className="act-more" aria-expanded={Boolean(expanded.smooth)} onClick={() => setExpanded((prev) => ({ ...prev, smooth: !prev.smooth }))}>
                         {expanded.smooth ? "收起" : `其他 ${model.smooth.length} 个项目都顺利，不用管`}
                         <ChevronDown className={cn("h-4 w-4 transition-transform", expanded.smooth && "rotate-180")} aria-hidden="true" />
@@ -737,9 +888,7 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
                   <Link key={p.id} href={`/projects/${p.id}`} prefetch={false} className="risk-row">
                     <TriangleAlert style={{ color: p.health === "off_track" ? "var(--red)" : "var(--amber)" }} aria-hidden="true" />
                     <span className="proj-name">{p.name}</span>
-                    <span className={cn("risk-why", p.health !== "off_track" && !isAttentionProject(p) && "is-warn")}>
-                      {p.progress && p.progress.state !== "ok" ? p.progress.reason : riskWhy(p) || HEALTH_LABEL[p.health]}
-                    </span>
+                    <span className={cn("risk-why", p.health !== "off_track" && !isAttentionProject(p) && "is-warn")}>{whyText(p)}</span>
                   </Link>
                 ))
               )}

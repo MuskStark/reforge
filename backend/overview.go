@@ -71,6 +71,50 @@ type overview struct {
 	RecentEvents   []overviewEvent      `json:"recentEvents"`
 	Intake         *IntakeOverview      `json:"intake,omitempty"`   // 需求承接:全池诊断与承接环节的积压(见 intake_store.go)
 	Progress       *progressOverview    `json:"progress,omitempty"` // 推进监控:大屏的三块聚合(见 progress.go)
+	Ledger         *ledgerOverview      `json:"ledger,omitempty"`   // 台账模式:按等级分组的节点清单与每条流程的进度(见 ledger_store.go)
+}
+
+// ledgerOverview 大屏的台账聚合(2026-12-16):
+//   - Nodes:要盯的节点清单(临期与逾期各级;按等级分组由前端按 grade 渲染),每条带项目名、节点名、
+//     状态、逾期天数、现在等谁
+//   - Projects:每条台账流程的完成数 / 逾期数 / 最长逾期天数与所处大状态
+type ledgerOverview struct {
+	Projects int                `json:"projects"` // 台账模式在推进的项目数(推进中 + 待确认)
+	Nodes    []ledgerNodeCard   `json:"nodes"`
+	Rows     []ledgerProjectRow `json:"rows"`
+}
+
+// ledgerNodeCard 要盯的节点卡片
+type ledgerNodeCard struct {
+	ProjectID   string `json:"projectId"`
+	ProjectName string `json:"projectName"`
+	NodeKey     string `json:"nodeKey"`
+	Name        string `json:"name"`
+	Line        string `json:"line"`
+	Impl        string `json:"impl"`
+	State       string `json:"state"`
+	StateLabel  string `json:"stateLabel"`
+	Grade       string `json:"grade"`
+	GradeLabel  string `json:"gradeLabel"`
+	OverdueDays int    `json:"overdueDays"`
+	RemainDays  int    `json:"remainDays"`
+	DueDate     string `json:"dueDate"`
+	WaitingOn   string `json:"waitingOn"` // 现在等谁(显示名或岗位名)
+}
+
+// ledgerProjectRow 每条流程的台账进度
+type ledgerProjectRow struct {
+	ProjectID      string `json:"projectId"`
+	ProjectName    string `json:"projectName"`
+	PM             string `json:"pm"`
+	Phase          string `json:"phase"`       // running | confirm(分析中的台账项目不进这份聚合)
+	StalledDays    int    `json:"stalledDays"` // 几天没动(与列表接口 progress.stalledDays 同一口径)
+	Total          int    `json:"total"`
+	Done           int    `json:"done"`
+	Overdue        int    `json:"overdue"`
+	MaxOverdueDays int    `json:"maxOverdueDays"`
+	DueSoon        int    `json:"dueSoon"`
+	AwaitingPM     int    `json:"awaitingPm"`
 }
 
 // progressOverview 大屏「项目推进情况」的三块聚合:要盯的项目、每一步平均花几天、现在大家都在等谁
@@ -183,6 +227,7 @@ func (s *postgresStore) buildOverview(ctx context.Context, full bool) (*overview
 
 // stageDistribution 在途项目的阶段分布。各项目按自己的模板快照取阶段标识,再按当前模板的顺序排列
 // 后台改过模板(改名、增减阶段)之后,新旧项目的同一个阶段仍能落在一起。
+// 台账项目进入推进中(唯一阶段已通过)后不再落回「已立项 · 分析中」,单列一格「推进中」。
 func (s *postgresStore) stageDistribution(ctx context.Context, ov *overview) error {
 	current, err := loadStageTemplates(ctx, s.db)
 	if err != nil {
@@ -191,7 +236,8 @@ func (s *postgresStore) stageDistribution(ctx context.Context, ov *overview) err
 	// 第一个阶段(需求承接)分两格:还没指派 PM 的在「待立项」;PMO 指派了 PM 就算正式立项,记在「已立项 · 分析中」。
 	// 口径与看板一致(lib/labels.ts laneOf)
 	rows, err := s.db.QueryContext(ctx, `SELECT pr.current_stage, pr.template,
-		EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = pr.id AND m.role = $1)
+		EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = pr.id AND m.role = $1),
+		COALESCE((SELECT st.status FROM project_stages st WHERE st.project_id = pr.id AND st.seq = pr.current_stage), '')
 		FROM projects pr WHERE pr.status = 'active'`, RolePM)
 	if err != nil {
 		return err
@@ -216,15 +262,26 @@ func (s *postgresStore) stageDistribution(ctx context.Context, ov *overview) err
 		}
 		ensure(t.Key, name)
 	}
+	if ledgerMode(current) {
+		ensure(keyLedgerRunning, ledgerRunningName)
+	}
 	for rows.Next() {
 		var seq int
 		var raw []byte
 		var hasPM bool
-		if err := rows.Scan(&seq, &raw, &hasPM); err != nil {
+		var stageStatus string
+		if err := rows.Scan(&seq, &raw, &hasPM, &stageStatus); err != nil {
 			return err
 		}
+		tpl := parseTemplate(raw)
+		// 台账项目进入推进中 / 待确认(阶段已通过):单列「推进中」,不再算「分析中」
+		if ledgerMode(tpl) && stageStatus == StageApproved {
+			ensure(keyLedgerRunning, ledgerRunningName)
+			counts[keyLedgerRunning]++
+			continue
+		}
 		key, name := fmt.Sprintf("stage_%d", seq), fmt.Sprintf("阶段 %d", seq)
-		if t, ok := templateAt(parseTemplate(raw), seq); ok {
+		if t, ok := templateAt(tpl, seq); ok {
 			key, name = t.Key, t.Name
 			if t.Key == keyIntake {
 				name = startedName
@@ -279,6 +336,11 @@ func (s *postgresStore) overviewFull(ctx context.Context, ov *overview) error {
 
 	// 推进监控:要盯的项目、每一步平均花几天、现在大家都在等谁
 	if err := s.progressAggregates(ctx, ov); err != nil {
+		return err
+	}
+
+	// 台账模式:按等级分组的节点清单与每条流程的进度
+	if err := s.ledgerAggregates(ctx, ov); err != nil {
 		return err
 	}
 
@@ -468,6 +530,114 @@ func (s *postgresStore) progressAggregates(ctx context.Context, ov *overview) er
 	return nil
 }
 
+// ledgerAggregates 大屏的台账聚合:逐个已进入推进中 / 待确认的台账项目读节点台账,
+// 出「要盯的节点」(临期 + 逾期各级,按等级由前端分组)与「各流程进度」表。
+// 还在分析阶段(唯一阶段未通过)的台账项目不进这份聚合——它们还没有台账,由需求承接的
+// 全池诊断与推进监控的单元说话。
+func (s *postgresStore) ledgerAggregates(ctx context.Context, ov *overview) error {
+	lo := &ledgerOverview{Nodes: []ledgerNodeCard{}, Rows: []ledgerProjectRow{}}
+	ov.Ledger = lo
+	rows, err := s.db.QueryContext(ctx, `SELECT pr.id, pr.name, pr.completion_status, pr.template
+		FROM projects pr WHERE pr.status = 'active' ORDER BY pr.updated_at DESC`)
+	if err != nil {
+		return err
+	}
+	type proj struct {
+		id, name, completion string
+	}
+	var prs []proj
+	for rows.Next() {
+		var x proj
+		var raw []byte
+		if err := rows.Scan(&x.id, &x.name, &x.completion, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		if !ledgerMode(parseTemplate(raw)) {
+			continue
+		}
+		prs = append(prs, x)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	now := time.Now()
+	for _, p := range prs {
+		pr, err := getProject(ctx, s.db, p.id, false)
+		if err != nil || pr == nil {
+			return err
+		}
+		// 只收已进入推进中 / 待确认的(唯一阶段已通过);还在分析的不算
+		var stageStatus string
+		var stageEntered sql.NullTime
+		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(ps.status, ''), ps.entered_at FROM project_stages ps
+			JOIN projects x ON x.id = ps.project_id AND x.current_stage = ps.seq WHERE ps.project_id = $1`, p.id).Scan(&stageStatus, &stageEntered); err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if ledgerPhaseOf(pr, stageStatus) == PhaseLedgerIntake {
+			continue
+		}
+		nodes, err := loadLedgerNodesTx(ctx, s.db, pr)
+		if err != nil {
+			return err
+		}
+		gradeNodes(now, nodes, loadLedgerThresholds(ctx, s.db))
+		leadName := ""
+		if id, err := leadPMIDTx(ctx, s.db, pr.ID); err == nil && id != "" {
+			leadName, _ = userNameOfTx(ctx, s.db, id)
+		}
+		entered := nullTimePtr(stageEntered)
+		stalled, err := stalledDaysTx(ctx, s.db, pr, entered)
+		if err != nil {
+			return err
+		}
+		row := ledgerProjectRow{
+			ProjectID: pr.ID, ProjectName: pr.Name, PM: leadName,
+			Phase:       ledgerPhaseOf(pr, stageStatus),
+			StalledDays: stalled,
+		}
+		lo.Projects++
+		// 「现在等谁」:总行在办 = 负责人(空 = PM);分行在办前段 = CTO;待 PM 确认 = PM
+		userByID := map[string]string{}
+		if users, err := s.ListUsers(); err == nil {
+			for _, u := range users {
+				userByID[u.ID] = displayName(u)
+			}
+		}
+		for _, nd := range nodes {
+			if nodeFinished(nd.State) || nd.State == NodeStatePaused {
+				continue
+			}
+			if nd.Grade == NodeGradeSoon || nd.Grade == NodeGradeOverdue1 || nd.Grade == NodeGradeOverdue2 || nd.Grade == NodeGradeOverdue3 {
+				waiting := ""
+				switch {
+				case nd.State == NodeStateResolved || nd.State == NodeStateHandedTest:
+					waiting = "PM " + leadName
+				case nd.Impl == ImplBranch && (nd.State == NodeStatePendingDev || nd.State == NodeStateDeveloping):
+					waiting = "CTO"
+				case nd.OwnerID != "":
+					waiting = userByID[nd.OwnerID]
+				default:
+					waiting = "PM " + leadName
+				}
+				lo.Nodes = append(lo.Nodes, ledgerNodeCard{
+					ProjectID: pr.ID, ProjectName: pr.Name, NodeKey: nd.NodeKey, Name: nd.Name,
+					Line: nd.Line, Impl: nd.Impl, State: nd.State, StateLabel: nodeStateLabel(nd.State),
+					Grade: nd.Grade, GradeLabel: nodeGradeLabel(nd.Grade),
+					OverdueDays: nd.OverdueDays, RemainDays: nd.RemainDays, DueDate: nd.DueDate, WaitingOn: waiting,
+				})
+			}
+		}
+		s2 := ledgerSummaryOf(nodes)
+		row.Total, row.Done = s2.Total, s2.Done
+		row.Overdue = s2.Overdue1 + s2.Overdue2 + s2.Overdue3
+		row.MaxOverdueDays, row.DueSoon, row.AwaitingPM = s2.MaxOverdueDays, s2.DueSoon, s2.AwaitingPM
+		lo.Rows = append(lo.Rows, row)
+	}
+	return nil
+}
+
 // stageDayStats 每个阶段平均花几天:已离开(entered_at → exited_at)与仍在途(entered_at → now)
 // 的都算,按阶段标识归并,按当前模板的顺序排;hot = 平均天数超过这个阶段的预期天数。
 // 后台改过模板之后,新旧项目的同一个阶段仍按标识落在一起(与 stageDistribution 同一口径)。
@@ -495,7 +665,7 @@ func (s *postgresStore) stageDayStats(ctx context.Context) ([]stageDaysStat, err
 	for _, t := range current {
 		ensure(t.Key, t.Name, expectedDaysOf(t))
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT ps.seq, ps.entered_at, ps.exited_at, pr.template
+	rows, err := s.db.QueryContext(ctx, `SELECT ps.seq, ps.status, ps.entered_at, ps.exited_at, pr.template
 		FROM project_stages ps JOIN projects pr ON pr.id = ps.project_id
 		WHERE ps.entered_at IS NOT NULL`)
 	if err != nil {
@@ -505,10 +675,16 @@ func (s *postgresStore) stageDayStats(ctx context.Context) ([]stageDaysStat, err
 	now := time.Now()
 	for rows.Next() {
 		var seq int
+		var status string
 		var tpl []byte
 		var entered, exited sql.NullTime
-		if err := rows.Scan(&seq, &entered, &exited, &tpl); err != nil {
+		if err := rows.Scan(&seq, &status, &entered, &exited, &tpl); err != nil {
 			return nil, err
+		}
+		// 台账项目进入推进中(唯一的阶段已通过)后,这个「阶段」不再是停留中的一步:不算阶段停留天数。
+		// 还在分析中的台账项目照常计入「分析定责」的平均停留
+		if ledgerMode(parseTemplate(tpl)) && (status == StageApproved || status == StageSkipped) {
+			continue
 		}
 		key, name := fmt.Sprintf("stage_%d", seq), fmt.Sprintf("阶段 %d", seq)
 		expected := 10

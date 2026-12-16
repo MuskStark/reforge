@@ -227,6 +227,8 @@ func advanceAfterApprovalTx(ctx context.Context, tx *sql.Tx, pr *Project, stages
 
 // submitReviewTx 提交当前阶段的评审。调用方已持有项目行锁。
 // 需求承接阶段:没有强制移交的情形且 PM 不需要技术支持时,不起评审(wantCto=false),返回 (nil, nil)。
+// 台账模式:提交的是「分析定责」,不走 PMO 终审——需要 CTO 评估的起评审(它不是关卡,按 CTO 或签表决),
+// 评估通过即进入「推进中」;不需要的提交后直接进入「推进中」。
 func submitReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []ProjectStage, a *actor, c caps, summary string, wantCto bool) (*GateReview, error) {
 	if pr.Status != ProjActive {
 		return nil, badRequest("项目不在进行中，无法提交评审")
@@ -239,7 +241,8 @@ func submitReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []Proje
 	if !c.manage() {
 		return nil, noPermission()
 	}
-	if t.Gate == "" {
+	ledger := pr.ledger()
+	if t.Gate == "" && !ledger {
 		return nil, badRequest("「" + t.Name + "」没有评审关卡")
 	}
 	if cur.Status != StageInProgress {
@@ -247,7 +250,7 @@ func submitReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []Proje
 	}
 	// 需求承接阶段:准入条件是承接方案齐备(流程完整性确认「结构完整」、逐节点的原因、
 	// 每个问题节点怎么线上化;技术点机制已退场),代替模板里的必交付物——它们已由结构化的承接方案满足,
-	// 提交时一并记为完成(见 satisfyRequiredTx)。
+	// 提交时一并记为完成(见 satisfyRequiredTx)。台账模式还要求每个问题节点都有结束日。
 	// 存在系统不互通节点、或有节点选了分行实施时必须移交 CTO;PM 也可以主动要求评估
 	intake := false
 	ctoLocked := false
@@ -271,7 +274,10 @@ func submitReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []Proje
 		}
 		ctoLocked = len(diag.Interop) > 0 || len(branchNodeKeys(diag, merged)) > 0
 		if !ctoLocked && !wantCto {
-			// 跳过 CTO:不起评审,直接进入等 PMO 终审
+			// 不需要 CTO:台账模式直接进入「推进中」;存量模式进入等 PMO 终审
+			if ledger {
+				return nil, enterLedgerRunningTx(ctx, tx, pr, st, a, false)
+			}
 			return nil, awaitFinalWithoutReviewTx(ctx, tx, pr, st, a)
 		}
 	} else {
@@ -286,7 +292,12 @@ func submitReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []Proje
 			return nil, badRequest("请先在概览里填写改造价值与复杂度")
 		}
 	}
-	reviewers, err := reviewersForTx(ctx, tx, pr.ID, t.ReviewerRole)
+	// 台账模式的 CTO 评估不是关卡(模板里没有评审人),表决按「CTO 或签」走
+	mode, role := t.Mode, t.ReviewerRole
+	if ledger && intake {
+		mode, role = ModeAny, RoleCTO
+	}
+	reviewers, err := reviewersForTx(ctx, tx, pr.ID, role)
 	if err != nil {
 		return nil, err
 	}
@@ -301,7 +312,7 @@ func submitReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []Proje
 	}
 	rv := &GateReview{ID: newID(), ProjectID: pr.ID, StageSeq: cur.Seq, Round: last + 1, Status: ReviewPending,
 		Summary: strings.TrimSpace(summary), SubmittedBy: a.ID, SubmittedByName: a.name(), SubmittedAt: time.Now(),
-		Mode: t.Mode, ReviewerRole: t.ReviewerRole, Reviewers: []GateReviewer{}}
+		Mode: mode, ReviewerRole: role, Reviewers: []GateReviewer{}}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO gate_reviews (id, project_id, stage_seq, round, status, summary, submitted_by, submitted_at)
 		VALUES ($1, $2, $3, $4, 'pending', $5, NULLIF($6,''), now())`,
 		rv.ID, pr.ID, cur.Seq, rv.Round, rv.Summary, a.ID); err != nil {
@@ -310,11 +321,11 @@ func submitReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []Proje
 	names := make([]string, 0, len(reviewers))
 	for _, u := range reviewers {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO gate_reviewers (review_id, user_id, role) VALUES ($1, $2, $3)
-			ON CONFLICT (review_id, user_id) DO NOTHING`, rv.ID, u.ID, t.ReviewerRole); err != nil {
+			ON CONFLICT (review_id, user_id) DO NOTHING`, rv.ID, u.ID, role); err != nil {
 			return nil, err
 		}
 		names = append(names, displayName(u))
-		rv.Reviewers = append(rv.Reviewers, GateReviewer{UserID: u.ID, Username: u.Username, DisplayName: displayName(u), Role: t.ReviewerRole, Decision: DecisionPending})
+		rv.Reviewers = append(rv.Reviewers, GateReviewer{UserID: u.ID, Username: u.Username, DisplayName: displayName(u), Role: role, Decision: DecisionPending})
 	}
 	if err := setStageStatusTx(ctx, tx, pr.ID, cur.Seq, StageInReview); err != nil {
 		return nil, err
@@ -330,12 +341,18 @@ func submitReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []Proje
 		return nil, err
 	}
 	// 需求承接阶段的 G1 是技术可行性评估,通知里直接说清楚要做什么:有逐节点对象(不互通 / 分行)时
-	// 请 CTO 逐节点分析,PM 主动要求而没有逐节点对象时只做整体评估
+	// 请 CTO 逐节点分析,PM 主动要求而没有逐节点对象时只做整体评估。台账模式没有关卡名,直接说评估
 	title := "「" + pr.Name + "」提交了 " + t.Gate + "，请你评审"
 	if intake {
 		title = "「" + pr.Name + "」提交了承接方案，请你逐节点分析"
 		if !ctoLocked {
 			title = "「" + pr.Name + "」提交了承接方案，请你评估"
+		}
+		if ledger {
+			title = "「" + pr.Name + "」提交了分析定责，请你逐节点评估"
+			if !ctoLocked {
+				title = "「" + pr.Name + "」提交了分析定责，请你评估"
+			}
 		}
 	}
 	if err := notifyManyTx(ctx, tx, userIDs(reviewers), "review_submitted", pr.ID, "", rv.ID, title, "review:"+rv.ID); err != nil {
@@ -364,6 +381,10 @@ func decideReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []Proje
 	}
 	if rv.ProjectID != pr.ID {
 		return "", notFound("评审不存在")
+	}
+	// 台账模式的 CTO 评估不是关卡:表决按「CTO 或签」(模板里那个阶段没有评审人)
+	if m, r := pr.reviewRulesAt(rv.StageSeq); m != "" || r != "" {
+		rv.Mode, rv.ReviewerRole = m, r
 	}
 	if pr.Status != ProjActive {
 		return "", conflict("项目已结束，评审不再受理")
@@ -452,7 +473,7 @@ func decideReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []Proje
 	}
 
 	// 或签:首个表决人决定,通过即过、驳回即驳回,其余待决票作废
-	// 会签:任一驳回即驳回;待决票清零且无驳回才通过
+	// 会签:任一驳回即驳回;待决票清零且无驳回才通过(台账模式的 CTO 评估按或签,见 reviewRulesAt)
 	outcome := ""
 	if rv.Mode == ModeAny {
 		if approve > 0 {
@@ -495,6 +516,19 @@ func finishReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []Proje
 		return err
 	}
 	if outcome == ReviewApproved {
+		// 台账模式:CTO 评估通过即进入「推进中」,没有 PMO 终审(见 enterLedgerRunningTx)
+		if st, ok := pr.intakeStage(); ok && st.Seq == rv.StageSeq && pr.ledger() {
+			if err := enterLedgerRunningTx(ctx, tx, pr, st, a, true); err != nil {
+				return err
+			}
+			if err := addEventTx(ctx, tx, pr.ID, "review", rv.ID, a, "review_approved", map[string]any{
+				"stage": rv.StageSeq, "stageName": t.Name, "round": rv.Round, "ledger": true,
+			}); err != nil {
+				return err
+			}
+			return notifyManyTx(ctx, tx, members, "review_approved", pr.ID, "", rv.ID,
+				"「"+pr.Name+"」的 CTO 评估已通过，进入推进中", "review_result:"+rv.ID)
+		}
 		// 需求承接阶段:技术可行性评估通过后不直接进入下一阶段,等 PMO 终审(见 handleIntakeFinal)
 		if st, ok := pr.intakeStage(); ok && st.Seq == rv.StageSeq {
 			return awaitFinalTx(ctx, tx, pr, st, rv, a, members)
@@ -689,6 +723,10 @@ func myPendingReviews(ctx context.Context, s *postgresStore, a *actor) ([]*pendi
 		rv.SubmittedByName, rv.DecidedAt = subName, nullTimePtr(decided)
 		if t, ok := templateAt(parseTemplate(tplRaw), rv.StageSeq); ok {
 			rv.Mode, rv.ReviewerRole = t.Mode, t.ReviewerRole
+		}
+		// 台账模式的 CTO 评估不是关卡(模板阶段没有评审人):待评审列表按「CTO 或签」给它口径
+		if rv.Mode == "" && rv.ReviewerRole == "" && ledgerMode(parseTemplate(tplRaw)) {
+			rv.Mode, rv.ReviewerRole = ModeAny, RoleCTO
 		}
 		x.rv = rv
 		all = append(all, x)

@@ -261,9 +261,10 @@ func TestLegacyFromProcess(t *testing.T) {
 }
 
 func TestPendingOn(t *testing.T) {
-	tpl := defaultStageTemplates()
+	// 存量七阶段模板(多阶段口径的待谁处理)
+	tpl := legacyDefaultStageTemplates()
 	active := &Project{Status: ProjActive, CurrentStage: 1}
-	// 承接阶段(内置模板的第一阶段):还没指派 PM 时等 PMO 初级分析与指派
+	// 承接阶段(七阶段模板的第一阶段):还没指派 PM 时等 PMO 初级分析与指派
 	if got := pendingOnOf(tpl, active, ProjectStage{Seq: 1, Status: StagePending}, false); got != PendingPMO {
 		t.Fatalf("承接阶段未指派 PM 时应为 pmo,得到 %q", got)
 	}
@@ -296,6 +297,31 @@ func TestPendingOn(t *testing.T) {
 	if got := pendingOnOf(tpl, done, ProjectStage{Seq: 7, Status: StageInProgress}, true); got != "" {
 		t.Fatalf("已完成项目不应有待办人,得到 %q", got)
 	}
+
+	// 台账模式(2026-12-16):推进中待 PM 一方,待 PMO 确认待 PMO;评估中照旧待 CTO
+	ltpl := defaultStageTemplates()
+	led := &Project{Status: ProjActive, CurrentStage: 1, tpl: ltpl}
+	if got := pendingOnOf(ltpl, led, ProjectStage{Seq: 1, Status: StagePending}, false); got != PendingPMO {
+		t.Fatalf("台账模式未指派 PM 应为 pmo,得到 %q", got)
+	}
+	if got := pendingOnOf(ltpl, led, ProjectStage{Seq: 1, Status: StageInProgress}, true); got != "pm" {
+		t.Fatalf("台账模式分析中应为 pm,得到 %q", got)
+	}
+	if got := pendingOnOf(ltpl, led, ProjectStage{Seq: 1, Status: StageInReview}, true); got != RoleCTO {
+		t.Fatalf("台账模式评估中应为 cto,得到 %q", got)
+	}
+	led.CompletionStatus = CompletionPending
+	if got := pendingOnOf(ltpl, led, ProjectStage{Seq: 1, Status: StageApproved}, true); got != PendingPMO {
+		t.Fatalf("台账模式待 PMO 确认应为 pmo,得到 %q", got)
+	}
+	led.CompletionStatus = ""
+	if got := pendingOnOf(ltpl, led, ProjectStage{Seq: 1, Status: StageApproved}, true); got != "pm" {
+		t.Fatalf("台账模式推进中应为 pm,得到 %q", got)
+	}
+	led.Status = ProjDone
+	if got := pendingOnOf(ltpl, led, ProjectStage{Seq: 1, Status: StageApproved}, true); got != "" {
+		t.Fatalf("台账模式已完成不应有待办人,得到 %q", got)
+	}
 }
 
 func TestHandlerHintsAndMentions(t *testing.T) {
@@ -319,10 +345,11 @@ func TestHandlerHintsAndMentions(t *testing.T) {
 }
 
 func TestSnapshotKindAndTemplate(t *testing.T) {
-	tpl := defaultStageTemplates()
+	// 旧七阶段内置模板(存量世界的基准)保留着完整的关卡配置
+	tpl := legacyDefaultStageTemplates()
 	pr := &Project{tpl: tpl}
 	if len(tpl) != 7 {
-		t.Fatalf("内置模板应有 7 个阶段,得到 %d", len(tpl))
+		t.Fatalf("旧内置模板应有 7 个阶段,得到 %d", len(tpl))
 	}
 	for _, st := range tpl[:6] {
 		if st.Gate == "" || (st.Mode != ModeAll && st.Mode != ModeAny) || (st.ReviewerRole != RoleCTO && st.ReviewerRole != RoleHandler) {
@@ -347,17 +374,22 @@ func TestSnapshotKindAndTemplate(t *testing.T) {
 	}
 	accept, ok := pr.acceptStage()
 	if !ok || accept.Key != keyAccept || accept.Seq != 6 {
-		t.Fatalf("内置模板的验收阶段应为阶段 6,得到 %+v", accept)
+		t.Fatalf("七阶段模板的验收阶段应为阶段 6,得到 %+v", accept)
 	}
-	// 没有快照的旧项目按内置模板处理
+	// 没有快照的旧项目按旧内置模板处理(不能被新默认的单阶段覆盖)
 	legacy := &Project{}
 	if legacy.stageCount() != 7 || legacy.snapshotKind(6) != "published" {
-		t.Fatal("没有模板快照的项目应回退到内置模板")
+		t.Fatal("没有模板快照的项目应回退到旧内置模板")
+	}
+	// 新默认(台账模式):单阶段、无关卡、无快照语义;To-Be 基线由进入推进中的路径显式留存
+	fresh := defaultStageTemplates()
+	if len(fresh) != 1 || fresh[0].Gate != "" || (&Project{tpl: fresh}).snapshotKind(1) != "" {
+		t.Fatalf("新内置模板应为无关卡的单阶段: %+v", fresh)
 	}
 	// 内置模板是拷贝出来的,调用方改了不会污染全局
 	tpl[0].Required = append(tpl[0].Required, "被改坏了")
-	if len(defaultStageTemplates()[0].Required) != 1 {
-		t.Fatal("defaultStageTemplates 应每次返回独立拷贝")
+	if len(defaultStageTemplates()[0].Required) != 0 || len(legacyDefaultStageTemplates()[0].Required) != 1 {
+		t.Fatal("defaultStageTemplates / legacyDefaultStageTemplates 应每次返回独立拷贝")
 	}
 }
 
@@ -446,9 +478,12 @@ func TestNormalizeStageTemplates(t *testing.T) {
 	if out[0].Key == "" || out[1].Key == "" || out[2].Key == "" || out[0].Key == out[1].Key || out[1].Key == out[2].Key {
 		t.Fatalf("阶段标识应自动生成且唯一: %+v", out)
 	}
-	// 内置模板自己必须能通过校验(首次启动就是拿它写库的)
-	if built, err := normalizeStageTemplates(defaultStageTemplates()); err != nil || len(built) != 7 {
-		t.Fatalf("内置模板应通过校验: %v", err)
+	// 内置模板自己必须能通过校验(首次启动就是拿它写库的);新旧两份都要能配
+	if built, err := normalizeStageTemplates(defaultStageTemplates()); err != nil || len(built) != 1 {
+		t.Fatalf("新内置模板应通过校验: %v", err)
+	}
+	if legacy, err := normalizeStageTemplates(legacyDefaultStageTemplates()); err != nil || len(legacy) != 7 {
+		t.Fatalf("旧七阶段模板应仍能配出(存量逻辑要能跑): %v", err)
 	}
 }
 
@@ -468,8 +503,11 @@ func TestProcessSystemsAndStageNames(t *testing.T) {
 	if got := strings.Join(processSystems(&Process{}), "|"); got != "" {
 		t.Fatalf("没有步骤时不应有系统: %q", got)
 	}
-	if got := stageNameIn(defaultStageTemplates(), 2); got != "需求确认" {
+	if got := stageNameIn(legacyDefaultStageTemplates(), 2); got != "需求确认" {
 		t.Fatalf("按模板取阶段名不符: %q", got)
+	}
+	if got := stageNameIn(defaultStageTemplates(), 1); got != "分析定责" {
+		t.Fatalf("新默认模板的阶段名不符: %q", got)
 	}
 	if got := stageNameIn(nil, 2); got != "未知阶段" {
 		t.Fatalf("越界阶段名不符: %q", got)

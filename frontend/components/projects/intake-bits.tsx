@@ -156,7 +156,7 @@ function assessCaption(v: IntakeView): string {
 /** 需求承接的生命周期轨(这一组界面的签名元素):打勾 = 已过,蓝珠 = 当前,灰珠 = 还没到。
  *  管理员没走初级分析、直接指派了 PM 时,「PMO 初级分析」记为跳过(显示 –);
  *  PM 跳过 CTO 直接终审时,「技术可行性评估」同样显示 –,副标题「未涉及」,第 5 格到第 6 格的连线不点亮。 */
-export function IntakeRail({ v, createdAt, pmCount }: { v: IntakeView; createdAt: string; pmCount: number }) {
+export function IntakeRail({ v, createdAt, pmCount, ledgerMode }: { v: IntakeView; createdAt: string; pmCount: number; ledgerMode?: boolean }) {
   const at = RAIL.findIndex((r) => r.phase === v.phase); // 承接完成时为 -1:六个环节都过了
   const finished = at < 0;
   const latest = v.finals[0];
@@ -186,7 +186,8 @@ export function IntakeRail({ v, createdAt, pmCount }: { v: IntakeView; createdAt
             sub = pmCount > 0 ? `${v.leadPmName || "PM"}${pmCount > 1 ? ` 等 ${pmCount} 人` : ""}` : current ? "等 1 名或多名" : "";
             break;
           case "advance":
-            sub = passed ? "已完成" : current ? "进行中" : "";
+            // 台账模式的分析分两步:先原因分析,写齐后才录实施方案
+            sub = passed ? "已完成" : current ? (ledgerMode ? "原因分析 → 实施方案" : "进行中") : "";
             break;
           case "assess":
             sub = assessSkipped ? "未涉及" : assessCaption(v);
@@ -197,6 +198,8 @@ export function IntakeRail({ v, createdAt, pmCount }: { v: IntakeView; createdAt
             break;
         }
 
+        // 台账模式:「PM 按优先级推进」这格说成两步;「PMO 终审」这格说成「分析定责完成」(定责完成即进入推进中)
+        const label = r.key === "final" && ledgerMode ? "分析定责完成" : r.key === "advance" && ledgerMode ? "原因分析 → 实施方案" : r.label;
         return (
           <li key={r.key} className="flex min-w-0 flex-1 flex-col items-center text-center">
             <div className="flex w-full items-center">
@@ -212,14 +215,14 @@ export function IntakeRail({ v, createdAt, pmCount }: { v: IntakeView; createdAt
               <span
                 className={stageTone(skipped ? "skipped" : passed ? "approved" : current ? "in_progress" : "pending")}
                 role="img"
-                aria-label={`${r.label}:${assessSkipped ? "未涉及" : skipped ? "跳过" : passed ? "已完成" : current ? "进行中" : "未开始"}`}
+                aria-label={`${label}:${assessSkipped ? "未涉及" : skipped ? "跳过" : passed ? "已完成" : current ? "进行中" : "未开始"}`}
               >
                 {passed ? (skipped ? "–" : "✓") : current && reviewing ? "…" : i + 1}
               </span>
               <span className={cn("h-[2.5px] flex-1 rounded", passed && !assessSkipped ? "bg-[rgba(52,199,89,0.5)]" : "bg-[rgba(120,120,128,0.18)]")} />
             </div>
             <span className={cn("mt-1.5 block px-1 text-xs font-semibold leading-tight", current ? "text-neutral-900" : passed ? "text-[color:var(--ink-2)]" : "text-[color:var(--ink-3)]")}>
-              {r.label}
+              {label}
             </span>
             {/* min-h 而不是 h:副标题偶尔折成两行(比如「第 2 轮被终审退回」)时不被裁掉 */}
             <span className="mt-0.5 block min-h-[15px] px-1 text-[10px] leading-tight text-[color:var(--ink-3)]">{sub}</span>

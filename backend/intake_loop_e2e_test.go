@@ -40,6 +40,7 @@ func (e *env) toFinalPending(pm, cto, pid string) string {
 func TestIntakeLoop(t *testing.T) {
 	e := newTestEnv(t)
 	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+	e.useLegacyTemplates(admin) // 存量七阶段口径:承接 → 终审 → 阶段 2(台账模式见 ledger_e2e_test.go)
 	cto1, _ := e.createUser(admin, "张技术", RoleCTO)
 	cto2, _ := e.createUser(admin, "钱技术", RoleCTO)
 	pmo, _ := e.createUser(admin, "周琳", RoleViewer)
@@ -433,6 +434,7 @@ func (e *env) readyFor(admin, pmo, pm, pmID, name string) (string, map[string]an
 func TestIntakeSkipAndVoluntaryCTO(t *testing.T) {
 	e := newTestEnv(t)
 	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+	e.useLegacyTemplates(admin) // 存量七阶段口径:跳过 CTO 直接等 PMO 终审(台账模式没有终审)
 	cto, _ := e.createUser(admin, "张技术", RoleCTO)
 	pmo, _ := e.createUser(admin, "周琳", RoleViewer)
 	pm, pmID := e.createUser(admin, "陈昊", RolePM)
@@ -630,6 +632,7 @@ func TestIntakeLeadAndReassignment(t *testing.T) {
 func TestIntakeDisabledWithoutIntakeStage(t *testing.T) {
 	e := newTestEnv(t)
 	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+	e.useLegacyTemplates(admin) // 在七阶段模板的基础上去掉承接阶段(存量模板的另一种配置)
 	pmo, _ := e.createUser(admin, "周琳", RoleViewer)
 	pm, pmID := e.createUser(admin, "李经理", RolePM)
 	h1, h1ID := e.createUser(admin, "王经办", RoleHandler)
@@ -698,6 +701,7 @@ func TestIntakeDisabledWithoutIntakeStage(t *testing.T) {
 func TestIntakeFinalAgingSkipAndCancel(t *testing.T) {
 	e := newTestEnv(t)
 	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+	e.useLegacyTemplates(admin) // 终审积压与跳过承接阶段都是存量七阶段的行为
 	cto, _ := e.createUser(admin, "张技术", RoleCTO)
 	pmo, _ := e.createUser(admin, "周琳", RoleViewer)
 	pm, pmID := e.createUser(admin, "陈昊", RolePM)
@@ -767,6 +771,7 @@ func TestIntakeFinalAgingSkipAndCancel(t *testing.T) {
 func TestIntakeLegacyProject(t *testing.T) {
 	e := newTestEnv(t)
 	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+	e.useLegacyTemplates(admin) // 跳过承接阶段的「无承接记录」口径属于存量七阶段项目
 	e.must(admin, "POST", "/api/processes", travelPayload("早就立项的流程"))
 	pid := e.projectByName(admin, "早就立项的流程")
 	base := "/api/projects/" + pid
@@ -795,6 +800,9 @@ func TestIntakeLegacyProject(t *testing.T) {
 func TestIntakePlanAndNotes(t *testing.T) {
 	e := newTestEnv(t)
 	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+	// 用例覆盖的是按节点写方案、补充说明与交由的编辑器语义——在旧七阶段模板上没有「原因先行」这道门
+	// (台账模式的原因先行与逐节点方案见 ledger_e2e_test.go 的 TestLedgerReasonAnalysisFirst)
+	e.useLegacyTemplates(admin)
 	pmo, _ := e.createUser(admin, "周琳", RoleViewer)
 	pm, pmID := e.createUser(admin, "陈昊", RolePM)
 	bh, bhID := e.createUser(admin, "赵经办", RoleHandler) // 加进项目、被交由写原因的经办

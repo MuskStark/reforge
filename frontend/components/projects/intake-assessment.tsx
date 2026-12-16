@@ -31,7 +31,7 @@ type Decision = "approve" | "reject";
  * 一轮评估的面板。调用方用 key={v.reviewId} 挂载:换了一轮就重新起步,
  * 逐节点结论的草稿从这一轮里我已经保存的结论开始。
  */
-export function IntakeAssessment({ v, project, me, onSaved }: { v: IntakeView; project: ProjectView; me: SessionUser; onSaved: () => Promise<void> }) {
+export function IntakeAssessment({ v, project, me, onSaved, ledgerMode }: { v: IntakeView; project: ProjectView; me: SessionUser; onSaved: () => Promise<void>; ledgerMode?: boolean }) {
   const reviewId = v.reviewId;
   const pending = v.reviewStatus === "pending";
   const canAssess = v.can.assess && pending;
@@ -96,10 +96,12 @@ export function IntakeAssessment({ v, project, me, onSaved }: { v: IntakeView; p
       ).status;
     });
     if (!ok) return;
-    toast.success(decision === "approve" ? "已通过,转 PMO 终审" : "已退回修改", {
+    toast.success(decision === "approve" ? (ledgerMode ? "已通过,项目进入推进中" : "已通过,转 PMO 终审") : "已退回修改", {
       description:
         status === "approved"
-          ? "分析结论与总体意见会随方案带给 PMO;终审通过后由 PM 跟进实施上线"
+          ? ledgerMode
+            ? "每个问题节点的台账已建立,在「节点台账」里按节点推进"
+            : "分析结论与总体意见会随方案带给 PMO;终审通过后由 PM 跟进实施上线"
           : status === "rejected"
             ? "已退回 PM 修改，PM 调整后重新提交"
             : "已记录你的表决，等待其他评审人",
@@ -125,7 +127,9 @@ export function IntakeAssessment({ v, project, me, onSaved }: { v: IntakeView; p
           </span>
         </h2>
         <p className="mt-1.5 text-xs leading-relaxed text-[color:var(--ink-2)]">
-          看整个方案的技术可行性:不互通的节点逐处给衔接结论,选了分行实施的节点给可行性结论。业务取舍由 PM 负责,最终由 PMO 终审;结论交回后由 PM 跟进实施上线。
+          {ledgerMode
+            ? "看整个方案的技术可行性:不互通的节点逐处给衔接结论,选了分行实施的节点给可行性结论。业务取舍由 PM 负责;你通过后项目即进入推进中,按节点台账推进。"
+            : "看整个方案的技术可行性:不互通的节点逐处给衔接结论,选了分行实施的节点给可行性结论。业务取舍由 PM 负责,最终由 PMO 终审;结论交回后由 PM 跟进实施上线。"}
         </p>
         <div className="mt-3">
           <ReasonsReadonly v={v} />
@@ -272,7 +276,7 @@ export function IntakeAssessment({ v, project, me, onSaved }: { v: IntakeView; p
               退回修改
             </button>
             <button type="button" disabled={busy || problems.length > 0} onClick={() => setAsk("approve")} className="btn btn-primary ml-auto !h-10 disabled:opacity-50">
-              通过 · 转 PMO 终审
+              {ledgerMode ? "通过 · 进入推进中" : "通过 · 转 PMO 终审"}
             </button>
           </div>
         </section>
@@ -295,7 +299,7 @@ export function IntakeAssessment({ v, project, me, onSaved }: { v: IntakeView; p
           ))}
           {reviewers.length === 0 && <li className="text-[13px] text-[color:var(--ink-2)]">这一轮没有登记评审人。</li>}
         </ul>
-        {!canAssess && pending && <p className="mt-3 text-[13px] text-[color:var(--ink-2)]">等待{reviewerName}逐节点分析并表决。通过后还要经 PMO 终审。</p>}
+        {!canAssess && pending && <p className="mt-3 text-[13px] text-[color:var(--ink-2)]">等待{reviewerName}逐节点分析并表决。{ledgerMode ? "通过后项目即进入推进中。" : "通过后还要经 PMO 终审。"}</p>}
         {pending && (
           <p className="mt-2 text-xs text-[color:var(--ink-3)]">
             {v.mode === "any" ? "或签：首位表决人决定，通过即过、驳回即驳回。" : "会签：需全部评审人通过，任一驳回即驳回。"}
@@ -316,6 +320,7 @@ export function IntakeAssessment({ v, project, me, onSaved }: { v: IntakeView; p
           kind={ask}
           busy={busy}
           problems={problems}
+          ledgerMode={ledgerMode}
           onClose={() => setAsk(null)}
           onDecide={(d, c) => void decide(d, c)}
         />
@@ -435,17 +440,19 @@ function NodeChipInline({ node, branch }: { node: NodeRef; branch: boolean }) {
   );
 }
 
-/** 表决前的确认:退回必须写意见;通过说明结论与意见随方案带给 PMO */
+/** 表决前的确认:退回必须写意见;通过说明结论与意见随方案带给 PMO(台账模式通过即进入推进中) */
 function DecideDialog({
   kind,
   busy,
   problems,
+  ledgerMode,
   onClose,
   onDecide,
 }: {
   kind: Decision;
   busy: boolean;
   problems: string[];
+  ledgerMode?: boolean;
   onClose: () => void;
   onDecide: (decision: Decision, comment: string) => void;
 }) {
@@ -456,11 +463,13 @@ function DecideDialog({
       <DialogHeader
         id="decide-title"
         tone={reject ? "amber" : "indigo"}
-        title={reject ? "退回修改" : "通过 · 转 PMO 终审"}
+        title={reject ? "退回修改" : ledgerMode ? "通过 · 进入推进中" : "通过 · 转 PMO 终审"}
         subtitle={
           reject
             ? "退回后回到 PM 分析，PM 修改后重新提交。请写明退回原因。"
-            : "通过后不直接进入下一阶段:分析结论与总体意见随方案交 PMO 终审,终审通过后由 PM 跟进实施上线。"
+            : ledgerMode
+              ? "通过后项目即进入推进中:每个问题节点建立台账,改状态、盯结束日都在「节点台账」里。"
+              : "通过后不直接进入下一阶段:分析结论与总体意见随方案交 PMO 终审,终审通过后由 PM 跟进实施上线。"
         }
         onClose={onClose}
       />

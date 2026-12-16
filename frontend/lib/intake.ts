@@ -189,6 +189,42 @@ export function planMissing(v: Pick<IntakeView, "asIs" | "lines">): string[] {
     .map((x) => `「${x.node.name}」怎么线上化`);
 }
 
+/** 逐节点结束日的缺项(台账模式提交分析时必填):问题节点没定结束日时,v.missing 里对应的那串字。
+ *  与服务端同一份规则(backend/intake_store.go 的 intakeMissing,requireDue 分支),改一处要同步另一处。 */
+export function dueMissing(v: Pick<IntakeView, "asIs" | "lines">): string[] {
+  return problemNodes(v)
+    .filter((x) => !(nodePlanOf(v, x.node.key)?.dueDate ?? "").trim())
+    .map((x) => `「${x.node.name}」的结束日`);
+}
+
+/* ---- 台账模式的分析两步(2026-12-16 起):先原因分析(全部问题节点,含系统不互通),原因写齐才解锁实施方案。
+   与服务端同一份规则(backend/intake_store.go 的 intakeMissing:不互通节点也给「的原因」),改一处要同步另一处。 ---- */
+
+/** 台账模式的原因缺项:全部问题节点(线下 → 移动端 → 不互通,双计入只算一次)没写
+ *  「之前是什么原因造成的」时,v.missing 里对应的那串字(与服务端同一串)。 */
+export function ledgerReasonMissing(v: Pick<IntakeView, "asIs" | "lines">): string[] {
+  return problemNodes(v)
+    .filter((x) => !(nodePlanOf(v, x.node.key)?.reason ?? "").trim())
+    .map((x) => `「${x.node.name}」的原因`);
+}
+
+/** 台账模式的实施方案缺项:怎么线上化 + 结束日,单独列出(原因没写齐时服务端会拒收实施方案字段,
+ *  所以原因与实施方案的缺项要分开数、分开提示)。 */
+export function ledgerImplMissing(v: Pick<IntakeView, "asIs" | "lines">): string[] {
+  return problemNodes(v).flatMap((x) => {
+    const p = nodePlanOf(v, x.node.key);
+    const out: string[] = [];
+    if (!(p?.plan ?? "").trim()) out.push(`「${x.node.name}」怎么线上化`);
+    if (!(p?.dueDate ?? "").trim()) out.push(`「${x.node.name}」的结束日`);
+    return out;
+  });
+}
+
+/** 原因还没写齐时,第一个缺原因的节点(「去写原因」跳过去滚动聚焦用) */
+export function firstReasonMissingNode(v: Pick<IntakeView, "asIs" | "lines">): ProblemNode | undefined {
+  return problemNodes(v).find((x) => !(nodePlanOf(v, x.node.key)?.reason ?? "").trim());
+}
+
 /** CTO 逐节点分析的对象:不互通节点(衔接结论)+ 选了分行实施的节点(可行性结论) */
 export function analysisTargets(v: Pick<IntakeView, "asIs" | "lines">): { interop: NodeRef[]; branch: NodeRef[] } {
   const branch = new Set(branchKeys(v));

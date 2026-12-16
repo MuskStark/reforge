@@ -10,10 +10,13 @@ import { AtSign, Megaphone, MessageSquare } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch } from "@/lib/auth";
 import type { FinalDecision, ProjectComment, ProjectEvent } from "@/lib/types";
-import { FINAL_LABEL, HEALTH_LABEL, ITEM_STATUS_LABEL, ITEM_TYPE_LABEL, PROJECT_ROLE_LABEL, STATUS_LABEL, fmtDateTime } from "@/lib/labels";
+import { FINAL_LABEL, HEALTH_LABEL, ITEM_STATUS_LABEL, ITEM_TYPE_LABEL, LEDGER_STATE_LABEL, PROJECT_ROLE_LABEL, STATUS_LABEL, fmtDateTime } from "@/lib/labels";
 import { Avatar } from "@/components/projects/stage-rail";
 import type { DetailCtx } from "@/components/projects/project-detail";
 import { cn } from "@/lib/utils";
+
+/** 台账事件 detail 里只带状态代码(没有 fromLabel / toLabel)时的兜底翻译 */
+const LEDGER_STATE_FALLBACK = LEDGER_STATE_LABEL;
 
 type Row =
   | { kind: "event"; id: string; at: string; e: ProjectEvent }
@@ -88,6 +91,27 @@ export function eventLine(e: ProjectEvent): { title: string; body?: string; tone
       const fields = Array.isArray(d.fields) ? d.fields.map(String).join("、") : "";
       return { title: d.done === true ? "完成初级分析" : "填写初级分析", body: fields ? `填写了 ${fields}` : undefined, tone: d.done === true ? "ok" : undefined };
     }
+    // 节点台账(2026-12-16 流程重设计):推进以问题节点为单位,这些事件都来自台账
+    case "node_ledger_created":
+      return { title: `节点台账建立:「${s(d.nodeName)}」按${s(d.impl) === "branch" ? "分行解决" : "总行解决"}开始推进`, body: s(d.due) ? `结束日 ${s(d.due)}` : undefined, tone: "info" };
+    case "node_state_changed":
+      return {
+        title: `「${s(d.nodeName)}」:${s(d.fromLabel) || LEDGER_STATE_FALLBACK[s(d.from)] || s(d.from)} → ${s(d.toLabel) || LEDGER_STATE_FALLBACK[s(d.to)] || s(d.to)}`,
+        body: s(d.note),
+        tone: d.to === "closed" || d.to === "online" ? "ok" : s(d.to) === "running" || s(d.to) === "developing" || s(d.to) === "testing" ? "amber" : undefined,
+      };
+    case "node_due_changed":
+      return {
+        title: `「${s(d.nodeName)}」的结束日 ${s(d.from) ? s(d.from).slice(5) : "(空)"} 改为 ${s(d.to) ? s(d.to).slice(5) : "(空)"}`,
+        body: s(d.note),
+        tone: d.extended === true ? "amber" : "info",
+      };
+    case "node_owner_changed":
+      return { title: s(d.user) ? `「${s(d.nodeName)}」交给 ${s(d.user)} 推进` : `「${s(d.nodeName)}」收回,由 PM 兼管`, tone: "info" };
+    case "ledger_running":
+      return { title: "分析定责完成,进入推进中", body: "每个问题节点一行台账,改状态、盯结束日都在「节点台账」里", tone: "ok" };
+    case "ledger_confirm_pending":
+      return { title: "全部节点已处理完,待 PMO 确认", body: s(d.note), tone: "info" };
     case "intake_solution_updated":
       return { title: "更新承接方案", body: Array.isArray(d.sections) ? d.sections.map(String).join("、") : undefined };
     case "intake_submitted":

@@ -10,10 +10,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Braces, ChevronDown, ClipboardList, Download, Eye, FileSignature, FileText, GitCompareArrows, History, Pencil, Route, Undo2, UserCog, Users } from "lucide-react";
+import { Braces, ChevronDown, ClipboardList, Download, Eye, FileSignature, FileText, GitCompareArrows, History, ListChecks, Pencil, Route, Undo2, UserCog, Users } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, authFetchBlob, saveBlob, type SessionUser } from "@/lib/auth";
-import type { FlowProcess, ProgressUnit, ProjectComment, ProjectView, UserDir, WorkItem } from "@/lib/types";
+import type { FlowProcess, LedgerView, ProgressUnit, ProjectComment, ProjectView, UserDir, WorkItem } from "@/lib/types";
 import { isDecision } from "@/lib/types";
 import { canEditSubmission } from "@/lib/workbench";
 import { acceptStageOf, fmtDateTime, HEALTH_LABEL, healthClass, MODE_LABEL, OVERALL, PROGRESS_LABEL, PRIORITY_LABEL, priorityClass, progressChipClass, progressDotColor, STATUS_LABEL, statusClass } from "@/lib/labels";
@@ -34,17 +34,20 @@ import { awaitingFinal, inIntakeStage, myIntakeAction, stageStatusText } from "@
 import { UpdateDialog } from "@/components/projects/update-dialog";
 import { FlowChartModal } from "@/components/flow-chart";
 import { DecisionSummary } from "@/components/decision-summary";
+import { LedgerTab } from "@/components/projects/ledger-tab";
+import { LedgerLifeRail, ledgerPhaseBadge } from "@/components/projects/ledger-bits";
 import { Dialog, DialogActions, DialogHeader, Field } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
-export type DetailTab = "intake" | "overview" | "plan" | "review" | "flow" | "activity";
+export type DetailTab = "intake" | "ledger" | "overview" | "plan" | "review" | "flow" | "activity";
 
 /** 流程定义的两个编辑器:流程图(画布 + 检查器)与表单(与收集表同一套) */
 export type FlowEditor = "chart" | "form";
 
 const TABS: { id: DetailTab; label: string; icon: typeof History }[] = [
   { id: "intake", label: "承接", icon: Route },
+  { id: "ledger", label: "节点台账", icon: ListChecks },
   { id: "overview", label: "概览", icon: Eye },
   { id: "plan", label: "计划", icon: ClipboardList },
   { id: "review", label: "评审", icon: FileSignature },
@@ -64,7 +67,7 @@ export interface DetailCtx {
   refresh: () => Promise<void>;
   /** 改项目基本信息,成功后更新本地状态并返回新项目 */
   patchProject: (body: Record<string, unknown>) => Promise<ProjectView | null>;
-  goTab: (t: DetailTab, opts?: { item?: string }) => void;
+  goTab: (t: DetailTab, opts?: { item?: string; node?: string }) => void;
   /** 承接页要滚到并聚焦的节点(工作台 / 概览的「去写」带过来;来自地址栏 node / line 参数) */
   focusNode: { node: string; line: string } | null;
   setFocusNode: (v: { node: string; line: string } | null) => void;
@@ -84,6 +87,9 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
   const [process, setProcess] = useState<FlowProcess | null>(null);
   const [items, setItems] = useState<WorkItem[]>([]);
   const [comments, setComments] = useState<ProjectComment[]>([]);
+  /** 节点台账的完整视图(台账模式才有;存量项目对 /ledger 404 → null)。
+   *  新旧模式的唯一判定:接口可用 = 台账模式,项目页全部新旧分支都走它。 */
+  const [ledger, setLedger] = useState<LedgerView | null>(null);
   /** 地址栏指定的 / 当前所在的标签。
    *  "gate" = 当前关卡(评审类通知用):承接阶段的技术可行性评估在「承接」里,其余关卡在「评审」里;
    *  null = 还没定(等读到项目后按承接是否走完决定默认落点) */
@@ -91,6 +97,8 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
   const [focusItem, setFocusItem] = useState<string | null>(null);
   /** 承接页要滚到并聚焦的节点:地址栏 node / line 参数,或概览结论条里的「去写」 */
   const [focusNode, setFocusNode] = useState<{ node: string; line: string } | null>(null);
+  /** 台账页要打开的节点详情抽屉(地址栏 node 参数,或工作台 / 待办直达) */
+  const [ledgerNode, setLedgerNode] = useState<string | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
   const [updateOpen, setUpdateOpen] = useState(false);
   const [flowChartOpen, setFlowChartOpen] = useState(false);
@@ -118,15 +126,30 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
     }
     const nd = q.get("node");
     if (t === "intake" && nd) setFocusNode({ node: nd, line: q.get("line") ?? "" });
+    // 台账节点直达:?tab=ledger&node=<nodeKey>(工作台与通知的「去看看」带过来)
+    if (t === "ledger" && nd) setLedgerNode(nd);
   }, []);
 
   const loadAll = useCallback(async () => {
     try {
       const p = await authFetch<ProjectView>(`/api/projects/${id}`, { cache: "no-store" });
       setProject(p);
-      // 地址栏没指定标签时的默认落点:承接还没走完的项目先进「承接」,其余进「概览」。
-      // 只在第一次读到项目时定;之后的刷新不把人从当前标签上拽走
-      setTab((cur) => cur ?? (inIntakeStage(p) ? "intake" : "overview"));
+      // 台账视图:404 = 存量项目(不是台账模式),其余失败也按存量处理,页面照旧
+      const ledgerP = authFetch<LedgerView>(`/api/projects/${id}/ledger`, { cache: "no-store" }).catch(() => null);
+      // 台账项目的大状态按承接环节说(intake.phase 在台账模式下就是 running / confirm / done)
+      const phaseNow = p.intake?.phase ?? (p.completionStatus === "pending" ? "confirm" : p.status === "done" ? "done" : "running");
+      // 地址栏没指定标签时的默认落点:台账项目在推进中 / 待确认时落在「节点台账」;
+      // 承接还没走完的先进「承接」;其余进「概览」。只在第一次读到项目时定,之后不拽人
+      const led = await ledgerP;
+      setLedger(led);
+      setTab((cur) => {
+        if (cur) {
+          // 落点已定;但地址栏指定的 ledger 还没进入推进中(还在分析)时回落到承接 / 概览
+          return cur === "ledger" && phaseNow !== "running" && phaseNow !== "confirm" && phaseNow !== "done" ? (inIntakeStage(p) ? "intake" : "overview") : cur;
+        }
+        if (led && (phaseNow === "running" || phaseNow === "confirm")) return "ledger";
+        return inIntakeStage(p) ? "intake" : "overview";
+      });
       const [proc, its, cs, us] = await Promise.all([
         authFetch<FlowProcess>(`/api/admin/processes/${p.processId}`, { cache: "no-store" }),
         authFetch<WorkItem[]>(`/api/projects/${id}/items`, { cache: "no-store" }),
@@ -146,13 +169,16 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
     void loadAll();
   }, [loadAll]);
 
-  const goTab = useCallback((t: DetailTab, opts?: { item?: string }) => {
+  const goTab = useCallback((t: DetailTab, opts?: { item?: string; node?: string }) => {
     setTab(t);
     setFocusItem(opts?.item ?? null);
+    if (t === "ledger") setLedgerNode(opts?.node ?? null);
     const url = new URL(window.location.href);
     url.searchParams.set("tab", t);
     if (opts?.item) url.searchParams.set("item", opts.item);
     else url.searchParams.delete("item");
+    if (opts?.node) url.searchParams.set("node", opts.node);
+    else url.searchParams.delete("node");
     window.history.replaceState(null, "", url);
   }, []);
 
@@ -219,11 +245,12 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
   }
 
   const cur = project.stages[project.currentStage - 1];
+  // 台账模式的 CTO 评估没有模板评审人,表决只认 CTO(后端按 CTO 或签),不能回落到「能管理项目就能表决」
   const iCanReviewCurrent =
     project.status === "active" &&
     cur?.status === "in_review" &&
     !awaitingFinal(project) &&
-    (cur.reviewerRole === "cto" ? project.can.reviewCTO : cur.reviewerRole === "handler" ? project.can.reviewHandler : project.can.manage);
+    (ledger || cur.reviewerRole === "cto" ? project.can.reviewCTO : cur.reviewerRole === "handler" ? project.can.reviewHandler : project.can.manage);
   const openItems = items.filter((i) => i.status !== "done" && i.status !== "cancelled").length;
   const acceptStage = acceptStageOf(project);
   // 流程定义改的是 To-Be 工作副本:项目里的 PM / BH / TH、CTO 与管理员都能改,项目结束后锁定;
@@ -232,15 +259,45 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
   const canEditFlow = (project.can.editFlow || canEditSubmission(me.id, project)) && !ended && !!process;
   // 项目正停在承接阶段:这一段的指派、提交、评估、终审都在「承接」标签里,页头按钮直接带过去
   const atIntake = inIntakeStage(project);
+  // ---- 台账模式(GET /api/projects/{id}/ledger 可用;存量项目 404):所有新旧分支都走 isLedger ----
+  const isLedger = !!ledger;
+  // 台账项目的大状态:以承接环节为准(接口的 ledger.phase 在分析阶段也会说「running」,
+  // 前端一律先看 intake.phase;没有承接摘要的项目按完成核准与项目状态兜底)
+  const ledgerPhase =
+    project.intake?.phase ?? (project.completionStatus === "pending" ? "confirm" : project.status === "done" ? "done" : "running");
+  // 「节点台账」标签只在台账项目进入推进中(或之后)时出现
+  const ledgerOpen = isLedger && (ledgerPhase === "running" || ledgerPhase === "confirm" || ledgerPhase === "done");
   // 行动引导:轮到当前用户做什么(完成核准 → 承接 → 表决 → PM 推进 → 提交人改单;详见 lib/action-guide.ts)
   const guideMissing = items.filter((i) => i.required && i.stageSeq === cur?.seq && i.status !== "done" && i.status !== "cancelled");
-  const guide = guideFor(me, project, guideMissing);
+  const guideRaw = guideFor(me, project, guideMissing);
+  // 台账模式的最终确认不是「核准完成申请」:没有人申请,是系统在全部节点处理完后自动提交的,
+  // 面板在「节点台账」里——改掉行动卡的说法,按钮也带去台账
+  const guide =
+    guideRaw && isLedger && project.completionStatus === "pending"
+      ? { ...guideRaw, title: "全部节点已处理完,等你最终确认", detail: "通过后项目完成;个别节点要重做就点名退回,项目回到推进中。", cta: "去最终确认" }
+      : guideRaw;
   // 「承接」标签只对第一个阶段是承接阶段的项目存在;地址栏写了 tab=intake 而项目没有承接阶段时回落到概览
   const intakeOpen = !!project.intake && !project.intake.legacy;
-  const activeTab: DetailTab = tab === "gate" ? (atIntake ? "intake" : "review") : tab === "intake" && !intakeOpen ? "overview" : tab ?? "overview";
+  const activeTab: DetailTab =
+    tab === "gate"
+      ? atIntake
+        ? "intake"
+        : "review"
+      : tab === "intake" && !intakeOpen
+        ? "overview"
+        : tab === "ledger" && !ledgerOpen
+          ? atIntake
+            ? "intake"
+            : "overview"
+          : tab === "review" && isLedger
+            ? "overview"
+            : tab ?? "overview";
   const awaitFinal = project.status === "active" && !!project.intake?.finalPending && project.can.final;
   const awaitTriage = project.status === "active" && !project.hasPm && project.can.assign && !!project.intake;
   const intakePrimary = myIntakeAction(project);
+  // 台账模式的元信息:逾期汇总(页头徽章)
+  const ledgerOverdue = ledger ? ledger.summary.overdue1 + ledger.summary.overdue2 + ledger.summary.overdue3 : 0;
+  const ledgerBadge = isLedger ? ledgerPhaseBadge(ledgerPhase, project.status) : null;
 
   const ctx: DetailCtx = {
     project,
@@ -288,9 +345,16 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
             <FileSignature className="h-4 w-4" /> 去{cur.gate}表决
           </button>
         )}
-        {project.can.manage && project.status === "active" && project.hasPm && (
+        {/* 台账模式没有简报:进度由系统按节点状态自动汇总,不出现人工汇报入口 */}
+        {project.can.manage && project.status === "active" && project.hasPm && !isLedger && (
           <button type="button" onClick={() => setUpdateOpen(true)} className="btn btn-glass !h-10">
             写简报
+          </button>
+        )}
+        {/* 台账模式等 PMO 最终确认:PMO 与管理员的直达入口 */}
+        {isLedger && ledgerPhase === "confirm" && ledger?.can.confirm && (
+          <button type="button" onClick={() => goTab("ledger")} className="btn btn-primary !h-10">
+            <ListChecks className="h-4 w-4" /> 最终确认
           </button>
         )}
         {canAssignMembers(project.can) && project.status !== "done" && project.status !== "cancelled" && (
@@ -328,12 +392,12 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
         <ExportMenu id={project.id} name={project.name} />
       </PageHead>
 
-      {/* 行动卡:轮到你才出现,轮不到时页面与现状一致 */}
+      {/* 行动卡:轮到你才出现,轮不到时页面与现状一致;台账模式的最终确认按钮带去「节点台账」 */}
       {guide && (
         <ActionGuideCard
           guide={guide}
           className="mb-4"
-          onGo={(t) => goTab(t)}
+          onGo={(t) => goTab(isLedger && project.completionStatus === "pending" && t === "overview" ? "ledger" : t)}
           onEditSubmission={() => process && setEditSubmission(process)}
         />
       )}
@@ -341,18 +405,30 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
       {/* 元信息 */}
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <span className={cn(statusClass(project.status), "!h-[24px]")}>{STATUS_LABEL[project.status]}</span>
-        {project.status === "active" && project.progress && project.progress.state !== "ok" && (
+        {project.status === "active" && project.progress && project.progress.state !== "ok" && !isLedger && (
           <span className={cn(progressChipClass(project.progress.state), "!h-[24px] !px-3 text-[12.5px]")}>
             <i className="dot" aria-hidden="true" />
             {PROGRESS_LABEL[project.progress.state]}
           </span>
         )}
-        {project.status === "active" && cur && (
-          <span className="badge badge-blue !h-[24px]">
-            阶段 {cur.seq} · {cur.name} · {stageStatusText(project, cur.status)}
+        {isLedger && ledgerBadge ? (
+          // 台账模式:项目只有一串状态,没有阶段
+          <span className={cn(ledgerBadge.cls, "!h-[24px]")}><span className="dot" aria-hidden="true" />{ledgerBadge.label}</span>
+        ) : (
+          <>
+            {project.status === "active" && cur && (
+              <span className="badge badge-blue !h-[24px]">
+                阶段 {cur.seq} · {cur.name} · {stageStatusText(project, cur.status)}
+              </span>
+            )}
+            {project.status === "active" && <PendingOnBadge on={project.pendingOn} />}
+          </>
+        )}
+        {isLedger && ledgerOverdue > 0 && (
+          <span className="badge badge-warn !h-[24px]">
+            逾期 {ledgerOverdue} 个节点{ledger && ledger.summary.maxOverdueDays > 0 ? ` · 最长 ${ledger.summary.maxOverdueDays} 天` : ""}
           </span>
         )}
-        {project.status === "active" && <PendingOnBadge on={project.pendingOn} />}
         {project.status === "active" && <span className={cn(healthClass(project.health), "!h-[24px]")}>健康度 · {HEALTH_LABEL[project.health]}</span>}
         <span className={cn(priorityClass(project.priority), "!h-[24px]")}>优先级 {PRIORITY_LABEL[project.priority]}</span>
         {/* 整体交给 BH 管理中;被交到的 BH 看到的是对自己的说法 */}
@@ -377,9 +453,16 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
         {project.dueDate && <span className="font-data text-xs text-[color:var(--ink-2)]">目标 {project.dueDate}</span>}
       </div>
 
-      {/* 标签栏 */}
+      {/* 台账模式:页面顶部是项目状态轨(六格),代替旧模式概览里的阶段轨(设计稿屏 A) */}
+      {isLedger && (
+        <div className="mb-4 w-0 min-w-full overflow-x-auto">
+          <LedgerLifeRail project={project} phase={ledgerPhase} />
+        </div>
+      )}
+
+      {/* 标签栏:台账模式没有关卡评审,「评审」标签整个收起;「节点台账」进入推进中后出现 */}
       <div className="seg mb-4 max-w-[620px] overflow-x-auto">
-        {TABS.filter(({ id: t }) => t !== "intake" || intakeOpen).map(({ id: t, label, icon: Icon }) => (
+        {TABS.filter(({ id: t }) => (t !== "intake" || intakeOpen) && (t !== "ledger" || ledgerOpen) && (t !== "review" || !isLedger)).map(({ id: t, label, icon: Icon }) => (
           <button key={t} type="button" onClick={() => goTab(t)} className={cn("gap-1.5", activeTab === t && "on")} aria-current={activeTab === t ? "page" : undefined}>
             <Icon className="h-3.5 w-3.5" />
             {label}
@@ -389,12 +472,16 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
             {t === (atIntake ? "intake" : "review") && cur?.status === "in_review" && iCanReviewCurrent && (
               <span className="size-1.5 rounded-full bg-[color:var(--red)]" aria-label="待我表决" />
             )}
+            {t === "ledger" && ledgerPhase === "confirm" && ledger?.can.confirm && <span className="size-1.5 rounded-full bg-[color:var(--indigo)]" aria-label="等我确认" />}
           </button>
         ))}
       </div>
 
-      {activeTab === "intake" && <IntakeTab ctx={ctx} />}
-      {activeTab === "overview" && <OverviewTab ctx={ctx} onStatus={setStatusAsk} />}
+      {activeTab === "intake" && <IntakeTab ctx={ctx} ledgerMode={isLedger} />}
+      {activeTab === "ledger" && ledger && (
+        <LedgerTab ledger={ledger} project={project} me={me} onLedger={setLedger} onRefresh={loadAll} focusNode={ledgerNode} onFocusConsumed={() => setLedgerNode(null)} />
+      )}
+      {activeTab === "overview" && <OverviewTab ctx={ctx} onStatus={setStatusAsk} isLedger={isLedger} ledgerPhase={ledgerPhase} />}
       {activeTab === "plan" && <PlanTab ctx={ctx} focusItem={focusItem} clearFocus={() => setFocusItem(null)} />}
       {activeTab === "review" && <ReviewTab ctx={ctx} />}
       {activeTab === "flow" && <FlowTab ctx={ctx} autoEdit={flowEdit} onAutoEditDone={() => setFlowEdit(null)} />}
@@ -670,12 +757,15 @@ function ProgressPanel({ ctx }: { ctx: DetailCtx }) {
 
   const tone = VERDICT_TONE[verdictToneOf(prog.state)];
 
-  /** 一行上的「去写 / 去看看」:落到对应标签;节点带 node / line 参数,打开后滚到并聚焦输入框 */
+  /** 一行上的「去写 / 去看看」:落到对应标签;节点带 node / line 参数,打开后滚到并聚焦输入框。
+   *  台账节点落在「节点台账」,顺带打开那行的详情抽屉 */
   const goUnit = (u: ProgressUnit) => {
     const tab = unitTab(u);
     if (tab === "intake") {
       if (u.nodeKey && u.line) setFocusNode({ node: u.nodeKey, line: u.line });
       goTab("intake");
+    } else if (tab === "ledger") {
+      goTab("ledger", { node: u.nodeKey || undefined });
     } else {
       goTab(tab);
     }
@@ -808,7 +898,7 @@ function ProgressPanel({ ctx }: { ctx: DetailCtx }) {
 
 /* ---------------- 概览 ---------------- */
 
-function OverviewTab({ ctx, onStatus }: { ctx: DetailCtx; onStatus: (s: "on_hold" | "active" | "done" | "cancelled") => void }) {
+function OverviewTab({ ctx, onStatus, isLedger, ledgerPhase }: { ctx: DetailCtx; onStatus: (s: "on_hold" | "active" | "done" | "cancelled") => void; isLedger: boolean; ledgerPhase: string }) {
   const { project, items, comments, users, process, patchProject, refresh } = ctx;
   const cur = project.stages[project.currentStage - 1];
   const required = items.filter((i) => i.required && i.stageSeq === cur.seq);
@@ -892,6 +982,9 @@ function OverviewTab({ ctx, onStatus }: { ctx: DetailCtx; onStatus: (s: "on_hold
     assess: `CTO 正在评估技术可行性（${cur?.gate ?? ""}，第 ${project.review?.round ?? 1} 轮）。通过后整体流程与方案交 PMO 终审。`,
     final: "技术可行性评估已通过，等 PMO 终审；终审通过后进入下一阶段。",
     done: "",
+    // 台账模式的两个环节:没有阶段与关卡,推进以问题节点为单位
+    running: "分析已定责。项目按「节点台账」推进:每个问题节点一行,改状态、定负责人、盯结束日都在那里。",
+    confirm: "全部问题节点都处理完了,等 PMO 最终确认;通过后项目完成。",
   };
   const intakeAction = myIntakeAction(project);
 
@@ -902,40 +995,46 @@ function OverviewTab({ ctx, onStatus }: { ctx: DetailCtx; onStatus: (s: "on_hold
       <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
         {/* 推进结论条 + 需要你留意的(行动卡下方、阶段进度上方) */}
         <ProgressPanel ctx={ctx} />
-        {/* 阶段进度 */}
+        {/* 阶段进度:台账模式没有阶段,状态轨已在页面顶部,这里只留当前状态说明 */}
         <section className="glass-card p-5">
-          <h2 className="flex items-center gap-2 text-[15px] font-semibold text-neutral-900">阶段进度</h2>
+          <h2 className="flex items-center gap-2 text-[15px] font-semibold text-neutral-900">{isLedger ? "项目状态" : "阶段进度"}</h2>
           {/* w-0 + min-w-full:可横滑的宽内容不再把自身宽度报给祖先,窄屏下卡片不会被撑宽 */}
           <div className="w-0 min-w-full overflow-x-auto pb-1 pt-3">
-            <StageRail stages={project.stages} current={project.currentStage} finalSeq={awaitingFinal(project) ? project.currentStage : undefined} />
+            {!isLedger && <StageRail stages={project.stages} current={project.currentStage} finalSeq={awaitingFinal(project) ? project.currentStage : undefined} />}
           </div>
 
           {cur && (
             <div className="mt-4 rounded-2xl bg-white/55 p-4 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-[15px] font-semibold text-neutral-900">
-                  当前：阶段 {cur.seq} · {cur.name}
+                  {isLedger ? "当前状态" : `当前：阶段 ${cur.seq} · ${cur.name}`}
                 </h3>
                 {/* 项目已结束(完成 / 取消 / 搁置)时显示项目状态,而不是阶段自己的"进行中" */}
                 <span className={cn(project.status === "active" ? "badge badge-plain" : statusClass(project.status), "!h-[20px] text-[11px]")}>
-                  {project.status === "active" ? stageStatusText(project, cur.status) : STATUS_LABEL[project.status]}
+                  {project.status === "active" ? (isLedger ? ledgerPhaseBadge(ledgerPhase, project.status).label : stageStatusText(project, cur.status)) : STATUS_LABEL[project.status]}
                 </span>
-                {cur.gate && <span className="badge badge-indigo !h-[20px] text-[11px]">{cur.gate}</span>}
+                {cur.gate && !isLedger && <span className="badge badge-indigo !h-[20px] text-[11px]">{cur.gate}</span>}
                 {cur.enteredAt && <span className="font-data text-[11px] text-[color:var(--ink-3)]">始于 {fmtDateTime(cur.enteredAt)}</span>}
-                {!atIntake && (
+                {!atIntake && !isLedger && (
                   <span className="badge badge-blue ml-auto !h-[20px] font-data text-[11px]">
                     必交付 {doneRequired}/{required.length}
                   </span>
                 )}
               </div>
-              {atIntake ? (
+              {atIntake || isLedger ? (
                 <>
                   {/* 承接阶段的准入条件是承接方案;模板里的必交付物在提交评估时自动记为完成,不在这里列 */}
                   <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--ink-2)]">{intakeBody[intakePhase]}</p>
-                  <div className="mt-3">
+                  <div className="mt-3 flex flex-wrap gap-2.5">
                     <button type="button" onClick={() => ctx.goTab("intake")} className={cn("btn !h-10", intakeAction ? "btn-primary" : "btn-glass")}>
                       <Route className="h-4 w-4" aria-hidden="true" /> {intakeAction || "查看承接"}
                     </button>
+                    {/* 台账项目进入推进中后,主出口是节点台账 */}
+                    {isLedger && (ledgerPhase === "running" || ledgerPhase === "confirm" || ledgerPhase === "done") && (
+                      <button type="button" onClick={() => ctx.goTab("ledger")} className="btn btn-primary !h-10">
+                        <ListChecks className="h-4 w-4" aria-hidden="true" /> {ledgerPhase === "confirm" ? "去看最终确认" : "去节点台账"}
+                      </button>
+                    )}
                   </div>
                 </>
               ) : (
@@ -1214,8 +1313,9 @@ function OverviewTab({ ctx, onStatus }: { ctx: DetailCtx; onStatus: (s: "on_hold
             </p>
           ) : (
             <>
-              {/* 完成核准:申请后到 PMO 处形成待办;PMO 在这里通过/退回,申请人在这里看进度 */}
-              {project.completionStatus === "pending" && (
+              {/* 完成核准:申请后到 PMO 处形成待办;PMO 在这里通过/退回,申请人在这里看进度。
+                  台账模式的最终确认在「节点台账」的确认面板里,这里不重复放按钮 */}
+              {project.completionStatus === "pending" && !isLedger && (
                 <div className="mt-3 rounded-2xl bg-[color:var(--amber-soft)] p-3.5 shadow-[inset_0_0_0_0.5px_rgba(245,158,11,0.25)]">
                   <p className="text-[13px] font-semibold text-[color:var(--amber-deep)]">
                     完成申请待 PMO 核准
@@ -1234,6 +1334,11 @@ function OverviewTab({ ctx, onStatus }: { ctx: DetailCtx; onStatus: (s: "on_hold
                   )}
                 </div>
               )}
+              {project.completionStatus === "pending" && isLedger && (
+                <p className="mt-3 text-[13px] leading-relaxed text-[color:var(--ink-2)]">
+                  {project.can.assign ? "最终确认在「节点台账」里做:通过,或点名节点退回。" : "全部节点已处理完,等 PMO 最终确认。"}
+                </p>
+              )}
               <div className="mt-3 flex flex-wrap gap-2">
                 {project.status === "active" && project.can.manage && (
                   <button type="button" onClick={() => onStatus("on_hold")} className="btn btn-glass !h-9 !px-3.5 text-[13px]">
@@ -1245,12 +1350,12 @@ function OverviewTab({ ctx, onStatus }: { ctx: DetailCtx; onStatus: (s: "on_hold
                     恢复推进
                   </button>
                 )}
-                {project.status === "active" && project.completionStatus !== "pending" && project.can.assign && (acceptPassed || project.can.isAdmin) && (
+                {!isLedger && project.status === "active" && project.completionStatus !== "pending" && project.can.assign && (acceptPassed || project.can.isAdmin) && (
                   <button type="button" onClick={() => onStatus("done")} className="btn btn-glass !h-9 !px-3.5 text-[13px]" title="PMO 直接标记完成">
                     标记完成
                   </button>
                 )}
-                {project.status === "active" && project.completionStatus !== "pending" && project.can.manage && !project.can.assign && acceptPassed && (
+                {!isLedger && project.status === "active" && project.completionStatus !== "pending" && project.can.manage && !project.can.assign && acceptPassed && (
                   <button type="button" onClick={() => onStatus("done")} className="btn btn-glass !h-9 !px-3.5 text-[13px]" title="提交完成申请，由 PMO 核准">
                     申请完成
                   </button>

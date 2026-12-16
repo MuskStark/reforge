@@ -38,6 +38,9 @@ func nodeUnitKey(line, nodeKey string) string { return "node:" + line + ":" + no
 func TestProgressNodeLoop(t *testing.T) {
 	e := newTestEnv(t)
 	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+	// 交由时带原因截止日、收回连截止日一起清,是存量推进监控的语义;台账模式的结束日属于实施方案,
+	// 在原因写齐之前不可写(见 ledger_e2e_test.go 的 TestLedgerReasonAnalysisFirst)
+	e.useLegacyTemplates(admin)
 	pmo, _ := e.createUser(admin, "周琳", RoleViewer)
 	pm, pmID := e.createUser(admin, "李经理", RolePM)
 	bh, bhID := e.createUser(admin, "王经办", RoleHandler)
@@ -270,6 +273,7 @@ func TestProgressListAndFilter(t *testing.T) {
 func TestProgressStageDueDates(t *testing.T) {
 	e := newTestEnv(t)
 	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+	e.useLegacyTemplates(admin) // 阶段截止日(进入补齐、PATCH、回退)是存量七阶段的多阶段口径
 	cto, _ := e.createUser(admin, "张技术", RoleCTO)
 	pm, pmID := e.createUser(admin, "李经理", RolePM)
 
@@ -278,7 +282,16 @@ func TestProgressStageDueDates(t *testing.T) {
 	}
 	pid := e.projectByName(admin, "推进监控截止日流程")
 	base := "/api/projects/" + pid
-	days := func(n int) string { return time.Now().AddDate(0, 0, n).Format("2006-01-02") }
+	// 结束日按数据库会话时区的日历算(entered_at::date + 预期天数);期望值也从库里取同一份日历,
+	// 数据库容器不是东八区时,本地午夜前后 Go 的「今天」和库里的「今天」会差一天
+	days := func(n int) string {
+		e.t.Helper()
+		var s string
+		if err := e.st.db.QueryRow(`SELECT (CURRENT_DATE + $1::int)::text`, n).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
 
 	// 待指派时没有截止日;首位 PM 到岗 → 阶段 1 = 今天 + 10(分析立项的预期天数)
 	got(t, e.project(admin, pid), "stages", "0", "dueDate", "")

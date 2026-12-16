@@ -7,6 +7,7 @@ import { Dialog, DialogActions, DialogHeader, Field } from "@/components/ui/dial
 import { Input } from "@/components/ui/input";
 import { TagInput } from "@/components/tag-input";
 import { PageHead, StateLine } from "@/components/shell/app-shell";
+import { LedgerSettings } from "@/components/admin/ledger-settings";
 import { authFetch } from "@/lib/auth";
 import { MODE_LABEL } from "@/lib/labels";
 import { ADMIN_SECTION_META } from "@/lib/shell-nav";
@@ -18,7 +19,7 @@ const API = "/api/admin/stage-templates";
 /** 带语义的阶段标识:标识不可改,所以这条规则跟着阶段走。
  *  intake(需求承接)只有排在第一位时生效——初析与指派发生在 PM 到岗之前,后面的阶段等不了 */
 function meaningOf(key: string): string | null {
-  if (key === "intake") return "需求承接：PMO 初级分析 → PM 按优先级推进 → CTO 技术可行性评估 → PMO 终审";
+  if (key === "intake") return "需求承接：PMO 初析 → 指派 PM → PM 分析定责 →（需要时）CTO 评估";
   if (key === "design") return "通过时留存 To-Be 基线";
   if (key === "accept") return "通过时留存已发布版本，且通过后才能标记项目完成";
   return null;
@@ -145,6 +146,8 @@ export function StageTemplates() {
 
   const removing = askRemove != null ? draft[askRemove] : null;
   const stateText = !saved ? "" : blank > 0 ? "有阶段还没填名称" : dirty ? "有未保存的修改" : "已是最新";
+  // 台账模式:恰好一个「需求承接(intake)」阶段且没有出口关卡——项目此后只有一串状态,推进以节点为单位
+  const ledgerTpl = draft.length === 1 && draft[0].key === "intake" && draft[0].gate.trim() === "";
 
   return (
     <section>
@@ -160,6 +163,26 @@ export function StageTemplates() {
           <Save className="h-4 w-4" aria-hidden="true" /> 保存模板
         </button>
       </PageHead>
+
+      {/* 当前模板的推进口径:台账模式(默认)还是多阶段模式;两种都支持,保存后影响新建项目 */}
+      {saved !== null && (
+        <div
+          className={cn(
+            "mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-2xl px-4 py-3 text-[13px]",
+            ledgerTpl
+              ? "bg-[color:var(--green-soft)] text-[color:var(--green-deep)] shadow-[inset_0_0_0_0.5px_rgba(52,199,89,0.25)]"
+              : "bg-[color:var(--tint-soft)] text-[color:var(--tint-deep)] shadow-[inset_0_0_0_0.5px_rgba(0,113,227,0.2)]",
+          )}
+        >
+          <span className="font-semibold">{ledgerTpl ? "当前是台账模式" : "当前是多阶段模式"}</span>
+          <span className="text-[color:var(--ink-2)]">
+            {ledgerTpl
+              ? "项目没有阶段轨与关卡：分析定责后按问题节点推进，节点有结束日，逾期由系统分级提醒，全部处理完等 PMO 最终确认。"
+              : "项目按下面的阶段与关卡推进：阶段有截止日与必交付物，出口关卡要评审。"}
+          </span>
+          <span className="ml-auto text-xs text-[color:var(--ink-3)]">只影响此后新建的项目</span>
+        </div>
+      )}
 
       {saved === null ? (
         <StateLine>加载中…</StateLine>
@@ -351,7 +374,12 @@ export function StageTemplates() {
 
       {askReset && (
         <Dialog onClose={() => setAskReset(false)} labelledBy="tpl-reset-title">
-          <DialogHeader id="tpl-reset-title" title="载入内置模板？" subtitle="七个阶段的内置模板会替换上面的内容，点「保存模板」后才生效。已有的项目不受影响。" onClose={() => setAskReset(false)} />
+          <DialogHeader
+            id="tpl-reset-title"
+            title="载入内置模板？"
+            subtitle="内置模板只有一个「分析定责」阶段（台账模式，没有关卡）。载入会替换上面的内容，点「保存模板」后才生效；也可以先手动加阶段与关卡回到多阶段模式。已有的项目不受影响。"
+            onClose={() => setAskReset(false)}
+          />
           <DialogActions>
             <button type="button" onClick={() => setAskReset(false)} className="btn btn-glass">
               取消
@@ -381,6 +409,9 @@ export function StageTemplates() {
           </DialogActions>
         </Dialog>
       )}
+
+      {/* 台账流程的逾期分级(四个天数,所有台账流程共用;保存后立即生效) */}
+      <LedgerSettings />
     </section>
   );
 }

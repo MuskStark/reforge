@@ -17,6 +17,7 @@ import { useRouter } from "next/navigation";
 import { Maximize2, Minimize2 } from "lucide-react";
 import { authFetch, getToken, getUser } from "@/lib/auth";
 import type { Overview, OverviewCount, OverviewEvent, OverviewProgress, OverviewTrend } from "@/lib/types";
+import type { LedgerOverviewData } from "@/lib/ledger-view";
 import { cn } from "@/lib/utils";
 
 const INK = "rgba(255,255,255,0.92)";
@@ -71,6 +72,7 @@ export default function MonitorPage() {
 
   const load = useCallback(async () => {
     try {
+      // 已进入推进中的台账项目由后端单列在「推进中」一格(key = ledger_running),不在「已立项 · 分析中」里
       const ov = await authFetch<Overview>("/api/admin/overview?full=1", { cache: "no-store" });
       setData(ov);
       setUpdatedAgo(0);
@@ -131,15 +133,16 @@ export default function MonitorPage() {
 
   const d = data;
   const overdueTotal = (d?.overdueItems ?? 0) + (d?.overdueStages ?? 0);
-  const stageRows = useMemo(
-    () =>
-      (d?.byStage ?? []).map((n, i) => ({
-        label: d?.stageNames?.[i] ?? `阶段 ${i + 1}`,
-        value: n,
-        color: stageColor(d?.stageKeys?.[i] ?? ""),
-      })),
-    [d],
-  );
+  const stageRows = useMemo(() => {
+    const rows = (d?.byStage ?? []).map((n, i) => ({
+      label: d?.stageNames?.[i] ?? `阶段 ${i + 1}`,
+      value: n,
+      color: stageColor(d?.stageKeys?.[i] ?? ""),
+    }));
+    return rows;
+  }, [d]);
+  // 大屏新增的台账聚合(overview.ledger;类型在 lib/ledger-view.ts)
+  const ledgerData = (d as (Overview & { ledger?: LedgerOverviewData | null }) | null)?.ledger ?? null;
   // 需求承接:全池诊断按解决顺序排列,与需求池、承接页同一种配色(绿 = 线下、靛蓝 = 不互通、琥珀 = 无法移动端)
   const intakeRows = useMemo<BarRow[]>(
     () => [
@@ -319,6 +322,13 @@ export default function MonitorPage() {
         <div className="grid gap-3 sm:gap-3.5 lg:min-h-0 lg:flex-[2.2]">
           <Panel title="项目推进情况" accent={C.amber} aside="全部在途项目 · 每 30 秒刷新">
             <ProgressTiles p={d?.progress ?? null} />
+          </Panel>
+        </div>
+
+        {/* 节点台账进度(台账模式):要盯的节点按等级的个数 + 每条流程的完成数 / 逾期数 */}
+        <div className="grid gap-3 sm:gap-3.5 lg:min-h-0 lg:flex-[1.8]">
+          <Panel title="节点台账 · 要盯的节点与各流程进度" accent={C.red} aside="台账模式项目 · 按结束日自动分级,不用人报">
+            <LedgerTiles led={ledgerData} />
           </Panel>
         </div>
 
@@ -543,6 +553,8 @@ function stageColor(key: string) {
       return C.amber;
     case "pending_start":
       return "rgba(255,255,255,0.34)";
+    case "ledger_running":
+      return C.blue;
     case "require":
     case "design":
       return C.indigo;
@@ -687,6 +699,86 @@ function ProgressTiles({ p }: { p: OverviewProgress | null }) {
   );
 }
 
+/**
+ * 节点台账的三块小格(台账模式):要盯的节点按 逾期三级 / 二级 / 一级 / 临期 的个数,
+ * 右边是每条流程的完成数 / 逾期数。逾期只对在办节点按结束日计,系统自动,不用人报。
+ */
+function LedgerTiles({ led }: { led: LedgerOverviewData | null }) {
+  if (!led || led.rows.length === 0) return <Empty text="还没有台账模式的流程项目" />;
+  const gradeOf = (g: string) => led.nodes.filter((n) => n.grade === g).length;
+  const lanes = [
+    { g: "overdue_3", label: "逾期三级", color: "#ff453a" },
+    { g: "overdue_2", label: "逾期二级", color: "#ff7369" },
+    { g: "overdue_1", label: "逾期一级", color: C.amber },
+    { g: "due_soon", label: "临期", color: "#ffd60a" },
+  ];
+  return (
+    <div className="grid h-full min-h-0 gap-3 md:grid-cols-[minmax(200px,26%)_minmax(0,1fr)] md:gap-3.5">
+      <div className="grid min-w-0 grid-cols-2 content-start gap-2.5">
+        {lanes.map(({ g, label, color }) => (
+          <div key={g} className="flex min-w-0 flex-col justify-center rounded-[18px] bg-white/5 px-4 py-3 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.09)]">
+            <div className="text-[clamp(10px,0.68vw,12px)]" style={{ color: INK2 }}>
+              {label}
+            </div>
+            <div className="font-data mt-1 text-[clamp(22px,1.8vw,34px)] font-bold leading-none tabular-nums" style={{ color }}>
+              {gradeOf(g)}
+              <small className="ml-1 text-[clamp(10px,0.66vw,12px)] font-medium tracking-normal" style={{ color: INK3 }}>
+                个节点
+              </small>
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="min-w-0 rounded-[18px] bg-white/5 px-4 py-3 shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.09)]">
+        <div className="mb-2.5 text-[clamp(11px,0.72vw,13px)] font-semibold" style={{ color: INK2 }}>
+          各流程进度 <span className="font-normal" style={{ color: INK3 }}>· 已完成 / 共 · 逾期按结束日算</span>
+        </div>
+        {led.rows.length === 0 ? (
+          <Empty text="还没有台账流程" />
+        ) : (
+          <ul className="grid content-start gap-2.5">
+            {led.rows.slice(0, 6).map((r) => {
+              const confirm = r.phase === "confirm";
+              return (
+                <li key={r.projectId} className="grid grid-cols-[minmax(80px,24%)_minmax(0,1fr)_auto] items-center gap-2.5 text-[clamp(11px,0.72vw,13px)]" style={{ color: INK2 }}>
+                  <span className="truncate" title={r.projectName}>
+                    {r.projectName}
+                  </span>
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className="h-[7px] min-w-0 flex-1 overflow-hidden rounded-full bg-white/10">
+                      <span
+                        className="block h-full rounded-full transition-[width] duration-700 ease-out"
+                        style={{ width: `${r.total > 0 ? Math.max(2, Math.round((r.done / r.total) * 100)) : 0}%`, background: "linear-gradient(90deg,#2b95ff,#6fb6ff)", minWidth: r.done > 0 ? 5 : 0 }}
+                      />
+                    </span>
+                    <b className="font-data whitespace-nowrap tabular-nums" style={{ color: INK }}>
+                      {r.done}/{r.total}
+                    </b>
+                  </span>
+                  <span className="whitespace-nowrap font-data tabular-nums" style={{ color: r.overdue > 0 ? "#ff7369" : confirm ? C.cyan : INK3 }}>
+                    {r.overdue > 0
+                      ? `逾期 ${r.overdue}${r.maxOverdueDays > 0 ? ` · 最长 ${r.maxOverdueDays} 天` : ""}`
+                      : confirm
+                        ? "待 PMO 最终确认"
+                        : r.awaitingPm > 0
+                          ? `等 PM 确认 ${r.awaitingPm}`
+                          : "无逾期"}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {led.rows.length > 6 && (
+          <div className="mt-2 text-[clamp(10px,0.66vw,12px)]" style={{ color: INK3 }}>
+            还有 {led.rows.length - 6} 条流程都在正常推进
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /** 环形图:各段按占在途总数的比例绕一圈,中间写在途总数。等比缩放铺满面板 */
 function Donut({
   segments,
@@ -756,6 +848,13 @@ const EVENT_LABEL: Record<string, string> = {
   intake_triaged: "完成初级分析",
   intake_final_passed: "PMO 终审通过",
   intake_final_returned: "PMO 退回整改",
+  // 节点台账(2026-12-16)
+  ledger_running: "进入推进中",
+  ledger_confirm_pending: "全部节点处理完",
+  node_ledger_created: "建立节点台账",
+  node_state_changed: "节点推进",
+  node_due_changed: "调整结束日",
+  node_owner_changed: "节点换负责人",
 };
 const EVENT_DOT: Record<string, string> = {
   project_created: C.green,
@@ -768,6 +867,12 @@ const EVENT_DOT: Record<string, string> = {
   intake_triaged: C.indigo,
   intake_final_passed: C.green,
   intake_final_returned: C.red,
+  ledger_running: C.green,
+  ledger_confirm_pending: C.blue,
+  node_ledger_created: C.indigo,
+  node_state_changed: C.green,
+  node_due_changed: C.amber,
+  node_owner_changed: C.amber,
 };
 
 /** 上墙的一句话。需求承接阶段的评审是技术可行性评估:事件里带着 intake 标记的,不叫「评审」 */

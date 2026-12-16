@@ -23,8 +23,11 @@ const (
 	PhaseAssign  = "assign"  // 初析已完成,待指派 PM
 	PhaseAdvance = "advance" // PM 按优先级推进
 	PhaseAssess  = "assess"  // CTO 技术可行性评估(关卡评审中)
-	PhaseFinal   = "final"   // PMO 终审
-	PhaseDone    = "done"    // 承接完成
+	PhaseFinal   = "final"   // PMO 终审(存量七阶段模式)
+	PhaseDone    = "done"    // 承接完成 / 项目完成
+	// 台账模式(2026-12-16)在承接环节之后没有 PMO 终审,换成这两段:
+	PhaseRunning = "running" // 推进中:分析已定责,按节点台账推进
+	PhaseConfirm = "confirm" // 待 PMO 确认:全部节点处理完,等 PMO 最终确认
 )
 
 // 三条推进线;切片顺序即解决顺序
@@ -336,6 +339,8 @@ func parseSupport(raw []byte) CtoSupport {
 // NodeView 诊断出的节点 + 承接方案里对它的处理。
 // Reason / Plan / Impl / Assignee 是逐节点的数据,按 node_key 跨线去重后填进每条线的同名节点(同一节点
 // 计入两类时,两处视图里的值相同);Status / Note 是 2026-11-29 精简前的标注,只保留存量。
+// OwnerID 是台账负责人(总行节点是项目里的一位 BH,空 = PM 兼管;分行节点归 CTO,恒为空);
+// DueDate 是节点的结束日——台账模式提交分析时必填,推进阶段的分级与提醒都按它算。
 type NodeView struct {
 	NodeRef
 	Status        string     `json:"status"`
@@ -345,6 +350,9 @@ type NodeView struct {
 	Impl          string     `json:"impl"`
 	AssigneeID    string     `json:"assigneeId"`
 	AssigneeName  string     `json:"assigneeName"`
+	OwnerID       string     `json:"ownerId"`
+	OwnerName     string     `json:"ownerName"`
+	DueDate       string     `json:"dueDate"`
 	UpdatedByName string     `json:"updatedByName"`
 	UpdatedAt     *time.Time `json:"updatedAt"`
 }
@@ -459,6 +467,11 @@ type IntakeView struct {
 	CtoSupport CtoSupport     `json:"ctoSupport"`
 	// 提交评估前还差什么(与服务端提交时的校验同一份规则)
 	Missing []string `json:"missing"`
+	// 台账模式(2026-12-16 原因分析先行):当前在原因分析还是可以录实施方案。存量项目恒为空 / false / 0——
+	// 存量项目系统不互通的节点仍不写原因,没有「原因先行」这道门
+	AnalysisStep    string `json:"analysisStep"`    // reason:还有节点没写原因 | plan:原因已全齐,可以录实施方案
+	ReasonsComplete bool   `json:"reasonsComplete"` // 全部问题节点(含不互通)的原因是否写齐
+	ReasonsLeft     int    `json:"reasonsLeft"`     // 还差几个节点的原因
 	// 当前登录人是哪几条推进线的负责人(能改自己那一条的原因、方案与节点状态)
 	OwnLines []string        `json:"ownLines"`
 	Can      map[string]bool `json:"can"`
@@ -496,8 +509,32 @@ func intakeLegacy(pr *Project, phase string) bool {
 	return phase == PhaseDone && pr.IntakePassedAt == nil
 }
 
-// intakePhase 承接所处环节。st 是承接阶段(project_stages 里序号 1 的那一行)的现状
+// intakePhase 承接所处环节。st 是承接阶段(project_stages 里序号 1 的那一行)的现状。
+// 台账模式没有 PMO 终审:阶段通过即「推进中」,全部节点处理完自动「待 PMO 确认」,核准通过即完成。
 func intakePhase(pr *Project, st ProjectStage, hasPM bool) string {
+	if pr.ledger() {
+		if pr.Status == ProjDone {
+			return PhaseDone
+		}
+		if pr.CompletionStatus == CompletionPending {
+			return PhaseConfirm
+		}
+		if st.Status == StageApproved || pr.CurrentStage > 1 {
+			return PhaseRunning
+		}
+		if pr.FinalStatus == FinalPending { // 台账模式不应出现;防御
+			return PhaseAssess
+		}
+		switch {
+		case st.Status == StageInReview:
+			return PhaseAssess
+		case hasPM:
+			return PhaseAdvance
+		case pr.TriageDoneAt != nil:
+			return PhaseAssign
+		}
+		return PhaseTriage
+	}
 	if st.Status == StageApproved || st.Status == StageSkipped || pr.CurrentStage > 1 {
 		return PhaseDone
 	}

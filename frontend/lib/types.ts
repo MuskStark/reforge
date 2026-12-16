@@ -484,12 +484,123 @@ export interface ProjectView extends Project {
 }
 
 /* ============================================================
+   节点台账(2026-12-16 流程重设计):台账模式的项目没有任何阶段与关卡,
+   推进以问题节点为单位;进度由系统按节点状态自动汇总,没有人工汇报。
+   接口与状态机在 backend/ledger.go / ledger_http.go / ledger_store.go,改一处要同步另一处。
+   ============================================================ */
+
+/** 台账项目的大状态:分析(待初析 / 待指派 / PM 分析中 / CTO 评估中)→ 推进中 → 待 PMO 确认 → 已完成 */
+export type LedgerPhase = "intake" | "running" | "confirm" | "done";
+
+/** 台账节点的状态取值(总行 4 个 / 分行 6 个 / 暂不上线) */
+export type LedgerNodeState =
+  | "pending_start" // 总行 · 待启动(不计时)
+  | "running" // 总行 · 推进中
+  | "resolved" // 总行 · 已解决待确认(PM 确认后关闭)
+  | "closed" // 总行 · 已关闭(终点)
+  | "pending_dev" // 分行 · 待开发(不计时)
+  | "developing" // 分行 · 开发中
+  | "handed_test" // 分行 · 已移交测试(PM 确认测试状态)
+  | "testing" // 分行 · 测试中
+  | "ready_online" // 分行 · 测试通过待上线
+  | "online" // 分行 · 已上线(终点)
+  | "paused_online"; // 分行 · 暂不上线(最终确认时由 PMO 判断)
+
+/** 结束日分级(系统算好,前端只显示) */
+export type LedgerGrade = "normal" | "due_soon" | "overdue_1" | "overdue_2" | "overdue_3" | "not_started" | "none";
+
+/** 一个节点的状态 / 结束日改动记录(来自 events 时间线,新到旧) */
+export interface LedgerHistoryItem {
+  kind: string; // node_state_changed | node_due_changed
+  at: string;
+  by: string;
+  from?: string;
+  to?: string;
+  note?: string;
+}
+
+/** 台账里的一个问题节点(GET /api/projects/{id}/ledger 的 nodes[] 一项) */
+export interface LedgerNode {
+  /** 这个节点第一次出现的推进线(offline | interop | mobile) */
+  line: IntakeLineKey;
+  lineTitle: string;
+  nodeKey: string;
+  name: string;
+  /** 主步骤序号(1 起) */
+  step: number;
+  path?: string;
+  system?: string;
+  from?: string;
+  impl: "hq" | "branch";
+  implLabel: string;
+  state: LedgerNodeState | "";
+  stateLabel: string;
+  stateNote: string;
+  stateAt: string | null;
+  stateByName: string;
+  /** 负责人:总行节点是项目里的一位 BH(空 = PM 兼管);分行节点恒为空(负责人是 CTO 岗位) */
+  ownerId: string;
+  ownerName: string;
+  ownerIsPm: boolean;
+  ownerIsCto: boolean;
+  dueDate: string;
+  grade: LedgerGrade;
+  gradeLabel: string;
+  overdueDays: number;
+  remainDays: number;
+  /** 这个状态是否按结束日计时(在办) */
+  timed: boolean;
+  reason: string;
+  plan: string;
+  /** 现在等谁(显示名或岗位名;没有要等的人为空) */
+  waitingOn: string;
+  waitingOnId: string;
+  /** 当前登录人能不能改状态 / 改结束日(服务端逐请求校验,这里只做显隐) */
+  can: { state: boolean; due: boolean };
+  /** 当前允许改到的目标状态(can.state 时才有值) */
+  transitions: LedgerNodeState[];
+  history: LedgerHistoryItem[];
+}
+
+/** 台账摘要:进度由系统按节点状态自动汇总(没有人工填写) */
+export interface LedgerSummary {
+  total: number;
+  done: number;
+  running: number;
+  notStart: number;
+  hqLeft: number;
+  branchLeft: number;
+  offlineLeft: number;
+  interopLeft: number;
+  mobileLeft: number;
+  dueSoon: number;
+  overdue1: number;
+  overdue2: number;
+  overdue3: number;
+  maxOverdueDays: number;
+  awaitingPm: number;
+}
+
+/** 台账完整视图(GET /api/projects/{id}/ledger);存量项目 404 = 不是台账模式 */
+export interface LedgerView {
+  phase: LedgerPhase;
+  projectName: string;
+  /** 项目目标完成日(改节点结束日的边界) */
+  projectDue: string;
+  status: ProjectStatus;
+  completionStatus: string;
+  summary: LedgerSummary;
+  nodes: LedgerNode[];
+  can: { manage: boolean; confirm: boolean; viewOnly: boolean };
+}
+
+/* ============================================================
    需求承接(流程收集完成之后、改造实施之前)
    收集完成 → PMO 初级分析 → 指派 PM → PM 按优先级推进 → CTO 技术可行性评估 → PMO 终审
    ============================================================ */
 
-/** 承接所处环节 */
-export type IntakePhase = "triage" | "assign" | "advance" | "assess" | "final" | "done";
+/** 承接所处环节;running / confirm 是台账模式特有(分析提交后进入推进中,全部节点处理完待 PMO 确认) */
+export type IntakePhase = "triage" | "assign" | "advance" | "assess" | "final" | "done" | "running" | "confirm";
 
 /** 三条推进线;数组顺序即解决顺序 */
 export type IntakeLineKey = "offline" | "interop" | "mobile";
@@ -561,6 +672,9 @@ export interface IntakeNode extends NodeRef {
   dueDate?: string;
   assigneeId: string;
   assigneeName: string;
+  /** 台账负责人:总行节点是项目里的一位 BH(空 = PM 兼管);分行节点归 CTO,恒为空 */
+  ownerId?: string;
+  ownerName?: string;
   updatedByName: string;
   updatedAt: string | null;
 }
@@ -678,11 +792,19 @@ export interface IntakeView {
   /** 历次终审结论,新到旧 */
   finals: IntakeFinal[];
   ctoSupport: CtoSupport;
-  /** 提交评估前还差什么(与服务端提交时的校验同一份规则) */
+  /** 提交评估前还差什么(与服务端提交时的校验同一份规则;台账模式下不互通节点也给「的原因」) */
   missing: string[];
   /** 当前登录人是哪几条推进线的负责人 */
   ownLines: IntakeLineKey[];
   can: IntakeCaps;
+  /** ---- 台账模式的分析两步(2026-12-16 起服务端返回;存量项目没有这些字段,界面照旧) ----
+   *  确定推进后先做原因分析(全部问题节点,含系统不互通),原因写齐后才解锁实施方案的录入。 */
+  /** 现在在哪一步:reason = 还在原因分析;plan = 原因已齐,可录入实施方案 */
+  analysisStep?: "reason" | "plan";
+  /** 原因是否全部写齐(全部问题节点,含系统不互通) */
+  reasonsComplete?: boolean;
+  /** 还没写原因的节点数 */
+  reasonsLeft?: number;
 }
 
 /* ============================================================
@@ -694,8 +816,8 @@ export interface IntakeView {
 /** 一个项目的推进状态:顺利 / 在等别人 / 没动静 / 已超期 / 卡住了 */
 export type ProgressState = "ok" | "wait" | "stall" | "late" | "block";
 
-/** 一件待办属于哪类:某一步的原因、整体方案、技术支持、工作项、关卡…… */
-export type ProgressUnitKind = "node" | "impl" | "summary" | "support" | "item" | "review" | "final";
+/** 一件待办属于哪类:某一步的原因、整体方案、技术支持、工作项、关卡、台账节点、PMO 最终确认…… */
+export type ProgressUnitKind = "node" | "impl" | "summary" | "support" | "item" | "review" | "final" | "ledger" | "confirm";
 
 /** 对这一件待办,界面上唯一的那颗按钮该做什么;"" = 不放按钮 */
 export type ProgressUnitAction = "write" | "remind" | "takeover" | "confirm" | "view" | "";

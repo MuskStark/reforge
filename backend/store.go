@@ -130,6 +130,10 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL
 		db.Close()
 		return nil, fmt.Errorf("需求承接表初始化失败: %w", err)
 	}
+	if _, err := db.ExecContext(ctx, settingsSchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("设置表初始化失败: %w", err)
+	}
 	if _, err := db.ExecContext(ctx, draftSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("收集表草稿表初始化失败: %w", err)

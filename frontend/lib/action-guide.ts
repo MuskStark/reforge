@@ -56,11 +56,17 @@ export function guideFor(
   // ---- 需求承接:初析 / 指派 / PM 推进提交 / CTO 评估 / PMO 终审(判定与页头主按钮同口径) ----
   const intakeAction = myIntakeAction(project);
   if (intakeAction) {
+    // 台账模式:模板快照只有一个无关卡的承接阶段;提交后没有 PMO 终审,CTO 通过即进入推进中
+    const ledger = project.stages.length === 1 && !!project.stages[0] && project.stages[0].key === "intake" && !project.stages[0].gate;
     const detail =
       intakeAction === "提交承接方案"
-        ? "逐个节点写原因、选总行 / 分行实施并给出整体方案；还缺什么，承接页的提交卡会一次列明"
+        ? ledger
+          ? "逐个节点写原因、定实施方式 / 负责人与结束日；还缺什么，承接页的提交卡会一次列明"
+          : "逐个节点写原因、选总行 / 分行实施并给出整体方案；还缺什么，承接页的提交卡会一次列明"
         : intakeAction === "评估承接方案"
-          ? "不互通的节点逐处给衔接结论，选了分行实施的节点给可行性结论；业务取舍由 PM 负责，最终由 PMO 终审"
+          ? ledger
+            ? "不互通的节点逐处给衔接结论，选了分行实施的节点给可行性结论；你通过后项目即进入推进中"
+            : "不互通的节点逐处给衔接结论，选了分行实施的节点给可行性结论；业务取舍由 PM 负责，最终由 PMO 终审"
           : intakeAction === "终审"
             ? "承接方案已就绪，整体流程与方案交你终审；通过后进入下一阶段"
             : "先完成初级分析（价值 / 复杂度 / 流程完整性），再指派一名或多名 PM；PM 到岗后项目正式启动";

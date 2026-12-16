@@ -57,9 +57,11 @@ export function unitNote(u: Pick<ProgressUnit, "state" | "days" | "dueDate">): s
 }
 
 /** 这件待办在项目工作区里落在哪个标签 */
-export function unitTab(u: Pick<ProgressUnit, "kind" | "line" | "nodeKey">): "intake" | "plan" | "review" {
+export function unitTab(u: Pick<ProgressUnit, "kind" | "line" | "nodeKey">): "intake" | "plan" | "review" | "ledger" {
   if (u.kind === "item") return "plan";
   if (u.kind === "review") return "review";
+  // 台账模式的推进单元就是节点本体,等 PMO 最终确认也是台账页的最终确认面板
+  if (u.kind === "ledger" || u.kind === "confirm") return "ledger";
   // 节点原因、整体方案、技术支持与终审都在「承接」标签里
   return "intake";
 }
@@ -67,6 +69,8 @@ export function unitTab(u: Pick<ProgressUnit, "kind" | "line" | "nodeKey">): "in
 /** 直达这件待办的地址;节点带 node / line 参数,打开后滚到并聚焦原因输入框 */
 export function unitHref(projectId: string, u: Pick<ProgressUnit, "kind" | "line" | "nodeKey">): string {
   const tab = unitTab(u);
+  // 台账节点直达项目页节点台账的那一行(有冒号,必须编码)
+  if (tab === "ledger") return `/projects/${projectId}?tab=ledger${u.nodeKey ? `&node=${encodeURIComponent(u.nodeKey)}` : ""}`;
   if (tab === "intake" && u.nodeKey && u.line) return `/projects/${projectId}?tab=intake&node=${encodeURIComponent(u.nodeKey)}&line=${encodeURIComponent(u.line)}`;
   return `/projects/${projectId}?tab=${tab}`;
 }

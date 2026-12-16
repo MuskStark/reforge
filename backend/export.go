@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -45,6 +46,9 @@ var (
 		"intake_point_added": "新增技术点", "intake_point_updated": "修改技术点", "intake_point_deleted": "删除技术点",
 		"intake_assessed": "评估技术点", "intake_final_passed": "PMO 终审通过", "intake_final_returned": "PMO 终审退回",
 		"completion_requested": "申请标记完成", "completion_approved": "PMO 核准完成", "completion_rejected": "PMO 退回完成申请",
+		"ledger_running": "进入推进中", "ledger_confirm_pending": "全部节点处理完,待 PMO 确认",
+		"node_ledger_created": "节点建档", "node_state_changed": "节点状态变更", "node_due_changed": "节点结束日变更",
+		"node_owner_changed":    "节点负责人变更",
 		"cto_support_requested": "申请 CTO 协助", "cto_support_withdrawn": "撤回 CTO 协助申请",
 		"cto_support_joined": "CTO 加入协助", "cto_support_released": "CTO 协助结束",
 		"legacy_analyzed": "完成分析（旧跟进）", "legacy_assigned": "指派跟进人（旧跟进）", "legacy_status": "变更跟进状态（旧跟进）",
@@ -118,6 +122,23 @@ func (s *postgresStore) handleExportProjectsCSV(w http.ResponseWriter, r *http.R
 		writeErr(w, r, err)
 		return
 	}
+	// 台账模式项目的节点汇总(完成数 / 逾期数),一次读出
+	ledgerSums := map[string]LedgerSummary{}
+	ledgerNodes := map[string][]LedgerNode{}
+	th := loadLedgerThresholds(r.Context(), s.db)
+	for _, pr := range projects {
+		if !pr.ledger() {
+			continue
+		}
+		nodes, err := loadLedgerNodesTx(r.Context(), s.db, pr)
+		if err != nil {
+			writeErr(w, r, err)
+			return
+		}
+		gradeNodes(time.Now(), nodes, th)
+		ledgerSums[pr.ID] = ledgerSummaryOf(nodes)
+		ledgerNodes[pr.ID] = nodes
+	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="reforge-projects-`+time.Now().Format("20060102")+`.csv"`)
 	// 字节序标记:让 Excel 直接按 UTF-8 识别中文
@@ -130,6 +151,8 @@ func (s *postgresStore) handleExportProjectsCSV(w http.ResponseWriter, r *http.R
 		"步骤数", "线下步骤占比", "断点数", "涉及系统数", "移动端支持率", "会签数", "创建时间", "完成时间",
 		// 需求承接:所在环节,以及立项时自动诊断出的三类节点数(追加在末尾,不影响此前各列的位置)
 		"承接环节", "线下节点", "系统不互通节点", "无法实现移动端节点",
+		// 节点台账(2026-12-16):台账模式项目的完成数与逾期数;存量项目这两列为空
+		"节点完成", "节点逾期",
 	})
 	for _, pr := range projects {
 		v := bundle.view(pr, nil, caps{})
@@ -155,6 +178,12 @@ func (s *postgresStore) handleExportProjectsCSV(w http.ResponseWriter, r *http.R
 				phase = "无承接记录"
 			}
 		}
+		// 节点台账的两列:台账模式给完成数(已关闭或上线)与逾期节点数;存量项目留空
+		nodeDone, nodeOverdue := "", ""
+		if sum, ok := ledgerSums[pr.ID]; ok {
+			nodeDone = itoa(sum.Done) + "/" + itoa(sum.Total)
+			nodeOverdue = itoa(sum.Overdue1 + sum.Overdue2 + sum.Overdue3)
+		}
 		_ = cw.Write([]string{
 			csvCell(pr.Name), csvCell(submitterOrApplicant(v)), label(projStatusLabel, pr.Status), csvCell(stage), label(pendingOnLabel, v.PendingOn),
 			label(priorityLabel, pr.Priority), pr.Value, pr.Complexity, label(healthLabel, pr.Health), csvCell(strings.Join(pms, "、")), pr.DueDate,
@@ -163,6 +192,7 @@ func (s *postgresStore) handleExportProjectsCSV(w http.ResponseWriter, r *http.R
 			percent(v.Metrics.MobileShare), itoa(v.Metrics.Countersigns),
 			pr.CreatedAt.Local().Format("2006-01-02 15:04"), completed,
 			phase, offline, interop, mobile,
+			nodeDone, nodeOverdue,
 		})
 	}
 	cw.Flush()
@@ -208,6 +238,8 @@ type projectExport struct {
 	Intake             *IntakeView                `json:"intake"`
 	IntakeAssessments  []intakeAssessmentExport   `json:"intakeAssessments"`
 	IntakeNodeAnalyses []intakeNodeAnalysisExport `json:"intakeNodeAnalyses"`
+	// 节点台账(2026-12-16):台账模式项目的逐节点状态、负责人、结束日与分级;存量项目为 null
+	Ledger *LedgerView `json:"ledger,omitempty"`
 }
 
 func (s *postgresStore) handleExportProject(w http.ResponseWriter, r *http.Request) {
@@ -338,7 +370,34 @@ func (s *postgresStore) collectExport(r *http.Request, id string, pr *Project) (
 			return nil, err
 		}
 	}
+	// 节点台账:台账模式的项目才有(存量项目为空)
+	if pr.ledger() {
+		names := map[string]string{}
+		if users, err := s.ListUsers(); err == nil {
+			names = userNames(users)
+		}
+		if ex.Ledger, err = ledgerExportOf(ctx, s.db, pr, names); err != nil {
+			return nil, err
+		}
+		if ex.Ledger.Nodes, err = ledgerExportHistory(ctx, s.db, id, ex.Ledger.Nodes); err != nil {
+			return nil, err
+		}
+	}
 	return ex, nil
+}
+
+// ledgerExportHistory 给导出用的节点清单补上每次状态与结束日改动
+func ledgerExportHistory(ctx context.Context, q runner, projectID string, nodes []ledgerNodeView) ([]ledgerNodeView, error) {
+	history, err := ledgerHistoryTx(ctx, q, projectID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range nodes {
+		if h := history[nodes[i].NodeKey]; len(h) > 0 {
+			nodes[i].History = h
+		}
+	}
+	return nodes, nil
 }
 
 // ---- Markdown 渲染 ----
@@ -446,28 +505,32 @@ func renderProjectMarkdown(ex *projectExport) string {
 	}))
 	b.WriteString("\n")
 
-	// 阶段与关卡
-	b.WriteString("## 阶段与关卡\n\n")
-	stageRows := [][]string{}
-	for _, st := range p.Stages {
-		gate, rule := "—", "—"
-		if st.Gate != "" {
-			gate = st.Gate
-			rule = label(modeLabel, st.Mode) + " · " + label(reviewerRoleLabel, st.ReviewerRole)
+	// 阶段与关卡(台账模式的项目换成「节点台账」:没有阶段与关卡,推进以节点为单位)
+	if ex.Ledger != nil {
+		b.WriteString(ledgerSectionMarkdown(ex))
+	} else {
+		b.WriteString("## 阶段与关卡\n\n")
+		stageRows := [][]string{}
+		for _, st := range p.Stages {
+			gate, rule := "—", "—"
+			if st.Gate != "" {
+				gate = st.Gate
+				rule = label(modeLabel, st.Mode) + " · " + label(reviewerRoleLabel, st.ReviewerRole)
+			}
+			end := localTime(st.ExitedAt)
+			if st.Rounds > 0 {
+				end = orDash(end) + fmt.Sprintf("（第 %d 轮通过）", st.Rounds)
+			}
+			status := label(stageStatusLabel, st.Status)
+			if st.Status == StageInReview && awaitingFinal(&p.Project, st.Seq) {
+				status = "待终审"
+			}
+			stageRows = append(stageRows, []string{itoa(st.Seq), mdCell(st.Name), gate, rule, status,
+				localTime(st.EnteredAt), end, orDash(st.DueDate)})
 		}
-		end := localTime(st.ExitedAt)
-		if st.Rounds > 0 {
-			end = orDash(end) + fmt.Sprintf("（第 %d 轮通过）", st.Rounds)
-		}
-		status := label(stageStatusLabel, st.Status)
-		if st.Status == StageInReview && awaitingFinal(&p.Project, st.Seq) {
-			status = "待终审"
-		}
-		stageRows = append(stageRows, []string{itoa(st.Seq), mdCell(st.Name), gate, rule, status,
-			localTime(st.EnteredAt), end, orDash(st.DueDate)})
+		b.WriteString(mdTable([]string{"序号", "阶段", "出口关卡", "评审规则", "状态", "进入时间", "通过时间", "截止日"}, stageRows))
+		b.WriteString("\n")
 	}
-	b.WriteString(mdTable([]string{"序号", "阶段", "出口关卡", "评审规则", "状态", "进入时间", "通过时间", "截止日"}, stageRows))
-	b.WriteString("\n")
 
 	// 需求承接(第一个阶段是承接阶段的项目才有)
 	if intake := intakeSectionMarkdown(ex); intake != "" {
@@ -560,7 +623,7 @@ func renderProjectMarkdown(ex *projectExport) string {
 		b.WriteString("\n★ 为必交付物：未完成不能提交该阶段的评审。\n\n")
 	}
 
-	// 项目简报
+	// 项目简报(台账模式的项目没有简报入口,报告里也不再出现这一节,免得误导人去找)
 	updates := []*Comment{}
 	for _, c := range ex.Comments {
 		if c.Kind == "update" {
@@ -580,37 +643,39 @@ func renderProjectMarkdown(ex *projectExport) string {
 			healthAt[ev.TargetID] = label(healthLabel, d.Health)
 		}
 	}
-	b.WriteString("## 项目简报\n\n")
-	if len(updates) == 0 {
-		b.WriteString("（暂无简报）\n\n")
-	} else {
-		for i := len(updates) - 1; i >= 0; i-- {
-			c := updates[i]
-			var st struct {
-				Progress, Note, Next, Risks, Help string
-			}
-			_ = json.Unmarshal(c.Structured, &st)
-			fmt.Fprintf(&b, "### %s · %s · 健康度：%s\n\n", c.CreatedAt.Local().Format("2006-01-02"), mdCell(c.AuthorDisplay), orDash(healthAt[c.ID]))
-			// 两段呈现:进展 + 备注。存量简报没有 note,把旧的下期计划 / 风险与阻塞 / 需要的支持拼进备注
-			note := st.Note
-			for _, x := range []struct{ name, text string }{
-				{"下期计划", st.Next}, {"风险与阻塞", st.Risks}, {"需要的支持", st.Help},
-			} {
-				if s := mdText(x.text, 2000); s != "" {
-					if note != "" {
-						note += "\n"
+	if ex.Ledger == nil {
+		b.WriteString("## 项目简报\n\n")
+		if len(updates) == 0 {
+			b.WriteString("（暂无简报）\n\n")
+		} else {
+			for i := len(updates) - 1; i >= 0; i-- {
+				c := updates[i]
+				var st struct {
+					Progress, Note, Next, Risks, Help string
+				}
+				_ = json.Unmarshal(c.Structured, &st)
+				fmt.Fprintf(&b, "### %s · %s · 健康度：%s\n\n", c.CreatedAt.Local().Format("2006-01-02"), mdCell(c.AuthorDisplay), orDash(healthAt[c.ID]))
+				// 两段呈现:进展 + 备注。存量简报没有 note,把旧的下期计划 / 风险与阻塞 / 需要的支持拼进备注
+				note := st.Note
+				for _, x := range []struct{ name, text string }{
+					{"下期计划", st.Next}, {"风险与阻塞", st.Risks}, {"需要的支持", st.Help},
+				} {
+					if s := mdText(x.text, 2000); s != "" {
+						if note != "" {
+							note += "\n"
+						}
+						note += x.name + "：" + s
 					}
-					note += x.name + "：" + s
 				}
-			}
-			for _, x := range []struct{ name, text string }{
-				{"进展", st.Progress}, {"备注", note},
-			} {
-				if s := mdText(x.text, 2000); s != "" {
-					fmt.Fprintf(&b, "- **%s**：%s\n", x.name, strings.ReplaceAll(s, "\n", " "))
+				for _, x := range []struct{ name, text string }{
+					{"进展", st.Progress}, {"备注", note},
+				} {
+					if s := mdText(x.text, 2000); s != "" {
+						fmt.Fprintf(&b, "- **%s**：%s\n", x.name, strings.ReplaceAll(s, "\n", " "))
+					}
 				}
+				b.WriteString("\n")
 			}
-			b.WriteString("\n")
 		}
 	}
 
@@ -697,6 +762,69 @@ func orDash2(ok bool, s string) string {
 	return s
 }
 
+// ledgerSectionMarkdown 台账模式项目报告里的「节点台账」一节(取代「阶段与关卡」):
+// 汇总 + 逐节点的状态、负责人、结束日、分级,以及每次状态与结束日改动。
+func ledgerSectionMarkdown(ex *projectExport) string {
+	lv := ex.Ledger
+	var b strings.Builder
+	b.WriteString("## 节点台账\n\n")
+	phase := map[string]string{"running": "推进中", "confirm": "待 PMO 确认", "done": "已完成"}[lv.Phase]
+	if phase == "" {
+		phase = lv.Phase
+	}
+	s := lv.Summary
+	b.WriteString(mdTable([]string{"项目", "内容"}, [][]string{
+		{"所处状态", phase + " · 全部节点处理完后由 PMO 最终确认"},
+		{"进度（系统自动汇总）", fmt.Sprintf("已关闭或上线 %d / %d；总行解决还剩 %d、分行解决还剩 %d", s.Done, s.Total, s.HqLeft, s.BranchLeft)},
+		{"三类节点还剩", fmt.Sprintf("线下 %d、系统不互通 %d、无法移动端 %d", s.OfflineLeft, s.InteropLeft, s.MobileLeft)},
+		{"逾期", fmt.Sprintf("临期 %d、逾期一级 %d、逾期二级 %d、逾期三级 %d；最长逾期 %d 天",
+			s.DueSoon, s.Overdue1, s.Overdue2, s.Overdue3, s.MaxOverdueDays)},
+		{"等 PM 确认", itoa(s.AwaitingPM) + " 个节点（已解决待确认 + 已移交测试）"},
+		{"项目目标完成日", orDash(lv.ProjectDue)},
+	}))
+	b.WriteString("\n逐节点台账（按要紧程度排）:\n\n")
+	rows := [][]string{}
+	for _, n := range lv.Nodes {
+		owner := n.OwnerName
+		if owner == "" {
+			owner = "PM 兼管"
+		}
+		due := orDash(n.DueDate)
+		if n.OverdueDays > 0 {
+			due += fmt.Sprintf("（逾期 %d 天）", n.OverdueDays)
+		} else if n.Timed && n.RemainDays >= 0 && n.DueDate != "" {
+			due += fmt.Sprintf("（还剩 %d 天）", n.RemainDays)
+		}
+		rows = append(rows, []string{mdCell(n.Name), n.ImplLabel, mdCell(intakeLineTitle(n.Line)),
+			n.StateLabel, mdCell(owner), due, n.GradeLabel, mdCell(n.StateNote)})
+	}
+	b.WriteString(mdTable([]string{"节点", "解决方式", "类别", "状态", "负责人", "结束日", "分级", "最近说明"}, rows))
+	b.WriteString("\n")
+	// 每次状态与结束日改动(取自时间线,时间线一节里也有)
+	b.WriteString("### 状态与结束日改动\n\n")
+	hrows := [][]string{}
+	for _, n := range lv.Nodes {
+		for _, h := range n.History {
+			what := "状态：" + nodeStateLabel(h.From) + " → " + nodeStateLabel(h.To)
+			if h.Kind == "node_due_changed" {
+				what = "结束日：" + orDash(h.From) + " → " + orDash(h.To)
+			}
+			note := h.Note
+			if note == "" {
+				note = "—"
+			}
+			hrows = append(hrows, []string{h.At.Local().Format("2006-01-02 15:04"), mdCell(n.Name), what, mdCell(note)})
+		}
+	}
+	if len(hrows) == 0 {
+		b.WriteString("（还没有改动记录）\n\n")
+	} else {
+		b.WriteString(mdTable([]string{"时间", "节点", "改动", "说明 / 原因"}, hrows))
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
 // describeEvent 事件的时间线说明:按类型挑出有信息量的字段
 func describeEvent(ex *projectExport, e Event) string {
 	var d map[string]any
@@ -778,6 +906,37 @@ func describeEvent(ex *projectExport, e Event) string {
 		return str("user") + " 结束协助"
 	case "cto_support_withdrawn":
 		return ""
+	case "ledger_running":
+		return "分析定责完成，进入推进中"
+	case "ledger_confirm_pending":
+		if x := str("note"); x != "" {
+			return x
+		}
+		return "全部节点已处理完，等待 PMO 最终确认"
+	case "node_ledger_created":
+		s := "节点建档：" + nodeStateLabel(str("state"))
+		if x := str("due"); x != "" {
+			s += "，结束日 " + x
+		}
+		return s
+	case "node_state_changed":
+		s := "「" + str("nodeName") + "」：" + nodeStateLabel(str("from")) + " → " + nodeStateLabel(str("to"))
+		if x := str("note"); x != "" {
+			s += "（" + x + "）"
+		}
+		return s
+	case "node_due_changed":
+		s := "「" + str("nodeName") + "」的结束日：" + orDash(str("from")) + " → " + orDash(str("to"))
+		if x := str("note"); x != "" {
+			s += "（" + x + "）"
+		}
+		return s
+	case "node_owner_changed":
+		who := str("user")
+		if who == "" {
+			who = "PM 兼管"
+		}
+		return "「" + str("nodeName") + "」的负责人改为 " + who
 	case "review_submitted":
 		s := "关卡「" + str("gate") + "」，" + round
 		if intake, _ := d["intake"].(bool); intake {

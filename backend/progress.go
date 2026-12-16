@@ -58,26 +58,30 @@ type Progress struct {
 	Mine         int            `json:"mine"`         // 其中该当前登录人做的
 	Done         int            `json:"done"`         // 已完成单元数
 	Units        []ProgressUnit `json:"units"`        // 要留意的在前(late, block, stall, wait),todo 其后,done 最后;永远非 nil
+	// 台账模式(2026-12-16):推进单元就是节点,另附按节点状态自动汇总的台账摘要(没有人工汇报)。
+	// 非台账项目为 nil
+	Ledger *LedgerSummary `json:"ledger,omitempty"`
 }
 
 // ProgressBrief 列表场景的摘要(详情给完整版)
 type ProgressBrief struct {
-	State       string `json:"state"`
-	Reason      string `json:"reason"`
-	StalledDays int    `json:"stalledDays"`
-	WaitDays    int    `json:"waitDays"`
-	LateDays    int    `json:"lateDays"`
-	Todo        int    `json:"todo"`
-	Waiting     int    `json:"waiting"`
-	Mine        int    `json:"mine"`
-	Done        int    `json:"done"`
+	State       string         `json:"state"`
+	Reason      string         `json:"reason"`
+	StalledDays int            `json:"stalledDays"`
+	WaitDays    int            `json:"waitDays"`
+	LateDays    int            `json:"lateDays"`
+	Todo        int            `json:"todo"`
+	Waiting     int            `json:"waiting"`
+	Mine        int            `json:"mine"`
+	Done        int            `json:"done"`
+	Ledger      *LedgerSummary `json:"ledger,omitempty"`
 }
 
 // brief 摘要
 func (p Progress) brief() ProgressBrief {
 	return ProgressBrief{State: p.State, Reason: p.Reason, StalledDays: p.StalledDays,
 		WaitDays: p.WaitDays, LateDays: p.LateDays,
-		Todo: p.Todo, Waiting: p.Waiting, Mine: p.Mine, Done: p.Done}
+		Todo: p.Todo, Waiting: p.Waiting, Mine: p.Mine, Done: p.Done, Ledger: p.Ledger}
 }
 
 // ---- 日期小工具(全部按服务器本地日期算整天,向下取整) ----
@@ -171,8 +175,12 @@ func sortUnits(units []ProgressUnit) {
 	sort.SliceStable(units, func(i, j int) bool { return unitRank(units[i].State) < unitRank(units[j].State) })
 }
 
-// progressFilterMatch ?progress= 筛选:ok|wait|stall|late|block;attention = 没动静 + 已超期 + 卡住了
-func progressFilterMatch(state, want string) bool {
+// progressFilterMatch ?progress= 筛选:ok|wait|stall|late|block;attention = 没动静 + 已超期 + 卡住了;
+// ledger_overdue = 有逾期节点的台账项目(列表筛选用)
+func progressFilterMatch(state, want string, ledger *LedgerSummary) bool {
+	if want == "ledger_overdue" {
+		return ledger != nil && ledger.hasOverdue()
+	}
 	if want == "attention" {
 		return state == ProgStall || state == ProgLate || state == ProgBlock
 	}
@@ -200,6 +208,9 @@ type progressInput struct {
 	Items        []*WorkItem       // 在途的工作项(todo / in_progress / blocked / in_review)
 	LastProgress *time.Time        // 最近一条进展事件的时间(没有则 nil)
 	Caps         caps              // 当前登录人在这个项目里的能力
+	// 台账模式(2026-12-16):推进单元换成节点。LedgerNodes 带每个节点的台账现状(分级已按 Thresholds 算好)
+	LedgerNodes []LedgerNode
+	Thresholds  ledgerThresholds
 }
 
 // leadMine 主负责 PM 手上的事是否也算当前登录人的:PM 本人,或被 PM 交付管理整个项目的那位 BH
@@ -437,6 +448,92 @@ func itemUnits(in progressInput) []ProgressUnit {
 	return out
 }
 
+// ledgerUnits 台账模式进入推进中后的推进单元:每个问题节点一条。
+// 已关闭 / 已上线 / 暂不上线 → done;已解决待确认 / 已移交测试 → wait(等 PM 确认,owner 是主负责 PM,
+// 与普通在办节点区分开);逾期各级 → late;其余在办与待启动 / 待开发 → todo
+// (负责人在 node.OwnerID,分行在办阶段等 CTO 时 owner 置空由 OwnerName 说话)。
+func ledgerUnits(nodes []LedgerNode, in progressInput) []ProgressUnit {
+	out := []ProgressUnit{}
+	for _, n := range nodes {
+		u := ProgressUnit{
+			Key: "ledger:" + n.NodeKey, Kind: "ledger", Line: n.Line, NodeKey: n.NodeKey,
+			Group: "节点台账", Title: n.Name, DueDate: n.DueDate, State: ProgTodo,
+		}
+		if nodeTimed(n.State) {
+			u.Days = n.RemainDays
+			if n.OverdueDays > 0 {
+				u.Days = n.OverdueDays
+			}
+		}
+		switch {
+		case nodeSettled(n.State):
+			u.State, u.Done = ProgDone, true
+		case n.State == NodeStateResolved || n.State == NodeStateHandedTest:
+			// 等 PM 确认(确认关闭 / 确认测试状态):wait,owner 是主负责 PM
+			u.State = ProgWait
+			u.OwnerID, u.OwnerName = in.LeadID, in.LeadName
+			if n.StateAt != nil {
+				u.Days = daysSinceFull(in.Now, n.StateAt)
+			}
+			if in.leadMine() {
+				u.Mine, u.Action = true, "confirm"
+			}
+		case n.OverdueDays > 0:
+			u.State = ProgLate
+			u.OwnerID, u.OwnerName = ledgerWaitOwner(n, in)
+			if u.OwnerID != "" && u.OwnerID == in.MeID {
+				u.Mine, u.Action = true, "view"
+			} else if in.Caps.manage() && u.OwnerID != "" {
+				u.Action = "remind"
+			}
+		case n.State == NodeStatePendingStart || n.State == NodeStatePendingDev:
+			// 未开始:总行节点该负责人(或 PM 兼管)启动;分行节点等 CTO 排期
+			if n.Impl == ImplBranch {
+				u.OwnerName = "CTO"
+			} else {
+				u.OwnerID, u.OwnerName = ledgerWaitOwner(n, in)
+				if in.leadMine() || (u.OwnerID != "" && u.OwnerID == in.MeID) {
+					u.Mine, u.Action = true, "view"
+				}
+			}
+		default:
+			u.OwnerID, u.OwnerName = ledgerWaitOwner(n, in)
+			if u.OwnerID != "" && u.OwnerID == in.MeID {
+				u.Mine, u.Action = true, "view"
+			} else if in.Caps.manage() && u.OwnerID != "" {
+				u.Action = "remind"
+			}
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+// ledgerWaitOwner 台账节点现在该动的人:总行节点 = 负责人(空 = PM 兼管 → 主负责 PM);
+// 分行节点在办与移交前等 CTO(owner 置空,由 OwnerName 说话),移交后等 PM 一方。
+func ledgerWaitOwner(n LedgerNode, in progressInput) (string, string) {
+	switch {
+	case n.Impl == ImplBranch && (n.State == NodeStatePendingDev || n.State == NodeStateDeveloping):
+		return "", "CTO"
+	case n.State == NodeStateResolved || n.State == NodeStateHandedTest:
+		return in.LeadID, in.LeadName // 等 PM 确认
+	case n.OwnerID != "":
+		return n.OwnerID, in.Names[n.OwnerID]
+	default:
+		return in.LeadID, in.LeadName // 总行节点未指定负责人:PM 兼管
+	}
+}
+
+// confirmUnit 台账模式等 PMO 最终确认:全部节点处理完后的唯一一条
+func confirmUnit(in progressInput) []ProgressUnit {
+	u := ProgressUnit{Key: "confirm", Kind: "confirm", Group: "评审", State: ProgWait,
+		Title: "等 PMO 最终确认", OwnerName: "PMO"}
+	if in.Caps.finalReview() {
+		u.Mine, u.Action = true, "view"
+	}
+	return []ProgressUnit{u}
+}
+
 // computeProgress 推进状态的判定规则,只写这一处。pr 只用到它的状态、承接标记与 CTO 协助现状
 func computeProgress(pr *Project, me actor, in progressInput) Progress {
 	p := Progress{State: ProgOK, Reason: "一切顺利", Units: []ProgressUnit{}, ExpectedDays: in.ExpectedDays}
@@ -457,11 +554,27 @@ func computeProgress(pr *Project, me actor, in progressInput) Progress {
 	}
 	threshold := stallThreshold(in.ExpectedDays)
 
-	// 单元:承接阶段与其他阶段各有各的口径
+	// 单元:台账模式(阶段已通过 = 推进中/待确认)的单元就是节点;其余按承接阶段与其他阶段分
 	st, isIntake := pr.intakeStage()
 	cur := in.Stage
 	intakeLive := isIntake && cur.Seq == st.Seq
-	if intakeLive && cur.Status == StageInProgress {
+	isLedger := pr.ledger() && intakeLive && cur.Status == StageApproved && len(in.LedgerNodes) > 0
+	var led LedgerSummary
+	if isLedger {
+		// 先按当前日期与阈值分级(纯函数路径下调用方可能没预分级),再出单元与摘要
+		th := in.Thresholds
+		if th.Soon <= 0 {
+			th = defaultLedgerThresholds()
+		}
+		gradeNodes(in.Now, in.LedgerNodes, th)
+		p.Units = append(p.Units, ledgerUnits(in.LedgerNodes, in)...)
+		if pr.CompletionStatus == CompletionPending {
+			p.Units = append(p.Units, confirmUnit(in)...)
+		}
+		// 台账摘要:进度由节点状态自动汇总
+		led = ledgerSummaryOf(in.LedgerNodes)
+		p.Ledger = &led
+	} else if intakeLive && cur.Status == StageInProgress {
 		d := Diagnose(in.AsIs)
 		p.Units = append(p.Units, intakeNodeUnits(d, in.Plans, in)...)
 		p.Units = append(p.Units, intakePlanUnits(d, in)...)
@@ -487,8 +600,12 @@ func computeProgress(pr *Project, me actor, in progressInput) Progress {
 	sortUnits(p.Units)
 
 	// 计数与项目级状态
-	// 「晚了几天」分两种:这一步自己的截止日过了,还是只有其中几件事过了各自的截止日
-	stageLateDays := daysPastDate(in.Now, cur.DueDate)
+	// 「晚了几天」分两种:这一步自己的截止日过了,还是只有其中几件事过了各自的截止日。
+	// 台账模式没有阶段:阶段截止日不参与计时,晚与不晚只看节点的结束日分级
+	stageLateDays := 0
+	if !isLedger {
+		stageLateDays = daysPastDate(in.Now, cur.DueDate)
+	}
 	lateDays, lateUnits := 0, 0
 	if stageLateDays > 0 {
 		lateDays = stageLateDays
@@ -535,8 +652,20 @@ func computeProgress(pr *Project, me actor, in progressInput) Progress {
 			}
 		}
 	}
+	// 台账模式:lateDays = 最长逾期天数(由节点分级汇总,与列表 / 大屏同一口径)
+	if isLedger {
+		p.LateDays = led.MaxOverdueDays
+		lateDays = led.MaxOverdueDays
+	}
 
 	switch {
+	// 台账模式:项目级状态只由节点等级与等 PM 确认的节点决定,阶段截止日不参与
+	case isLedger && led.Overdue1+led.Overdue2+led.Overdue3 > 0:
+		p.State = ProgLate
+		p.Reason = "逾期 " + itoa(led.Overdue1+led.Overdue2+led.Overdue3) + " 个节点，最长 " + itoa(led.MaxOverdueDays) + " 天"
+	case isLedger && led.AwaitingPM > 0:
+		p.State = ProgWait
+		p.Reason = "等 PM 确认 " + itoa(led.AwaitingPM) + " 个节点"
 	case len(p.Units) > 0 && containsState(p.Units, ProgLate):
 		p.State = ProgLate
 		p.Reason = "这一步晚了 " + itoa(lateDays) + " 天，还差 " + itoa(p.Todo+p.Waiting) + " 件事"
@@ -614,6 +743,13 @@ func loadProgressInput(ctx context.Context, q runner, pr *Project, me actor) (*p
 	}
 	if in.Plans, err = loadNodePlansTx(ctx, q, pr.ID); err != nil {
 		return nil, err
+	}
+	// 台账模式:推进单元是节点,取台账现状与分级阈值
+	if pr.ledger() {
+		if in.LedgerNodes, err = loadLedgerNodesTx(ctx, q, pr); err != nil {
+			return nil, err
+		}
+		in.Thresholds = loadLedgerThresholds(ctx, q)
 	}
 	// 成员与主负责 PM
 	rows, err := q.QueryContext(ctx, `SELECT m.user_id, u.username, u.display_name, m.role, m.created_at
@@ -704,11 +840,34 @@ func loadProgressInput(ctx context.Context, q runner, pr *Project, me actor) (*p
 // 节点原因 / 线上化方案 / 实施方式的写入(intake_solution_updated)、节点确认(intake_node_confirmed)、
 // 工作项状态变为非 todo 的任何变化(item_status 由查询按 detail.to 过滤掉退回 todo)、
 // 评审的提交 / 表决 / 通过 / 驳回 / 管理员裁决、跳过 CTO 的方案提交(intake_submitted)、
-// 进入阶段(回退 / 跳过;正常通过即 review_approved)、加入成员、申请 / 加入 CTO 协助。
+// 进入阶段(回退 / 跳过;正常通过即 review_approved)、加入成员、申请 / 加入 CTO 协助、
+// 台账模式的状态与结束日改动(node_state_changed / node_due_changed)与进入推进中(ledger_running)。
 var progressEventKinds = []string{
 	"intake_solution_updated", "intake_node_confirmed",
 	"review_submitted", "review_voted", "review_approved", "review_rejected", "review_admin_decided",
 	"intake_submitted", "stage_rewound", "stage_skipped",
 	"member_added", "cto_support_requested", "cto_support_joined",
 	"item_status",
+	"node_state_changed", "node_due_changed", "ledger_running",
+}
+
+// stalledDaysTx 项目「几天没动了」:最近一条进展事件(progressEventKinds 白名单)距今的整天数;
+// 没有进展事件时从当前阶段进入(或项目创建)算起。与 computeProgress 里 p.StalledDays 的口径完全一致,
+// 给大屏 ledger.rows 等不走完整推进判定的场景单独取数用。
+func stalledDaysTx(ctx context.Context, q runner, pr *Project, stageEnteredAt *time.Time) (int, error) {
+	var last sql.NullTime
+	if err := q.QueryRowContext(ctx, `SELECT max(created_at) FROM events
+		WHERE project_id = $1 AND kind = ANY($2) AND (kind <> 'item_status' OR detail->>'to' <> 'todo')`,
+		pr.ID, progressEventKinds).Scan(&last); err != nil {
+		return 0, err
+	}
+	if last.Valid {
+		t := last.Time
+		return daysSinceFull(time.Now(), &t), nil
+	}
+	if stageEnteredAt != nil {
+		return daysSinceFull(time.Now(), stageEnteredAt), nil
+	}
+	created := pr.CreatedAt
+	return daysSinceFull(time.Now(), &created), nil
 }

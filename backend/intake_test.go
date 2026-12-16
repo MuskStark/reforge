@@ -325,15 +325,15 @@ func TestIntakePhase(t *testing.T) {
 }
 
 func TestIntakeStage(t *testing.T) {
-	// 内置模板的第一阶段就是承接阶段;没有快照的旧项目按内置模板处理
-	for _, pr := range []*Project{{tpl: defaultStageTemplates()}, {}} {
+	// 内置模板(新默认的单阶段与存量的七阶段)的第一阶段都是承接阶段;没有快照的旧项目按旧内置模板处理
+	for _, pr := range []*Project{{tpl: defaultStageTemplates()}, {tpl: legacyDefaultStageTemplates()}, {}} {
 		st, ok := pr.intakeStage()
 		if !ok || st.Key != keyIntake || st.Seq != 1 {
 			t.Fatalf("应识别出承接阶段: %+v %v", st, ok)
 		}
 	}
 	// 承接阶段不在第一位时不生效:初析与指派必须发生在阶段启动之前
-	tpl := defaultStageTemplates()
+	tpl := legacyDefaultStageTemplates()
 	if _, ok := (&Project{tpl: []StageTemplate{tpl[1], tpl[0]}}).intakeStage(); ok {
 		t.Fatalf("承接阶段排在第二位时不应生效")
 	}
@@ -364,21 +364,37 @@ func TestIntakePoolSum(t *testing.T) {
 	no := boolp(false)
 	mixed := []Step{mstep("a", "提交", "OA", true, nil), mstep("b", "审批", "商旅平台", false, no), offline("c", "纸质签字")}
 	at := time.Now()
-	tpl := defaultStageTemplates()
+	legacy := legacyDefaultStageTemplates()
 	got := intakePoolSum([]intakePoolItem{
 		// 在途、等初析:线下 1、不互通 1、无法移动端 1
-		{Pr: &Project{Status: ProjActive, CurrentStage: 1, tpl: tpl}, Stage: ProjectStage{Status: StagePending}, Steps: mixed},
-		// 在途、等终审:只有线下节点
-		{Pr: &Project{Status: ProjActive, CurrentStage: 1, tpl: tpl, TriageDoneAt: &at, FinalStatus: FinalPending}, Stage: ProjectStage{Status: StageInReview}, HasPM: true, Steps: []Step{offline("x", "归档")}},
+		{Pr: &Project{Status: ProjActive, CurrentStage: 1, tpl: legacy}, Stage: ProjectStage{Status: StagePending}, Steps: mixed},
+		// 在途、等终审(存量模式):只有线下节点
+		{Pr: &Project{Status: ProjActive, CurrentStage: 1, tpl: legacy, TriageDoneAt: &at, FinalStatus: FinalPending}, Stage: ProjectStage{Status: StageInReview}, HasPM: true, Steps: []Step{offline("x", "归档")}},
 		// 已完成:计入全池诊断,不计入积压
-		{Pr: &Project{Status: ProjDone, CurrentStage: 1, tpl: tpl, TriageDoneAt: &at}, Stage: ProjectStage{Status: StageApproved}, HasPM: true, Steps: []Step{offline("y", "归档")}},
+		{Pr: &Project{Status: ProjDone, CurrentStage: 1, tpl: legacy, TriageDoneAt: &at}, Stage: ProjectStage{Status: StageApproved}, HasPM: true, Steps: []Step{offline("y", "归档")}},
 		// 没有承接阶段的项目不参与;已经离开承接阶段的在途项目仍计入全池诊断,但不算积压
-		{Pr: &Project{Status: ProjActive, CurrentStage: 1, tpl: tpl[1:]}, Steps: mixed},
-		{Pr: &Project{Status: ProjActive, CurrentStage: 2, tpl: tpl, TriageDoneAt: &at}, Stage: ProjectStage{Status: StageApproved}, HasPM: true, Steps: mixed},
+		{Pr: &Project{Status: ProjActive, CurrentStage: 1, tpl: legacy[1:]}, Steps: mixed},
+		{Pr: &Project{Status: ProjActive, CurrentStage: 2, tpl: legacy, TriageDoneAt: &at}, Stage: ProjectStage{Status: StageApproved}, HasPM: true, Steps: mixed},
 	})
 	want := IntakeOverview{Projects: 4, Offline: 4, OfflineAffected: 4, Interop: 2, InteropAffected: 2, Mobile: 2, MobileAffected: 2, Triage: 1, Final: 1}
 	if *got != want {
 		t.Fatalf("全池诊断: got %+v want %+v", *got, want)
+	}
+
+	// 台账模式(新默认):在办推进中的项目计入全池诊断,但不进终审积压(台账模式没有终审);
+	// 待 PMO 确认也不算积压(那是完成核准)
+	ledger := defaultStageTemplates()
+	got = intakePoolSum([]intakePoolItem{
+		// 推进中(阶段已通过)
+		{Pr: &Project{Status: ProjActive, CurrentStage: 1, tpl: ledger, IntakePassedAt: &at}, Stage: ProjectStage{Status: StageApproved}, HasPM: true, Steps: mixed},
+		// 待 PMO 最终确认
+		{Pr: &Project{Status: ProjActive, CurrentStage: 1, tpl: ledger, IntakePassedAt: &at, CompletionStatus: CompletionPending}, Stage: ProjectStage{Status: StageApproved}, HasPM: true, Steps: mixed},
+		// 还在 PM 分析(阶段进行中):不属于 triage / final 积压
+		{Pr: &Project{Status: ProjActive, CurrentStage: 1, tpl: ledger, TriageDoneAt: &at}, Stage: ProjectStage{Status: StageInProgress}, HasPM: true, Steps: mixed},
+	})
+	want = IntakeOverview{Projects: 3, Offline: 3, OfflineAffected: 3, Interop: 3, InteropAffected: 3, Mobile: 3, MobileAffected: 3}
+	if *got != want {
+		t.Fatalf("台账模式的全池诊断: got %+v want %+v", *got, want)
 	}
 }
 
@@ -424,10 +440,10 @@ func TestIntakeRules(t *testing.T) {
 		mkey("d"): {Plan: "接口自动回写"}, // 只不互通的节点:没有原因,但线上化方案要写
 	}
 	// 缺「预算审核」的原因与线上化方案;不互通的付款回写不要求原因
-	wantStrings(t, intakeMissing(d, complete, plans, true, true), []string{"「预算审核」的原因", "「预算审核」怎么线上化"}, "缺一个节点的原因")
+	wantStrings(t, intakeMissing(d, complete, plans, true, true, false), []string{"「预算审核」的原因", "「预算审核」怎么线上化"}, "缺一个节点的原因")
 
 	// 全缺:完整性未确认 + 每个线下与移动端节点的原因 + 每个问题节点怎么线上化(线下 → 移动端 → 不互通)
-	wantStrings(t, intakeMissing(d, intakeRow{}, nil, true, true), []string{
+	wantStrings(t, intakeMissing(d, intakeRow{}, nil, true, true, false), []string{
 		"还没确认流程是否完整",
 		"「发票粘贴」的原因", "「预算审核」的原因",
 		"「行程预订」的原因", "「报销填写」的原因",
@@ -439,30 +455,30 @@ func TestIntakeRules(t *testing.T) {
 		mkey("a"): {Reason: "x", Plan: "x"}, mkey("b"): {Reason: "x", Plan: "x"},
 		mkey("c"): {Reason: "x", Plan: "x"}, mkey("e"): {Reason: "x", Plan: "x"}, mkey("d"): {Plan: "x"},
 	}
-	wantStrings(t, intakeMissing(d, intakeRow{Completeness: HasGaps, Summary: "整体方案"}, gapPlans, true, true),
+	wantStrings(t, intakeMissing(d, intakeRow{Completeness: HasGaps, Summary: "整体方案"}, gapPlans, true, true, false),
 		[]string{"流程还有缺口，补全并确认「结构完整」后才能提交"}, "缺口未确认")
 
 	// 齐备:不互通的付款回写没有原因,也不计入缺项;补充说明没写不算缺
 	plans[mkey("b")] = NodePlan{Reason: "预算员要求纸质单据逐笔核签", Plan: "预算表线上核签"}
-	if got := intakeMissing(d, complete, plans, true, true); len(got) != 0 {
+	if got := intakeMissing(d, complete, plans, true, true, false); len(got) != 0 {
 		t.Fatalf("齐备时不应再有缺项: %v", got)
 	}
 	// 补充说明可选:整段与条目写了没写都不影响缺项
-	if got := intakeMissing(d, intakeRow{Completeness: Complete}, plans, true, true); len(got) != 0 {
+	if got := intakeMissing(d, intakeRow{Completeness: Complete}, plans, true, true, false); len(got) != 0 {
 		t.Fatalf("补充说明没写不应计入缺项: %v", got)
 	}
 
 	// 三类都没有待改造节点:不要求原因与线上化方案,流程完整性仍要确认
 	empty := Diagnose([]Step{mstep("a", "提交", "OA", true, yes)})
-	if empty.hasAny() || len(intakeMissing(empty, complete, nil, true, true)) != 0 {
+	if empty.hasAny() || len(intakeMissing(empty, complete, nil, true, true, false)) != 0 {
 		t.Fatalf("无待改造节点、流程完整性已确认时应齐备")
 	}
-	if got := intakeMissing(empty, intakeRow{}, nil, true, true); len(got) != 1 {
+	if got := intakeMissing(empty, intakeRow{}, nil, true, true, false); len(got) != 1 {
 		t.Fatalf("流程完整性未确认应计入: %v", got)
 	}
 	// 改造价值、复杂度各自提示
-	wantStrings(t, intakeMissing(empty, complete, nil, false, true), []string{"还没评估改造价值"}, "缺改造价值")
-	wantStrings(t, intakeMissing(empty, complete, nil, true, false), []string{"还没评估复杂度"}, "缺复杂度")
+	wantStrings(t, intakeMissing(empty, complete, nil, false, true, false), []string{"还没评估改造价值"}, "缺改造价值")
+	wantStrings(t, intakeMissing(empty, complete, nil, true, false, false), []string{"还没评估复杂度"}, "缺复杂度")
 
 	// 分行实施的节点按诊断顺序去重:实施方式是节点属性,双计入节点(行程预订)只算一次
 	plans[mkey("b")] = NodePlan{Reason: "预算员要求纸质单据逐笔核签", Plan: "预算表线上核签", Impl: ImplBranch}
@@ -506,13 +522,13 @@ func TestIntakeRowItems(t *testing.T) {
 	// 缺项判断:补充说明可选,写了没写、全空白条目都不计入缺项(线上化方案改按节点,见 TestIntakeRules)
 	d := Diagnose([]Step{offline("a", "纸质归档")})
 	plans := map[string]NodePlan{mkey("a"): {Reason: "档案制度要求", Plan: "影像化归档"}}
-	if got := intakeMissing(d, intakeRow{Completeness: Complete, SummaryItems: []string{"  "}}, plans, true, true); len(got) != 0 {
+	if got := intakeMissing(d, intakeRow{Completeness: Complete, SummaryItems: []string{"  "}}, plans, true, true, false); len(got) != 0 {
 		t.Fatalf("全空白条目不应计入缺项: %v", got)
 	}
-	if got := intakeMissing(d, intakeRow{Completeness: Complete, SummaryItems: []string{"影像化归档"}}, plans, true, true); len(got) != 0 {
+	if got := intakeMissing(d, intakeRow{Completeness: Complete, SummaryItems: []string{"影像化归档"}}, plans, true, true, false); len(got) != 0 {
 		t.Fatalf("有条目时更不应有缺项: %v", got)
 	}
-	if got := intakeMissing(d, intakeRow{Completeness: Complete}, plans, true, true); len(got) != 0 {
+	if got := intakeMissing(d, intakeRow{Completeness: Complete}, plans, true, true, false); len(got) != 0 {
 		t.Fatalf("补充说明没写也不应计入缺项: %v", got)
 	}
 }

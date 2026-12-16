@@ -93,17 +93,41 @@ func insertStageTemplates(ctx context.Context, tx *sql.Tx, tpl []StageTemplate, 
 }
 
 // ensureStageTemplates 首次启动时把内置模板写入 stage_templates。幂等。
+// 升级(2026-12-16 流程重设计):表里仍是旧七阶段内置默认(从未被管理员改过)的,
+// 替换成新的单阶段默认「分析定责」;管理员改过的任何模板都保持不动。
 func (s *postgresStore) ensureStageTemplates(ctx context.Context) error {
-	var n int
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM stage_templates`).Scan(&n); err != nil {
+	tpl, err := loadStageTemplates(ctx, s.db)
+	if err != nil {
 		return err
 	}
-	if n > 0 {
+	if len(tpl) == 0 {
+		return s.withTx(ctx, func(tx *sql.Tx) error {
+			return insertStageTemplates(ctx, tx, defaultStageTemplates(), true)
+		})
+	}
+	// 只在内容与旧内置默认完全一致时才替换——管理员改过(改名、调规则、增减阶段)就不动
+	if !sameTemplateShape(tpl, legacyBuiltinTemplates) {
 		return nil
 	}
 	return s.withTx(ctx, func(tx *sql.Tx) error {
-		return insertStageTemplates(ctx, tx, defaultStageTemplates(), true)
+		return replaceStageTemplates(ctx, tx, defaultStageTemplates())
 	})
+}
+
+// sameTemplateShape 两份模板的配置是否一致(序号、标识、名称、关卡、评审人、表决方式)。
+// 用来识别「stage_templates 表还是旧内置默认、从未被管理员改过」——管理员但凡改过任何一处
+// (哪怕只是改个名字)就对不上,保持原样。
+func sameTemplateShape(a, b []StageTemplate) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Seq != b[i].Seq || a[i].Key != b[i].Key || a[i].Name != b[i].Name ||
+			a[i].Gate != b[i].Gate || a[i].ReviewerRole != b[i].ReviewerRole || a[i].Mode != b[i].Mode {
+			return false
+		}
+	}
+	return true
 }
 
 // replaceStageTemplates 用新模板整体替换旧模板。只改表:已立项的项目用自己的快照,不受影响。

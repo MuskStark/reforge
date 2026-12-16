@@ -59,10 +59,20 @@ func TestStageTemplateConfig(t *testing.T) {
 	pm, pmID := e.createUser(admin, "李经理", RolePM)
 	h1, h1ID := e.createUser(admin, "王经办", RoleHandler)
 
-	// 首次启动已把内置模板写进配置表
+	// 首次启动已把内置模板写进配置表:2026-12-16 流程重设计后,新默认是单阶段「分析定责」(无关卡)
+	fresh := e.mustArray(admin, "GET", "/api/admin/stage-templates", nil)
+	builtin := e.mustArray(admin, "GET", "/api/admin/stage-templates?builtin=1", nil)
+	if len(fresh) != 1 || dig(fresh, "0", "key") != keyIntake || dig(fresh, "0", "name") != "分析定责" || dig(fresh, "0", "gate") != "" {
+		t.Fatalf("新内置模板应为单阶段「分析定责」: %+v", fresh)
+	}
+	if len(builtin) != 1 || dig(builtin, "0", "key") != keyIntake {
+		t.Fatalf("?builtin=1 应取内置模板: %+v", builtin)
+	}
+	// 本用例此后按旧七阶段内置模板走(它覆盖的是模板配置与多阶段立项;台账模式见 ledger_e2e_test.go)
+	e.useLegacyTemplates(admin)
 	tpl := e.mustArray(admin, "GET", "/api/admin/stage-templates", nil)
 	if len(tpl) != 7 || dig(tpl[2], "key") != keyDesign || dig(tpl[5], "key") != keyAccept || dig(tpl[1], "name") != "需求确认" {
-		t.Fatalf("内置模板不符: %+v", tpl)
+		t.Fatalf("旧七阶段模板不符: %+v", tpl)
 	}
 	e.fail(pm, "GET", "/api/admin/stage-templates", nil, 403, "管理员")
 	e.fail(cto1, "PUT", "/api/admin/stage-templates", map[string]any{"templates": tpl}, 403, "管理员")
@@ -265,6 +275,7 @@ func TestNotifyChannelsDelivery(t *testing.T) {
 	e := newTestEnv(t)
 	reg := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})
 	admin := reg["token"].(string)
+	e.useLegacyTemplates(admin) // 走存量七阶段的评审与完成流(渠道投递与项目模式无关,但下游步骤依赖关卡)
 	cto1, _ := e.createUser(admin, "张技术", RoleCTO)
 	cto2, _ := e.createUser(admin, "钱技术", RoleCTO)
 	pm, pmID := e.createUser(admin, "李经理", RolePM)
@@ -505,6 +516,7 @@ func TestExportAndDeleteProcess(t *testing.T) {
 	e := newTestEnv(t)
 	reg := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})
 	admin := reg["token"].(string)
+	e.useLegacyTemplates(admin) // 导出样例项目按多阶段立项(校验阶段列与级联删除)
 	cto, _ := e.createUser(admin, "张技术", RoleCTO)
 	// 第二位 CTO 不投票:或签由首位表决人定论后,他那一票应显示为"未表决"
 	e.createUser(admin, "钱技术", RoleCTO)
@@ -768,18 +780,19 @@ func TestExportAndDeleteProcess(t *testing.T) {
 	}
 	e.must(admin, "DELETE", "/api/admin/processes/"+evilProc, nil)
 
-	// 内置模板可单独取到(后台"恢复内置模板"用),与当前保存的模板互不影响
+	// 内置模板可单独取到(后台"恢复内置模板"用),与当前保存的模板互不影响。
+	// 2026-12-16 起内置模板是单阶段「分析定责」;这里以 ?builtin=1 的返回为准(新旧都成立)
 	builtin := e.mustArray(admin, "GET", "/api/admin/stage-templates?builtin=1", nil)
-	if len(builtin) != 7 || dig(builtin[6], "name") != "运营优化" {
+	if len(builtin) == 0 || dig(builtin, "0", "key") != keyIntake {
 		t.Fatalf("内置模板不符: %+v", builtin)
 	}
-	changed := append([]any{}, builtin[:6]...)
+	changed := append([]any{}, builtin...)
 	changed = append(changed, map[string]any{"name": "持续运营", "gate": "", "reviewerRole": "", "mode": "", "required": []string{}, "tasks": []string{}})
 	e.must(admin, "PUT", "/api/admin/stage-templates", map[string]any{"templates": changed})
-	if dig(e.mustArray(admin, "GET", "/api/admin/stage-templates?builtin=1", nil)[6], "name") != "运营优化" {
+	if n := len(e.mustArray(admin, "GET", "/api/admin/stage-templates?builtin=1", nil)); n != len(builtin) {
 		t.Fatal("内置模板不应随后台修改而变化")
 	}
-	if dig(e.mustArray(admin, "GET", "/api/admin/stage-templates", nil)[6], "name") != "持续运营" {
+	if n := len(e.mustArray(admin, "GET", "/api/admin/stage-templates", nil)); n != len(builtin)+1 {
 		t.Fatal("当前模板应为修改后的")
 	}
 	e.must(admin, "PUT", "/api/admin/stage-templates", map[string]any{"templates": builtin})

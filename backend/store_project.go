@@ -367,7 +367,7 @@ func legacyFromProcess(p *Process, edited bool) *legacyFollow {
 	// 映射按内置的七阶段口径定义:存量流程一律按内置模板建项目,与后台当前的模板无关
 	switch p.FollowStatus {
 	case "done":
-		last := len(defaultStageTemplates())
+		last := len(legacyDefaultStageTemplates())
 		l.Status, l.Current = ProjDone, last
 		for n := 1; n < last; n++ {
 			l.StageStatus[n] = StageApproved
@@ -559,7 +559,9 @@ func (s *postgresStore) EnsureProjects(ctx context.Context) (int, error) {
 	created := 0
 	for _, p := range list {
 		err := s.withTx(ctx, func(tx *sql.Tx) error {
-			_, err := createProjectTx(ctx, tx, p, nil, legacyFromProcess(p, edited[p.ID]), defaultStageTemplates())
+			// 存量流程一律按旧七阶段内置模板建项目(它们立项时就是七阶段世界),与后台当前模板无关;
+			// 新默认(单阶段台账)只作用于此后新提交流程的立项
+			_, err := createProjectTx(ctx, tx, p, nil, legacyFromProcess(p, edited[p.ID]), legacyDefaultStageTemplates())
 			return err
 		})
 		if err != nil {
@@ -984,9 +986,8 @@ func (b *projectBundle) view(pr *Project, users []*User, c caps) *ProjectView {
 	v.Review = b.reviews[pr.ID]
 	if v.Review != nil {
 		// 批量加载时不知道项目模板,这里按项目自己的快照补上这一轮的规则
-		if t, ok := pr.stageAt(v.Review.StageSeq); ok {
-			v.Review.Mode, v.Review.ReviewerRole = t.Mode, t.ReviewerRole
-		}
+		// (台账模式的 CTO 评估不是关卡,按「CTO 或签」给口径,见 reviewRulesAt)
+		v.Review.Mode, v.Review.ReviewerRole = pr.reviewRulesAt(v.Review.StageSeq)
 	}
 	if st := b.stats[pr.ID]; st != nil {
 		v.Stats = *st
@@ -1004,9 +1005,22 @@ func pendingOnOf(tpl []StageTemplate, pr *Project, cur ProjectStage, hasPM bool)
 	if pr.Status != ProjActive {
 		return ""
 	}
-	// 完成申请待 PMO 核准;终审与核准同属 PMO 的把关动作
+	// 完成申请待 PMO 核准;终审与核准同属 PMO 的把关动作(台账模式的最终确认也是它)
 	if pr.CompletionStatus == CompletionPending {
 		return PendingPMO
+	}
+	// 台账模式:阶段通过后进入推进中——节点由负责人与 PM 一方推进,「待谁处理」落在 PM 一方;
+	// 分析阶段的环节与存量一致(评估中 → CTO)
+	if pr.ledger() {
+		if pr.FinalStatus == FinalPending { // 台账模式不应出现;防御
+			return PendingPMO
+		}
+		if cur.Status == StageInReview {
+			return RoleCTO
+		}
+		if cur.Status == StageApproved || pr.CurrentStage > 1 {
+			return RolePM
+		}
 	}
 	// 需求承接:技术可行性评估已通过,等 PMO 终审
 	if pr.FinalStatus == FinalPending {

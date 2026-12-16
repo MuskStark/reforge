@@ -8,14 +8,16 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { authFetch } from "@/lib/auth";
-import type { IntakeView, ProjectEvent } from "@/lib/types";
+import type { IntakePhase, IntakeView, ProjectEvent } from "@/lib/types";
 import { INTAKE_PHASE, STATUS_LABEL, fmtDateTime } from "@/lib/labels";
+import { completenessText } from "@/lib/intake";
 import { CountTiles, IntakeRail } from "@/components/projects/intake-bits";
 import { IntakeAssign, IntakeTriage } from "@/components/projects/intake-triage";
-import { IntakeSolution } from "@/components/projects/intake-solution";
+import { IntakeSolution, ReasonsReadonly } from "@/components/projects/intake-solution";
 import { IntakeAssessment } from "@/components/projects/intake-assessment";
 import { IntakeFinal } from "@/components/projects/intake-final";
 import { SupportDialog, SupportPanel } from "@/components/projects/intake-support";
+import { SummaryItems } from "@/components/projects/intake-summary-items";
 import { TONE_DOT, eventLine } from "@/components/projects/activity-tab";
 import { MemberRow } from "@/components/projects/stage-rail";
 import { canAssignMembers } from "@/components/projects/members-dialog";
@@ -54,6 +56,8 @@ const INTAKE_EVENTS = new Set([
   "member_removed",
   "project_transferred",
   "project_taken_back",
+  // 台账模式:分析提交并进入推进中(节点台账接管之后的事在「节点台账」与「动态」里)
+  "ledger_running",
 ]);
 
 /** 细碎的改动:同一个人连续做这些时并成一条 */
@@ -75,7 +79,7 @@ export function foldEvents(list: ProjectEvent[]): EventEntry[] {
   return out;
 }
 
-export function IntakeTab({ ctx }: { ctx: DetailCtx }) {
+export function IntakeTab({ ctx, ledgerMode }: { ctx: DetailCtx; ledgerMode?: boolean }) {
   const { project, me, users } = ctx;
   const [v, setV] = useState<IntakeView | null>(null);
   const [gone, setGone] = useState(false);
@@ -107,6 +111,8 @@ export function IntakeTab({ ctx }: { ctx: DetailCtx }) {
   const phase = v.phase;
   const ended = project.status === "done" || project.status === "cancelled";
   const early = phase === "triage" || phase === "assign";
+  // 台账模式:分析已定责(进入推进中之后),承接面板只读——推进都在「节点台账」里
+  const ledgerAfter = ledgerMode && (phase === "running" || phase === "confirm" || phase === "done");
   // 指派面板:PMO 与管理员在整个承接阶段都能增补 PM(终审通过后走「成员」管理)
   const assigning = !ended && v.can.assign && phase !== "done";
   const pms = project.members.filter((m) => m.role === "pm");
@@ -127,12 +133,16 @@ export function IntakeTab({ ctx }: { ctx: DetailCtx }) {
         <section className="glass-card p-5">
           <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
             需求承接
-            <span className={cn("badge !h-[20px] text-[11px]", phase === "done" ? "badge-ok" : "badge-blue")}>{INTAKE_PHASE[phase].label}</span>
+            <span className={cn("badge !h-[20px] text-[11px]", phase === "done" || ledgerAfter ? "badge-ok" : "badge-blue")}>{INTAKE_PHASE[phase].label}</span>
           </h2>
-          <p className="mt-1.5 text-xs leading-relaxed text-[color:var(--ink-2)]">收集完成后先由 PMO 初级分析并指派 PM；PM 逐节点分析并给出整体线上化方案；有不互通或分行实施的节点时移交 CTO 逐节点分析，否则直接终审。</p>
+          <p className="mt-1.5 text-xs leading-relaxed text-[color:var(--ink-2)]">
+            {ledgerMode
+              ? "收集完成后先由 PMO 初级分析并指派 PM；PM 逐节点分析并给出整体线上化方案；有不互通或分行实施的节点时移交 CTO 逐节点分析，通过即进入推进中。"
+              : "收集完成后先由 PMO 初级分析并指派 PM；PM 逐节点分析并给出整体线上化方案；有不互通或分行实施的节点时移交 CTO 逐节点分析，否则直接终审。"}
+          </p>
           {/* w-0 + min-w-full:可横滑的宽内容不把卡片撑宽 */}
           <div className="w-0 min-w-full overflow-x-auto pb-1 pt-3">
-            <IntakeRail v={v} createdAt={project.createdAt} pmCount={pms.length} />
+            <IntakeRail v={v} createdAt={project.createdAt} pmCount={pms.length} ledgerMode={ledgerMode} />
           </div>
         </section>
 
@@ -161,10 +171,12 @@ export function IntakeTab({ ctx }: { ctx: DetailCtx }) {
         {early && <IntakeTriage v={v} project={project} me={me} onSaved={ctx.refresh} />}
         {assigning && early && <IntakeAssign v={v} project={project} users={users} me={me} onSaved={ctx.refresh} />}
         {phase === "advance" && (
-          <IntakeSolution v={v} project={project} me={me} process={ctx.process} onSaved={ctx.refresh} focusNode={ctx.focusNode} onFocused={() => ctx.setFocusNode(null)} />
+          <IntakeSolution v={v} project={project} me={me} process={ctx.process} onSaved={ctx.refresh} focusNode={ctx.focusNode} onFocused={() => ctx.setFocusNode(null)} ledgerMode={ledgerMode} onAddMembers={() => ctx.setMembersOpen(true)} />
         )}
-        {phase === "assess" && <IntakeAssessment key={v.reviewId} v={v} project={project} me={me} onSaved={ctx.refresh} />}
-        {(phase === "final" || phase === "done") && <IntakeFinal v={v} project={project} me={me} onSaved={ctx.refresh} />}
+        {phase === "assess" && <IntakeAssessment key={v.reviewId} v={v} project={project} me={me} onSaved={ctx.refresh} ledgerMode={ledgerMode} />}
+        {/* 台账模式没有 PMO 终审:分析定责完成后在「节点台账」推进,这里只给只读回看 */}
+        {!ledgerMode && (phase === "final" || phase === "done") && <IntakeFinal v={v} project={project} me={me} onSaved={ctx.refresh} />}
+        {ledgerAfter && <LedgerAfterReadonly v={v} phase={phase} onGoLedger={() => ctx.goTab("ledger")} />}
         {/* 过了指派环节之后,PMO / 管理员仍可增补 PM、更换主负责 */}
         {assigning && !early && <IntakeAssign later v={v} project={project} users={users} me={me} onSaved={ctx.refresh} />}
       </div>
@@ -236,16 +248,67 @@ export function IntakeTab({ ctx }: { ctx: DetailCtx }) {
 
         <section className="glass-card p-5 text-xs leading-relaxed text-[color:var(--ink-2)]">
           <b className="text-[13px] text-neutral-900">这一段怎么走</b>
-          <ol className="mt-1.5 grid list-decimal gap-1 pl-4">
-            <li>PMO 看自动诊断，做初级分析，再指派一名或多名 PM</li>
-            <li>PM 回答四个问题：流程是否完整 → 逐节点写原因（可交由 BH）→ 实施方式与整体方案 → 要不要 CTO</li>
-            <li>有不互通或分行实施的节点时移交 CTO 逐节点分析；没有且不需要时跳过，直接终审</li>
-            <li>整体流程与方案交回 PMO 终审，通过后由 PM 跟进实施上线</li>
-          </ol>
+          {ledgerMode ? (
+            <ol className="mt-1.5 grid list-decimal gap-1 pl-4">
+              <li>PMO 看自动诊断，做初级分析，再指派一名或多名 PM（确定推进）</li>
+              <li>第一步 原因分析：全部问题节点(含系统不互通)写「之前是什么原因造成的」,可交由 BH;确认流程是否完整</li>
+              <li>第二步 实施方案：原因写齐后解锁,逐节点写怎么线上化、选总行 / 分行实施、定结束日与负责人 → 要不要 CTO</li>
+              <li>有不互通或分行实施的节点时移交 CTO 逐节点分析；没有且不需要时提交后直接进入推进中</li>
+              <li>推进以节点为单位,在「节点台账」里逐个处理;全部完成后 PMO 最终确认</li>
+            </ol>
+          ) : (
+            <ol className="mt-1.5 grid list-decimal gap-1 pl-4">
+              <li>PMO 看自动诊断，做初级分析，再指派一名或多名 PM</li>
+              <li>PM 回答四个问题：流程是否完整 → 逐节点写原因（可交由 BH）→ 实施方式与整体方案 → 要不要 CTO</li>
+              <li>有不互通或分行实施的节点时移交 CTO 逐节点分析；没有且不需要时跳过，直接终审</li>
+              <li>整体流程与方案交回 PMO 终审，通过后由 PM 跟进实施上线</li>
+            </ol>
+          )}
         </section>
       </aside>
 
       {supportAsk && <SupportDialog action={supportAsk} projectId={project.id} onClose={() => setSupportAsk(null)} onSaved={ctx.refresh} />}
+    </div>
+  );
+}
+
+/** 台账项目分析定责完成后的只读回看:方案归档在这里,推进与最终确认都在「节点台账」 */
+function LedgerAfterReadonly({ v, phase, onGoLedger }: { v: IntakeView; phase: IntakePhase; onGoLedger: () => void }) {
+  return (
+    <div className="grid gap-4">
+      <p className="flex flex-wrap items-center gap-3 rounded-2xl bg-[linear-gradient(180deg,rgba(238,250,241,0.6),rgba(255,255,255,0.5))] px-4 py-3 text-[13px] leading-relaxed text-[color:var(--green-deep)] shadow-[inset_0_0_0_0.5px_rgba(52,199,89,0.3)]">
+        <span>
+          {phase === "confirm"
+            ? "全部问题节点都已处理完,项目在等 PMO 最终确认。"
+            : phase === "done"
+              ? "项目已完成;下面的分析定责记录留档。"
+              : "分析定责已完成,项目正按节点台账推进。"}
+        </span>
+        <button type="button" onClick={onGoLedger} className="btn btn-primary ml-auto !h-9 !px-4 text-[13px]">
+          去节点台账
+        </button>
+      </p>
+      <section className="glass-card p-5">
+        <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
+          分析定责(已归档)
+          <span className="badge badge-plain ml-auto !h-[20px] text-[11px]">逐节点的原因、方案、负责人与结束日</span>
+        </h2>
+        <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-[13px]">
+          <dt className="text-[color:var(--ink-2)]">流程是否完整</dt>
+          <dd className="whitespace-pre-wrap text-neutral-900">{completenessText(v.completeness, v.completenessNote)}</dd>
+          {v.summaryItems.some((s) => s.trim()) && (
+            <>
+              <dt className="text-[color:var(--ink-2)]">补充说明</dt>
+              <dd className="text-neutral-900">
+                <SummaryItems items={v.summaryItems} />
+              </dd>
+            </>
+          )}
+        </dl>
+        <div className="mt-3">
+          <ReasonsReadonly v={v} />
+        </div>
+      </section>
     </div>
   );
 }

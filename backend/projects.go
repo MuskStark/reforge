@@ -141,7 +141,7 @@ func (s *postgresStore) handleListProjects(w http.ResponseWriter, r *http.Reques
 		if query != "" && !strings.Contains(strings.ToLower(v.Name+" "+v.CreatedByName+" "+v.Applicant), strings.ToLower(query)) {
 			continue
 		}
-		if wantProgress != "" && !progressFilterMatch(v.Progress.State, wantProgress) {
+		if wantProgress != "" && !progressFilterMatch(v.Progress.State, wantProgress, v.Progress.Ledger) {
 			continue
 		}
 		out = append(out, v)
@@ -397,6 +397,10 @@ func (s *postgresStore) handleProjectStatus(w http.ResponseWriter, r *http.Reque
 			if pr.Status != ProjActive {
 				return badRequest("只有进行中的项目可以标记完成")
 			}
+			// 台账模式:全部节点处理完后系统自动进入「待 PMO 确认」,PM 不再手工申请,PMO 在完成核准上定论
+			if pr.ledger() {
+				return badRequest("台账模式的项目在全部节点处理完后自动进入「待 PMO 确认」，无需申请；请等系统提交或由 PMO 处理")
+			}
 			// 验收阶段(模板里带 accept 标识的阶段,见 template.go)通过后才能申请/标记完成
 			accept, hasAccept := pr.acceptStage()
 			if hasAccept && !c.Admin {
@@ -504,14 +508,18 @@ func acceptNameOf(has bool, t StageTemplate) string {
 
 // handleCompletionDecision POST /api/projects/{id}/completion —— PMO 核准完成申请:
 // approve = 标记项目完成;reject = 退回申请,项目继续推进。仅 PMO 与管理员。
+// 台账模式的最终确认也走这里:全部节点处理完后系统自动置 completion_status = pending,
+// 通过即项目完成(留已发布版本快照);退回时 PMO 可以点名若干节点退回上一个状态
+// (已关闭 → 已解决待确认;已上线 → 测试中;其余不变),退回原因必填。
 func (s *postgresStore) handleCompletionDecision(w http.ResponseWriter, r *http.Request) {
 	a, ok := currentActor(w, r, s)
 	if !ok {
 		return
 	}
 	var body struct {
-		Decision string `json:"decision"` // approve | reject
-		Note     string `json:"note"`
+		Decision string      `json:"decision"` // approve | reject
+		Note     string      `json:"note"`
+		Nodes    []nodeRefIn `json:"nodes"` // 台账模式退回时点名退回的节点(可空)
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "请求数据格式不正确")
@@ -539,12 +547,23 @@ func (s *postgresStore) handleCompletionDecision(w http.ResponseWriter, r *http.
 			if pr.Status != ProjActive {
 				return badRequest("只有进行中的项目可以标记完成")
 			}
-			// 闸门在申请时已把过;核准时再验一次,防申请后阶段被回退重做
-			accept, hasAccept := pr.acceptStage()
-			if hasAccept && !c.Admin {
-				st, has := stageStatusOf(stages, accept.Seq)
-				if !has || (st.Status != StageApproved && st.Status != StageSkipped) {
-					return badRequest("「" + accept.Name + "」通过后才能标记项目完成;请先退回申请")
+			// 台账模式:项目完成时留已发布版本的流程定义快照(存量模式由 G6 触发)
+			if pr.ledger() {
+				p, err := processStepsTx(r.Context(), tx, pr.ProcessID)
+				if err != nil {
+					return err
+				}
+				if err := snapshotVersionTx(r.Context(), tx, pr.ID, p, "published", "PMO 最终确认通过时发布的流程定义", a.ID); err != nil {
+					return err
+				}
+			} else {
+				// 闸门在申请时已把过;核准时再验一次,防申请后阶段被回退重做
+				accept, hasAccept := pr.acceptStage()
+				if hasAccept && !c.Admin {
+					st, has := stageStatusOf(stages, accept.Seq)
+					if !has || (st.Status != StageApproved && st.Status != StageSkipped) {
+						return badRequest("「" + accept.Name + "」通过后才能标记项目完成;请先退回申请")
+					}
 				}
 			}
 			now := time.Now()
@@ -554,19 +573,26 @@ func (s *postgresStore) handleCompletionDecision(w http.ResponseWriter, r *http.
 				return err
 			}
 			if err := addEventTx(r.Context(), tx, pr.ID, "project", "", a, "completion_approved", map[string]any{
-				"note": body.Note,
+				"note": body.Note, "ledger": pr.ledger(),
 			}); err != nil {
 				return err
 			}
 			audit(r, "completion.approve", "project", pr.ID)
 		case "reject":
+			// 台账模式退回:PMO 可以点名若干节点退回上一个状态(已关闭 → 已解决待确认;已上线 → 测试中),
+			// 其余不变;点名了节点时退回原因必填(本来就必填)
+			if pr.ledger() && len(body.Nodes) > 0 {
+				if err := rollbackLedgerNodesTx(r.Context(), tx, pr, body.Nodes, body.Note, a); err != nil {
+					return err
+				}
+			}
 			if _, err := tx.ExecContext(r.Context(), `UPDATE projects SET completion_status = '',
 				completion_requested_at = NULL, completion_requested_by = '', completion_note = '',
 				updated_at = now(), version = version + 1 WHERE id = $1`, pr.ID); err != nil {
 				return err
 			}
 			if err := addEventTx(r.Context(), tx, pr.ID, "project", "", a, "completion_rejected", map[string]any{
-				"note": body.Note,
+				"note": body.Note, "rolledBack": len(body.Nodes), "ledger": pr.ledger(),
 			}); err != nil {
 				return err
 			}
@@ -874,6 +900,9 @@ func (s *postgresStore) handleStageEnter(w http.ResponseWriter, r *http.Request)
 		if !c.manage() {
 			return noPermission()
 		}
+		if pr.ledger() {
+			return badRequest("台账模式的项目没有阶段与关卡，不能回退阶段；节点各自的进度在节点台账里调整")
+		}
 		if pr.Status != ProjActive {
 			return badRequest("项目不在进行中")
 		}
@@ -950,6 +979,9 @@ func (s *postgresStore) handleStageSkip(w http.ResponseWriter, r *http.Request) 
 		}
 		if !c.skip() {
 			return noPermission()
+		}
+		if pr.ledger() {
+			return badRequest("台账模式的项目没有阶段与关卡，不能跳过阶段")
 		}
 		if pr.Status != ProjActive {
 			return badRequest("项目不在进行中")

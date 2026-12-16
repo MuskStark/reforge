@@ -63,6 +63,20 @@ func newTestEnv(t *testing.T) *env {
 	return &env{t: t, srv: srv, st: st}
 }
 
+// useLegacyTemplates 后台把阶段模板整体替换为流程重设计之前的七阶段内置默认(G1–G6 关卡俱全)。
+// 2026-12-16 流程重设计后,新默认模板只有单阶段「分析定责」(台账模式);但存量项目(立项时模板快照里
+// 还有多个阶段或关卡的)完全不受影响,照旧走原来的流程——涉及 PMO 终审、关卡的用例先切回旧模板再立项,
+// 模拟的就是这类存量项目。
+func (e *env) useLegacyTemplates(admin string) {
+	e.t.Helper()
+	raw, _ := json.Marshal(legacyDefaultStageTemplates())
+	var tpl []any
+	if err := json.Unmarshal(raw, &tpl); err != nil {
+		e.t.Fatal(err)
+	}
+	e.mustArray(admin, "PUT", "/api/admin/stage-templates", map[string]any{"templates": tpl})
+}
+
 // req 发请求;响应不是 JSON 对象时返回 nil
 func (e *env) req(token, method, path string, body any) (int, map[string]any) {
 	e.t.Helper()
@@ -291,6 +305,7 @@ func TestProjectLifecycle(t *testing.T) {
 	// ---- 建号:管理员、CTO、PMO、两位项目经理、两位经办、一个无关的普通成员 ----
 	reg := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})
 	admin := reg["token"].(string)
+	e.useLegacyTemplates(admin) // 本用例覆盖的是存量七阶段项目的完整流程(终审、G2–G6)
 	cto, _ := e.createUser(admin, "张技术", RoleCTO)
 	pmo, _ := e.createUser(admin, "周琳", RoleViewer) // 岗位为 PMO:做初级分析、指派 PM、终审
 	pm, pmID := e.createUser(admin, "李经理", RolePM)

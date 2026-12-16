@@ -16,17 +16,20 @@ import type { Overview, ProjectView, UserDir } from "@/lib/types";
 import { DIAGNOSIS_LABEL, INTAKE_LINES, LANES, PENDING_ON_LABEL, laneOf } from "@/lib/labels";
 import { inIntakeStage, intakeHref, poolDiagnosis } from "@/lib/intake";
 import { isAttention } from "@/lib/progress";
+import { ledgerConfirming, ledgerOf, ledgerOverdueCount, ledgerSummaryLine } from "@/lib/ledger-view";
 import { AppShell, PageHead, StateLine } from "@/components/shell/app-shell";
 import { ProjectCard } from "@/components/projects/project-card";
+import { LedgerOverview } from "@/components/projects/ledger-overview";
 import { lineMeta } from "@/components/projects/intake-bits";
 import { MembersDialog } from "@/components/projects/members-dialog";
+import { ReasonText } from "@/components/projects/progress-bits";
 import { cn } from "@/lib/utils";
 
 type PendingFilter = "" | "cto" | "handler" | "pm" | "admin" | "pmo";
-/** 推进状态筛选:已超期一组 = 已超期 + 卡住了 */
-type ProgressFilter = "all" | "attention" | "wait" | "overdue";
+/** 推进状态筛选:已超期一组 = 已超期 + 卡住了;有逾期节点 = 台账项目里有逾期节点(接口参数 ledger_overdue) */
+type ProgressFilter = "all" | "attention" | "wait" | "overdue" | "ledger_overdue";
 
-const PROGRESS_MATCH: Record<Exclude<ProgressFilter, "all">, string[]> = {
+const PROGRESS_MATCH: Record<Exclude<ProgressFilter, "all" | "ledger_overdue">, string[]> = {
   attention: ["stall", "late", "block"],
   wait: ["wait"],
   overdue: ["late", "block"],
@@ -47,7 +50,7 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
   const [scope, setScope] = useState<"all" | "mine" | "submitted">("all");
   const [pending, setPending] = useState<PendingFilter>("");
   const [query, setQuery] = useState("");
-  const [view, setView] = useState<"board" | "list">("board");
+  const [view, setView] = useState<"board" | "list" | "overview">("board");
   const [assignOf, setAssignOf] = useState<ProjectView | null>(null);
   const [exporting, setExporting] = useState(false);
 
@@ -73,11 +76,23 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
     void load();
   }, [load]);
 
-  // 从工作台「我提交的需求 · 查看全部」过来时直接落在对应的筛选上
+  // 从工作台「我提交的需求 · 查看全部」过来时直接落在对应的筛选上;?view=overview 直达 PMO 进度总览
   useEffect(() => {
-    const v = new URLSearchParams(window.location.search).get("scope");
+    const q = new URLSearchParams(window.location.search);
+    const v = q.get("scope");
     if (v === "mine" || v === "submitted") setScope(v);
+    const w = q.get("view");
+    if (w === "overview" || w === "list" || w === "board") setView(w);
   }, []);
+
+  // 视图写进地址,分享 / 刷新后还停在同一个视图
+  const setViewPicked = (v: "board" | "list" | "overview") => {
+    setView(v);
+    const url = new URL(window.location.href);
+    if (v === "board") url.searchParams.delete("view");
+    else url.searchParams.set("view", v);
+    window.history.replaceState(null, "", url);
+  };
 
   // 默认停在「要留意的」:有内容才停,没有就停在「全部」(只定一次,之后不把人拽走)
   useEffect(() => {
@@ -95,7 +110,7 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
       fetchedParam.current = "";
       return;
     }
-    const param = progressFilter === "wait" ? "wait" : "attention";
+    const param = progressFilter === "wait" ? "wait" : progressFilter === "ledger_overdue" ? "ledger_overdue" : "attention";
     // 「要留意的」和「已超期」传的是同一个参数,同一份数据不必拉两遍
     if (param === fetchedParam.current) return;
     fetchedParam.current = param;
@@ -118,6 +133,13 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
     let base: ProjectView[];
     if (progressFilter === "all" || !projects) {
       base = projects ?? [];
+    } else if (progressFilter === "ledger_overdue") {
+      // 「有逾期节点」:接口按台账摘要筛(ledger_overdue);没回来时先在前端按同一口径过滤
+      const src = filtered ?? projects.filter((p) => p.status === "active");
+      base = src.filter((p) => {
+        const led = ledgerOf(p);
+        return !!led && ledgerOverdueCount(led) > 0;
+      });
     } else if (filtered) {
       base = progressFilter === "overdue" ? filtered.filter((p) => PROGRESS_MATCH.overdue.includes(p.progress?.state ?? "ok")) : filtered;
     } else {
@@ -131,13 +153,18 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
       .filter((p) => !q || (p.name + " " + p.createdByName + " " + p.applicant).toLowerCase().includes(q));
   }, [projects, filtered, progressFilter, scope, pending, query, me?.id]);
 
-  // 四颗筛选的数字(全量口径):要留意的 = 没动静 + 已超期 + 卡住了;已超期一组含卡住了
+  // 五颗筛选的数字(全量口径):要留意的 = 没动静 + 已超期 + 卡住了;已超期一组含卡住了;
+  // 有逾期节点 = 台账项目里有逾期一 / 二 / 三级节点的
   const progressCounts = useMemo(() => {
     const active = (projects ?? []).filter((p) => p.status === "active");
     return {
       attention: active.filter((p) => isAttention(p.progress?.state ?? "ok")).length,
       wait: active.filter((p) => p.progress?.state === "wait").length,
       overdue: active.filter((p) => p.progress?.state === "late" || p.progress?.state === "block").length,
+      ledger_overdue: active.filter((p) => {
+        const led = ledgerOf(p);
+        return !!led && ledgerOverdueCount(led) > 0;
+      }).length,
     };
   }, [projects]);
 
@@ -198,7 +225,7 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
     <>
       <PageHead
         title="流程项目"
-        subtitle="每条已提交的流程都是一个改造项目：先经需求承接（PMO 初级分析、指派 PM、PM 按优先级推进、CTO 技术可行性评估、PMO 终审），再从需求确认、方案设计、系统改造、试运行，到验收上线与运营优化；阶段可在后台「阶段模板」里调整。"
+        subtitle="每条已提交的流程都是一个改造项目：分析定责后按问题节点推进（每个节点有结束日，逾期由系统分级提醒，全部处理完等 PMO 最终确认）；后台也可配回多阶段与关卡的老走法，已立项的项目沿用立项时的模板。顶部「进度总览」随时看每条流程的推进与逾期。"
       >
         {overview && (
           <>
@@ -288,7 +315,7 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
             ))}
           </div>
         )}
-        {/* 按推进状态筛:大白话,默认停在「要留意的」 */}
+        {/* 按推进状态筛:大白话,默认停在「要留意的」;台账项目按节点结束日另有「有逾期节点」 */}
         {!jobless && (
           <div className="seg seg-mini" role="group" aria-label="按推进状态筛选">
             {(
@@ -297,6 +324,7 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
                 ["attention", "要留意的", progressCounts.attention],
                 ["wait", "在等别人", progressCounts.wait],
                 ["overdue", "已超期", progressCounts.overdue],
+                ["ledger_overdue", "有逾期节点", progressCounts.ledger_overdue],
               ] as const
             ).map(([v, label, n]) => (
               <button key={v} type="button" onClick={() => setProgressFilter(v)} className={progressFilter === v ? "on" : undefined}>
@@ -334,9 +362,10 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
             [
               ["board", "看板"],
               ["list", "列表"],
+              ...(jobless ? [] : ([["overview", "进度总览"]] as const)),
             ] as const
           ).map(([v, label]) => (
-            <button key={v} type="button" onClick={() => setView(v)} className={view === v ? "on" : undefined}>
+            <button key={v} type="button" onClick={() => setViewPicked(v)} className={view === v ? "on" : undefined}>
               {label}
             </button>
           ))}
@@ -359,6 +388,9 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
             流程在前台提交后先进入「待立项」；PMO 指派 PM 后正式立项，开始推进。
           </p>
         </section>
+      ) : view === "overview" ? (
+        /* PMO 进度总览(设计稿屏 C):按逾期等级分四列的「要盯的节点」+ 各流程进度;登录即可看全部 */
+        <LedgerOverview projects={projects} />
       ) : shown.length === 0 ? (
         <StateLine>没有符合条件的项目</StateLine>
       ) : view === "board" ? (
@@ -416,22 +448,32 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
       ) : (
         <div className="glass-card p-2">
           <ul>
-            {shown.map((p) => (
+            {shown.map((p) => {
+              const led = p.status === "active" ? ledgerOf(p) : undefined;
+              const confirming = led ? ledgerConfirming(p) : false;
+              return (
               <li key={p.id} className="flex flex-wrap items-center gap-3 border-b border-[color:var(--sep)] px-3 py-2.5 last:border-b-0">
                 <LinkName p={p} />
-                <span className="hidden text-xs text-[color:var(--ink-2)] sm:block">
-                  第 {p.currentStage} 步 · {p.stages[p.currentStage - 1]?.name}
-                </span>
-                {inIntakeStage(p) && p.intake && (
+                {/* 台账项目没有阶段:一行系统自动汇总的进度;存量项目照旧显示阶段 */}
+                {led ? (
+                  <span className="min-w-0 flex-[1.6] truncate text-xs text-[color:var(--ink-2)]" title={ledgerSummaryLine(led, confirming)}>
+                    <ReasonText text={ledgerSummaryLine(led, confirming)} />
+                  </span>
+                ) : (
+                  <span className="hidden text-xs text-[color:var(--ink-2)] sm:block">
+                    第 {p.currentStage} 步 · {p.stages[p.currentStage - 1]?.name}
+                  </span>
+                )}
+                {!led && inIntakeStage(p) && p.intake && (
                   <span className="hidden font-data text-xs text-[color:var(--ink-2)] md:block">
                     线下 {p.intake.offline} · 不互通 {p.intake.interop} · 无法移动端 {p.intake.mobile}
                   </span>
                 )}
-                {p.pendingOn && <span className="text-xs text-[color:var(--indigo-deep)]">{PENDING_ON_LABEL[p.pendingOn]}</span>}
+                {!led && p.pendingOn && <span className="text-xs text-[color:var(--indigo-deep)]">{PENDING_ON_LABEL[p.pendingOn]}</span>}
                 <span className="font-data ml-auto text-xs tabular-nums text-[color:var(--ink-3)]">
-                  {p.stats.done}/{p.stats.total}
+                  {led ? `${led.done}/${led.total}` : `${p.stats.done}/${p.stats.total}`}
                 </span>
-                {p.intake?.finalPending && p.can.final && p.status === "active" && (
+                {!led && p.intake?.finalPending && p.can.final && p.status === "active" && (
                   <Link href={intakeHref(p)} prefetch={false} className="btn btn-primary !h-8 !px-3 text-[12px]">
                     终审
                   </Link>
@@ -447,7 +489,8 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
                     </button>
                   ))}
               </li>
-            ))}
+              );
+            })}
           </ul>
         </div>
       )}

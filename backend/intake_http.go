@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -287,7 +288,8 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 		Plan       *string `json:"plan"` // 这个节点怎么线上化(PM / 推进线负责人写)
 		Impl       *string `json:"impl"`
 		AssigneeID *string `json:"assigneeId"`
-		DueDate    *string `json:"dueDate"` // 这个节点原因的截止日(YYYY-MM-DD;空串清除)
+		DueDate    *string `json:"dueDate"` // 这个节点的结束日(YYYY-MM-DD;台账模式提交分析时必填)
+		OwnerID    *string `json:"ownerId"` // 台账负责人:总行节点是项目里的一位 BH;分行节点归 CTO,不能指定
 	}
 	var body struct {
 		Completeness     *string   `json:"completeness"`
@@ -342,7 +344,7 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		if n.DueDate != nil && *n.DueDate != "" && !validDate(*n.DueDate) {
-			writeError(w, http.StatusBadRequest, "节点截止日格式应为 YYYY-MM-DD")
+			writeError(w, http.StatusBadRequest, "节点结束日格式应为 YYYY-MM-DD")
 			return
 		}
 		if n.Reason != nil {
@@ -423,9 +425,23 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 			if c.manage() || owns(n.Line) {
 				continue
 			}
-			// 被交由的经办:只能改自己节点的原因,线上化方案、实施方式与换人都归 PM(或推进线负责人)
-			if n.Impl != nil || n.Plan != nil || n.AssigneeID != nil || merged[n.Key].AssigneeID != a.ID {
+			// 被交由的经办:只能改自己节点的原因,线上化方案、实施方式、负责人与换人都归 PM(或推进线负责人)
+			if n.Impl != nil || n.Plan != nil || n.AssigneeID != nil || n.OwnerID != nil || merged[n.Key].AssigneeID != a.ID {
 				return noPermission()
+			}
+		}
+		// 台账模式:原因分析先行——还有任何问题节点(含系统不互通)没写原因时,实施方案字段
+		// (怎么线上化 / 实施方式 / 结束日 / 负责人)一律不能写;只写原因与交由的请求不受影响。
+		// 整笔拒绝,一个字段都不落库。原因从全齐变回不齐时已写的实施方案保留,只是不能再改。
+		if pr.ledger() && ledgerReasonsLeft(diag, merged) > 0 {
+			for _, n := range body.Nodes {
+				cur := merged[n.Key]
+				if (n.Plan != nil && *n.Plan != cur.Plan) ||
+					(n.Impl != nil && *n.Impl != cur.Impl) ||
+					(n.DueDate != nil && *n.DueDate != cur.DueDate) ||
+					(n.OwnerID != nil && *n.OwnerID != cur.OwnerID) {
+					return badRequest("先完成原因分析，才能录入实施方案")
+				}
 			}
 		}
 		for _, n := range body.Nodes {
@@ -436,6 +452,27 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 				}
 				if !ok {
 					return badRequest("「交由」的对象必须是项目的参与成员（PM / BH / TH）")
+				}
+			}
+			// 台账负责人:总行节点是项目里的一位 BH;分行节点归 CTO,不能指定
+			if n.OwnerID != nil && *n.OwnerID != "" {
+				impl := ""
+				if n.Impl != nil {
+					impl = *n.Impl
+				} else {
+					impl = merged[n.Key].Impl
+				}
+				if impl == ImplBranch {
+					return badRequest("分行实施的节点由 CTO 负责，不能指定负责人")
+				}
+				var role string
+				err := tx.QueryRowContext(ctx, `SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2`,
+					pr.ID, *n.OwnerID).Scan(&role)
+				if errors.Is(err, sql.ErrNoRows) || (err == nil && role != RoleHandler) {
+					return badRequest("节点负责人必须是这个项目里的 BH（业务经办）")
+				}
+				if err != nil {
+					return err
 				}
 			}
 		}
@@ -503,9 +540,9 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 			}
 			return keys
 		}())
-		reasons, plans, impls, assignees, dues := 0, 0, 0, 0, 0
+		reasons, plans, impls, assignees, dues, owners := 0, 0, 0, 0, 0, 0
 		for _, n := range body.Nodes {
-			if err := saveNodeTx(ctx, tx, pr.ID, n.Line, n.Key, n.Reason, n.Plan, n.Impl, n.AssigneeID, n.DueDate, a.ID); err != nil {
+			if err := saveNodeTx(ctx, tx, pr.ID, n.Line, n.Key, n.Reason, n.Plan, n.Impl, n.AssigneeID, n.DueDate, n.OwnerID, a.ID, pr.ledger()); err != nil {
 				return err
 			}
 			if n.Reason != nil {
@@ -522,6 +559,9 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 			}
 			if n.DueDate != nil {
 				dues++
+			}
+			if n.OwnerID != nil {
+				owners++
 			}
 			after := deref(n.AssigneeID)
 			if after != "" && after != merged[n.Key].AssigneeID && after != a.ID {
@@ -554,7 +594,10 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 			changed = append(changed, "节点交由 ×"+itoa(assignees))
 		}
 		if dues > 0 {
-			changed = append(changed, "节点截止日 ×"+itoa(dues))
+			changed = append(changed, "节点结束日 ×"+itoa(dues))
+		}
+		if owners > 0 {
+			changed = append(changed, "节点负责人 ×"+itoa(owners))
 		}
 		if len(changed) == 0 {
 			return nil
@@ -594,7 +637,7 @@ func intakeNodeActionTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []P
 	}
 	diag := Diagnose(asIs)
 	known := map[string]bool{}
-	for _, line := range []string{LineOffline, LineMobile} {
+	for _, line := range []string{LineOffline, LineMobile, LineInterop} {
 		for _, ref := range diag.refs(line) {
 			known[ref.Key] = true
 		}
@@ -687,8 +730,14 @@ func (s *postgresStore) handleIntakeNodeTakeover(w http.ResponseWriter, r *http.
 		if strings.TrimSpace(pl.Reason) != "" {
 			return badRequest("「" + name + "」的原因已经写了，不能收回；可以直接确认")
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE intake_node_plans SET assignee_id = '', assigned_at = NULL, due_date = NULL, updated_by = $3, updated_at = now()
-			WHERE project_id = $1 AND node_key = $2`, pr.ID, body.Key, a.ID); err != nil {
+		// 台账模式的结束日是实施方案的一部分:收回交由不清它(存量模式照旧连截止日一起清)
+		takeoverSQL := `UPDATE intake_node_plans SET assignee_id = '', assigned_at = NULL, due_date = NULL, updated_by = $3, updated_at = now()
+			WHERE project_id = $1 AND node_key = $2`
+		if pr.ledger() {
+			takeoverSQL = `UPDATE intake_node_plans SET assignee_id = '', assigned_at = NULL, updated_by = $3, updated_at = now()
+				WHERE project_id = $1 AND node_key = $2`
+		}
+		if _, err := tx.ExecContext(ctx, takeoverSQL, pr.ID, body.Key, a.ID); err != nil {
 			return err
 		}
 		var who string

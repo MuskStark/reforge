@@ -153,6 +153,7 @@ func travelPayload(name string) map[string]any {
 func TestIntakeDiagnosisThroughAPI(t *testing.T) {
 	e := newTestEnv(t)
 	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+	e.useLegacyTemplates(admin) // 存量七阶段口径的承接诊断与缺项清单(台账模式的缺项另见 ledger_e2e_test.go)
 	if code, _ := e.req(admin, "POST", "/api/processes", travelPayload("员工差旅报销流程")); code != 201 {
 		t.Fatalf("提交流程期望 201,得到 %d", code)
 	}

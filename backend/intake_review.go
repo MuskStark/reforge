@@ -645,6 +645,9 @@ func (s *postgresStore) handleIntakeFinal(w http.ResponseWriter, r *http.Request
 		if !c.finalReview() {
 			return noPermission()
 		}
+		if pr.ledger() {
+			return badRequest("台账模式的项目没有 PMO 终审：分析提交后由 CTO 评估（需要时），通过即进入推进中；最终确认走完成核准")
+		}
 		st, err := intakeContextTx(pr)
 		if err != nil {
 			return err
@@ -787,6 +790,10 @@ func phaseLabel(phase string) string {
 		return "CTO 评估中"
 	case PhaseFinal:
 		return "待 PMO 终审"
+	case PhaseRunning:
+		return "推进中"
+	case PhaseConfirm:
+		return "待 PMO 确认"
 	case PhaseDone:
 		return "承接完成"
 	}

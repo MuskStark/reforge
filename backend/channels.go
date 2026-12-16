@@ -81,6 +81,12 @@ var notifyKindCatalog = []struct {
 	{"cto_support_requested", "申请 CTO 协助"},
 	{"cto_support_joined", "CTO 加入协助"},
 	{"intake_line_assigned", "推进线指定负责人"},
+	{"ledger_running", "台账项目进入推进中"},
+	{"ledger_confirm_pending", "全部节点处理完,待 PMO 最终确认"},
+	{"node_state_changed", "节点台账状态变更"},
+	{"node_due_soon", "节点临期提醒"},
+	{"node_overdue", "节点逾期提醒"},
+	{"node_owner_changed", "节点负责人变更"},
 	{"overdue", "逾期提醒"},
 	{"update_due", "简报到期"},
 	{"health", "健康度变化"},
@@ -98,10 +104,12 @@ var notifyKindCatalog = []struct {
 var defaultChannelKinds = []string{
 	"project_created", "review_submitted", "review_approved", "review_rejected", "review_aging",
 	"overdue", "stage_rewound", "stage_skipped", "project_status", "intake_final_passed", "intake_final_returned",
+	"ledger_running", "ledger_confirm_pending", "node_overdue",
 }
 
-// recurringNotifyKinds 按天重复提醒的类型:站内通知的幂等键带日期,外部渠道同样每天只提醒一次
-var recurringNotifyKinds = []string{"overdue", "review_aging", "update_due", "intake_final_aging"}
+// recurringNotifyKinds 按天重复提醒的类型:站内通知的幂等键带日期,外部渠道同样每天只提醒一次。
+// 节点逾期提醒的二、三级每天一次(node_due_soon 与一级是进入时一次,不在其中)
+var recurringNotifyKinds = []string{"overdue", "review_aging", "update_due", "intake_final_aging", "node_overdue"}
 
 const (
 	maxChannelAttempts = 6

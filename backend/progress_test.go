@@ -374,17 +374,21 @@ func TestProgressBriefAndFilter(t *testing.T) {
 		t.Fatalf("waitDays 应取在等单元里的最大天数: %d", b.WaitDays)
 	}
 
-	// 筛选:attention = stall + late + block
+	// 筛选:attention = stall + late + block;ledger_overdue 看台账摘要
+	over := &LedgerSummary{Overdue2: 1}
+	clean := &LedgerSummary{Total: 3, Done: 3}
 	for _, x := range []struct {
 		state string
 		want  string
+		lg    *LedgerSummary
 		ok    bool
 	}{
-		{"late", "late", true}, {"late", "attention", true}, {"block", "attention", true}, {"stall", "attention", true},
-		{"wait", "attention", false}, {"ok", "attention", false},
-		{"wait", "wait", true}, {"ok", "ok", true}, {"late", "ok", false}, {"stall", "stall", true},
+		{"late", "late", nil, true}, {"late", "attention", nil, true}, {"block", "attention", nil, true}, {"stall", "attention", nil, true},
+		{"wait", "attention", nil, false}, {"ok", "attention", nil, false},
+		{"wait", "wait", nil, true}, {"ok", "ok", nil, true}, {"late", "ok", nil, false}, {"stall", "stall", nil, true},
+		{"ok", "ledger_overdue", over, true}, {"ok", "ledger_overdue", clean, false}, {"ok", "ledger_overdue", nil, false},
 	} {
-		if progressFilterMatch(x.state, x.want) != x.ok {
+		if progressFilterMatch(x.state, x.want, x.lg) != x.ok {
 			t.Fatalf("筛选 %s=%s 应为 %v", x.want, x.state, x.ok)
 		}
 	}

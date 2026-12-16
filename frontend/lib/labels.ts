@@ -16,6 +16,7 @@ import type {
   StageView,
   Verdict,
 } from "@/lib/types";
+import { ledgerConfirming, ledgerOf } from "@/lib/ledger-view";
 import { cn } from "@/lib/utils";
 
 /* 流程项目的文案与配色:语义色沿用设计系统(蓝=线上、绿=线下/正常、琥珀=会签/提醒、靛蓝=依赖/评审、红=逾期/驳回) */
@@ -178,6 +179,9 @@ export function laneOf(p: ProjectView): Lane {
   if (p.status !== "active") return LANES[5];
   const stages = p.stages;
   const cur = stages[p.currentStage - 1];
+  // 台账模式已进入推进中的(progress.ledger 存在):没有阶段轨,推进以节点为单位——
+  // 推进中归「改造实施」,全部节点处理完等 PMO 最终确认归「验收」;还在分析的走下面原有判定
+  if (ledgerOf(p)) return ledgerConfirming(p) ? LANES[3] : LANES[2];
   // 分析立项这一步分两种:还没指派 PM 的在「待立项」;PMO 指派了 PM 就算正式立项,归到「需求与方案」接着推进
   if (cur?.key === "intake") return p.hasPm ? LANES[1] : LANES[0];
   const byKey = LANES.find((l) => l.key === LANE_OF_KEY[cur?.key ?? ""]);
@@ -332,7 +336,7 @@ export const DIAGNOSIS_LABEL: Record<IntakeLineKey, string> = {
   mobile: "无法实现移动端节点", // 紧凑处(工作台、列表行)用简称「无法移动端」
 };
 
-/** 承接环节的名字;短名用在生命周期轨上 */
+/** 承接环节的名字;短名用在生命周期轨上。running / confirm 是台账模式的两个环节 */
 export const INTAKE_PHASE: Record<IntakePhase, { label: string; short: string }> = {
   triage: { label: "待 PMO 初级分析", short: "PMO 初级分析" },
   assign: { label: "待指派 PM", short: "指派 PM 承接" },
@@ -340,6 +344,8 @@ export const INTAKE_PHASE: Record<IntakePhase, { label: string; short: string }>
   assess: { label: "技术可行性评估中", short: "技术可行性评估" },
   final: { label: "待 PMO 终审", short: "PMO 终审" },
   done: { label: "承接完成", short: "PMO 终审" },
+  running: { label: "推进中", short: "推进中" },
+  confirm: { label: "待 PMO 确认", short: "PMO 最终确认" },
 };
 
 export const PLAN_STATUS_LABEL: Record<PlanStatus, string> = {
@@ -441,4 +447,60 @@ export function isPastDay(iso?: string | null): boolean {
   const end = new Date(iso + "T23:59:59").getTime();
   if (Number.isNaN(end)) return false;
   return end < Date.now();
+}
+
+/* ---- 节点台账(2026-12-16 流程重设计) ----
+   状态与等级的中文与 backend/ledger.go 的 nodeStateLabels / nodeGradeLabel 同一份,改一处要同步另一处。 */
+
+/** 台账节点状态的中文名(接口另带 stateLabel,这里是前端兜底与抽屉状态串用) */
+export const LEDGER_STATE_LABEL: Record<string, string> = {
+  pending_start: "待启动",
+  running: "推进中",
+  resolved: "已解决待确认",
+  closed: "已关闭",
+  pending_dev: "待开发",
+  developing: "开发中",
+  handed_test: "已移交测试",
+  testing: "测试中",
+  ready_online: "测试通过待上线",
+  online: "已上线",
+  paused_online: "暂不上线",
+};
+
+/** 结束日分级的中文名(系统算好,前端只显示) */
+export const LEDGER_GRADE_LABEL: Record<string, string> = {
+  normal: "正常",
+  due_soon: "临期",
+  overdue_1: "逾期一级",
+  overdue_2: "逾期二级",
+  overdue_3: "逾期三级",
+  not_started: "未开始",
+  none: "不计时",
+};
+
+/** 分级的说明:图例与悬停用(按默认阈值 7/3/6/7 写;后台改阈值后以实际分级为准) */
+export const LEDGER_GRADE_HINT: Record<string, string> = {
+  normal: "剩 7 天以上",
+  due_soon: "剩 0–6 天",
+  overdue_1: "逾期 1–3 天",
+  overdue_2: "逾期 4–6 天",
+  overdue_3: "逾期 7 天以上",
+};
+
+/** 状态的徽章配色:蓝 = 在办,绿 = 已关闭 / 已上线,灰 = 未开始 / 暂不上线,琥珀 = 等 PM 确认 */
+export function ledgerStateClass(state: string): string {
+  switch (state) {
+    case "closed":
+    case "online":
+      return "badge badge-ok";
+    case "resolved":
+    case "handed_test":
+      return "badge badge-amber";
+    case "pending_start":
+    case "pending_dev":
+    case "paused_online":
+      return "badge badge-plain";
+    default:
+      return "badge badge-blue";
+  }
 }
