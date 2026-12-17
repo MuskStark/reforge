@@ -3,7 +3,7 @@ import { Bell, LayoutGrid, ListChecks, Presentation, Send, Server, Users, Waypoi
 
 /**
  * 应用外壳的一级导航。这两组就是全部入口:
- *   工作空间 —— 工作台 / 流程项目 / 通知 / 数据大屏(所有登录用户)
+ *   工作空间 —— 工作台 / 流程项目 / 通知 / 数据大屏(数据大屏只给看全局的人,见 seesAllProjects)
  *   系统管理 —— 管理后台的五个分区(仅管理员),每个分区一条地址
  * 本文件不带 "use client":路由页(服务端组件)也要读这里的数据。
  */
@@ -27,6 +27,12 @@ export interface ShellNavItem {
   /** 手机底部 Tab 栏里的短名(放不下全称时用) */
   short?: string;
   icon: LucideIcon;
+}
+
+/** 谁看得到全部项目:管理员、PMO 岗位、CTO 岗位。PM / BH / TH 只看自己参与的与自己提交的,纯提交人只看自己提交的
+ *  (与服务端 visibility.go 同一口径)。监控大屏、进度总览这类全局视图只有这些人能进 */
+export function seesAllProjects(me: { role: string; jobRole?: string } | null | undefined): boolean {
+  return !!me && (me.role === "admin" || me.jobRole === "cto" || me.jobRole === "viewer");
 }
 
 export const WORK_NAV: ShellNavItem[] = [

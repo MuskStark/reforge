@@ -85,22 +85,17 @@ func (s *postgresStore) handleExportProjectsCSV(w http.ResponseWriter, r *http.R
 			writeError(w, http.StatusBadRequest, "请选择要导出的项目")
 			return
 		}
-		where, args, order = `WHERE pr.id = ANY($1)`, []any{body.IDs}, body.IDs
+		where, args, order = `pr.id = ANY($1)`, []any{body.IDs}, body.IDs
 	} else if st := strings.TrimSpace(r.URL.Query().Get("status")); st != "" {
 		if _, known := projStatusLabel[st]; !known {
 			writeError(w, http.StatusBadRequest, "项目状态取值不合法")
 			return
 		}
-		where, args = `WHERE pr.status = $1`, []any{st}
+		where, args = `pr.status = $1`, []any{st}
 	}
-	// 导出范围与查看范围一致:无岗位的纯提交人只能导出自己提交的项目
-	if a.isJobless() {
-		if where == "" {
-			where, args = `WHERE pr.created_by = $1`, []any{a.ID}
-		} else {
-			where += fmt.Sprintf(" AND pr.created_by = $%d", len(args)+1)
-			args = append(args, a.ID)
-		}
+	// 导出范围与查看范围一致(2026-12-17 起按岗位分可见性,见 visibility.go):按 ids 导出时也只出看得到的项目
+	if cond, cargs := restrictToVisible(a, where, args); cond != "" {
+		where, args = "WHERE "+cond, cargs
 	}
 	projects, err := listProjects(r.Context(), s.db, where, args...)
 	if err != nil {

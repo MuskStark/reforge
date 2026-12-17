@@ -22,7 +22,7 @@ import { Avatar } from "@/components/projects/stage-rail";
 import { authFetch, clearSession, getToken, getUser, type SessionUser } from "@/lib/auth";
 import { JOB_ROLE_LABEL } from "@/lib/labels";
 import { latestReleaseNote, markReleaseSeen, recentReleaseNotes } from "@/lib/release-notes";
-import { ADMIN_NAV, WORK_NAV, cachedTodoCount, cachedUnreadCount, saveTodoCount, saveUnreadCount, type ShellNavItem, type ShellSection } from "@/lib/shell-nav";
+import { ADMIN_NAV, WORK_NAV, cachedTodoCount, seesAllProjects, cachedUnreadCount, saveTodoCount, saveUnreadCount, type ShellNavItem, type ShellSection } from "@/lib/shell-nav";
 import { computeWorkbench } from "@/lib/workbench";
 import type { PendingReview, ProjectView, WorkItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -325,7 +325,8 @@ export function AppShell({
   const name = me.displayName || me.username;
   const roleLabel = me.role === "admin" ? "管理员" : me.jobRole ? JOB_ROLE_LABEL[me.jobRole] : "无岗位";
   // 无岗位的纯提交人:不看全局大屏(侧栏与移动 Tab 共用这组导航)
-  const workNav = me.role !== "admin" && !me.jobRole ? WORK_NAV.filter((i) => i.id !== "monitor") : WORK_NAV;
+  // 数据大屏是全局视图:只给看全局的人(管理员 / PMO / CTO),其余岗位的导航里不出现
+  const workNav = seesAllProjects(me) ? WORK_NAV : WORK_NAV.filter((i) => i.id !== "monitor");
 
   const sidebar = (
     <aside className="app-sidebar">

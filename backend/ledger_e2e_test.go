@@ -240,7 +240,7 @@ func TestLedgerMainFlow(t *testing.T) {
 	// ---- 状态串:权限与迁移 ----
 	stURL := base + "/ledger/state"
 	// 无关的人不能动;每次改状态必填说明;非法迁移被拒
-	e.fail(out, "POST", stURL, map[string]any{"line": LineOffline, "key": offKey, "to": NodeStateRunning, "note": "x"}, 403, "权限")
+	e.fail(out, "POST", stURL, map[string]any{"line": LineOffline, "key": offKey, "to": NodeStateRunning, "note": "x"}, 404, "项目不存在") // 项目外的人看不到这个项目
 	e.fail(bh, "POST", stURL, map[string]any{"line": LineOffline, "key": offKey, "to": NodeStateRunning, "note": ""}, 400, "写一句说明")
 	e.fail(bh, "POST", stURL, map[string]any{"line": LineOffline, "key": offKey, "to": NodeStateClosed, "note": "跳步"}, 400, "不能从")
 	e.fail(pm, "POST", stURL, map[string]any{"line": LineOffline, "key": "m:99:nope", "to": NodeStateRunning, "note": "x"}, 404, "没有这个节点")

@@ -52,10 +52,15 @@ func TestJoblessSubmitter(t *testing.T) {
 	e.fail(plain, "GET", "/api/overview", nil, 403, "大屏")
 	e.fail(plain, "GET", "/api/users", nil, 403, "用户目录")
 
-	// ---- 对照:有岗位用户与管理员不受限 ----
-	if _, p := e.list(bh, "/api/projects"); len(p) != 2 {
-		t.Fatalf("有岗位用户应看到全部 2 条: %+v", p)
+	// ---- 对照:管理员不受限;有岗位但不在项目里的 BH 也只看得到自己参与或提交的(2026-12-17 起按岗位分) ----
+	// 这位 BH 自己提交过一条「经办提交的流程」:看得到自己提交的,看不到别人提交的
+	if _, p := e.list(bh, "/api/projects"); len(p) != 1 || dig(p[0], "name") != "经办提交的流程" {
+		t.Fatalf("不在项目里的 BH 应只看到自己提交的那一条: %+v", p)
 	}
+	if _, p := e.list(bh, "/api/admin/processes"); len(p) != 1 || dig(p[0], "name") != "经办提交的流程" {
+		t.Fatalf("不在项目里的 BH 走后台地址也应只看到自己提交的那一条: %+v", p)
+	}
+	e.fail(bh, "GET", "/api/overview", nil, 403, "仅对")
 	if _, p := e.list(admin, "/api/projects"); len(p) != 2 {
 		t.Fatalf("管理员(jobRole 亦为空)应看到全部 2 条: %+v", p)
 	}
@@ -72,8 +77,8 @@ func TestJoblessSubmitter(t *testing.T) {
 	})
 	e.must(plain, "PUT", "/api/admin/processes/"+minePID+"?via=form", edited)
 	got(t, e.intake(admin, mine), "asIs", "steps", float64(7))
-	// 别人的流程改不了
-	e.fail(plain, "PUT", "/api/admin/processes/"+processIDByName(e, admin, "经办提交的流程")+"?via=form", processPayload("经办提交的流程"), 403, "修改")
+	// 别人的流程既看不到也改不了(与不存在同一个答案)
+	e.fail(plain, "PUT", "/api/admin/processes/"+processIDByName(e, admin, "经办提交的流程")+"?via=form", processPayload("经办提交的流程"), 404, "项目不存在")
 
 	// ---- PMO 完成初级分析后,改单窗口关闭 ----
 	e.must(pmo, "PUT", "/api/projects/"+mine+"/intake/triage", map[string]any{

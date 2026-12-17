@@ -32,8 +32,8 @@ func registerAdminRoutes(mux *http.ServeMux, st *postgresStore) {
 			list []*Process
 			err  error
 		)
-		if a.isJobless() {
-			list, err = st.ListForSubmitter(a.ID)
+		if !a.seesAllProjects() {
+			list, err = st.ListVisibleTo(a.ID)
 		} else {
 			list, err = st.List()
 		}

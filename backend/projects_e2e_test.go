@@ -312,7 +312,7 @@ func TestProjectLifecycle(t *testing.T) {
 	_, pm2ID := e.createUser(admin, "林悦", RolePM)
 	h1, h1ID := e.createUser(admin, "王经办", RoleHandler)
 	h2, h2ID := e.createUser(admin, "赵经办", RoleHandler)
-	other, _ := e.createUser(admin, "路人甲", RoleHandler) // 无关的普通成员:岗位不是 PMO,也没被加进项目
+	other, otherID := e.createUser(admin, "路人甲", RoleHandler) // 无关的普通成员:岗位不是 PMO,也没被加进项目(但提交过需求)
 
 	// 未登录一律 401
 	e.fail("", "GET", "/api/projects", nil, 401, "未登录")
@@ -358,13 +358,21 @@ func TestProjectLifecycle(t *testing.T) {
 
 	// ---- 权限边界 ----
 	e.fail(other, "PUT", "/api/projects/"+pid+"/members", map[string]any{"userId": pmID, "role": "pm", "action": "add"}, 403, "权限")
-	e.fail(h1, "PUT", "/api/projects/"+pid+"/members", map[string]any{"userId": pmID, "role": "pm", "action": "add"}, 403, "权限")
-	e.fail(pm, "POST", "/api/projects/"+pid+"/reviews", map[string]any{"summary": "x"}, 403, "权限")
-	e.fail(pm, "PATCH", "/api/projects/"+pid, map[string]any{"value": "高"}, 403, "权限")
-	// 初级分析只有 PMO 与管理员能做
-	for _, who := range []string{other, h1, pm, cto} {
-		e.fail(who, "PUT", "/api/projects/"+pid+"/intake/triage", map[string]any{"value": "高", "done": true}, 403, "权限")
+	e.fail(h1, "PUT", "/api/projects/"+pid+"/members", map[string]any{"userId": pmID, "role": "pm", "action": "add"}, 404, "项目不存在") // h1 这时还不是成员,看不到这个项目
+	// pm / other / h1 这时都不是成员:项目对他们不可见(2026-12-17 起按岗位分可见范围)
+	// other 是这条需求的提交人:看得到项目但没有推进权(403);h1 / pm 看不到(404)
+	e.fail(other, "POST", "/api/projects/"+pid+"/reviews", map[string]any{"summary": "x"}, 403, "权限")
+	e.fail(other, "PATCH", "/api/projects/"+pid, map[string]any{"value": "高"}, 403, "权限")
+	for _, who := range []string{h1, pm} {
+		e.fail(who, "POST", "/api/projects/"+pid+"/reviews", map[string]any{"summary": "x"}, 404, "项目不存在")
+		e.fail(who, "PATCH", "/api/projects/"+pid, map[string]any{"value": "高"}, 404, "项目不存在")
 	}
+	// 初级分析只有 PMO 与管理员能做:看得到项目的 CTO 是 403,看不到的直接 404
+	e.fail(other, "PUT", "/api/projects/"+pid+"/intake/triage", map[string]any{"value": "高", "done": true}, 403, "权限")
+	for _, who := range []string{h1, pm} {
+		e.fail(who, "PUT", "/api/projects/"+pid+"/intake/triage", map[string]any{"value": "高", "done": true}, 404, "项目不存在")
+	}
+	e.fail(cto, "PUT", "/api/projects/"+pid+"/intake/triage", map[string]any{"value": "高", "done": true}, 403, "权限")
 
 	// ---- PMO 初级分析:要先完成分析,才能指派 PM ----
 	e.fail(pmo, "PUT", "/api/projects/"+pid+"/members", map[string]any{"userId": pmID, "role": "pm", "action": "add"}, 400, "初级分析")
@@ -798,8 +806,8 @@ func TestProjectLifecycle(t *testing.T) {
 	e.must(cto, "POST", "/api/notifications/read", map[string]any{"all": true})
 	got(t, e.must(cto, "GET", "/api/notifications", nil), "unread", float64(0))
 
-	// 组合视图
-	ov := e.must(pm, "GET", "/api/overview", nil)
+	// 组合视图(全局视图只有管理员 / PMO / CTO 能看,2026-12-17 起)
+	ov := e.must(admin, "GET", "/api/overview", nil)
 	got(t, ov, "collected", float64(2))
 	got(t, ov, "done", float64(1))
 	got(t, ov, "pendingReviews", float64(1))
@@ -813,8 +821,18 @@ func TestProjectLifecycle(t *testing.T) {
 	if _, mine := e.list(pm, "/api/projects?view=mine"); len(mine) != 2 {
 		t.Fatalf("项目经理应参与 2 个项目,得到 %d", len(mine))
 	}
-	if _, mine := e.list(other, "/api/projects?view=mine"); len(mine) != 0 {
-		t.Fatalf("未参与任何项目的人不应看到项目,得到 %d", len(mine))
+	// other 不是任何项目的成员,但是提交人:受限账号看到的就是「自己参与的 + 自己提交的」,带不带 view=mine 都一样
+	_, mineOther := e.list(other, "/api/projects?view=mine")
+	_, allOther := e.list(other, "/api/projects")
+	if len(mineOther) != len(allOther) {
+		t.Fatalf("提交人视角「我参与的」应与默认清单一致: %d vs %d", len(mineOther), len(allOther))
+	}
+	for _, raw := range mineOther {
+		for _, m := range dig(raw, "members").([]any) {
+			if dig(m, "userId") == otherID {
+				t.Fatalf("other 不是成员,清单里却把自己列成了成员: %+v", raw)
+			}
+		}
 	}
 	if _, p := e.list(cto, "/api/projects?pending=cto"); len(p) != 1 {
 		t.Fatalf("CTO 应看到 1 个待自己评审的项目,得到 %d", len(p))

@@ -20,7 +20,7 @@ import (
 // store 流程存储接口（JSON 文件 / PostgreSQL 两种实现共用）
 type store interface {
 	List() ([]*Process, error)
-	ListForSubmitter(userID string) ([]*Process, error)
+	ListVisibleTo(userID string) ([]*Process, error)
 	Get(id string) (*Process, error)
 	Create(p *Process) (*Process, error)
 	Delete(id string) (bool, error)
@@ -238,10 +238,10 @@ func (s *postgresStore) List() ([]*Process, error) {
 	return s.listProcesses("")
 }
 
-// ListForSubmitter 提交人视角的流程列表:只返回这个人提交过(自动立项归属到他)的流程。
-// 无岗位用户只见自己的提交,走这里
-func (s *postgresStore) ListForSubmitter(userID string) ([]*Process, error) {
-	return s.listProcesses("WHERE EXISTS (SELECT 1 FROM projects pr WHERE pr.process_id = p.id AND pr.created_by = $1)", userID)
+// ListVisibleTo 受限账号(PM / BH / TH / 纯提交人)的流程清单:只返回他看得到对应项目的流程——
+// 自己提交的,或自己是项目成员的(与 visibleProjectCond 同一口径,见 visibility.go)
+func (s *postgresStore) ListVisibleTo(userID string) ([]*Process, error) {
+	return s.listProcesses("WHERE EXISTS (SELECT 1 FROM projects pr WHERE pr.process_id = p.id AND ("+visibleProjectCond("$1")+"))", userID)
 }
 
 func (s *postgresStore) listProcesses(where string, args ...any) ([]*Process, error) {

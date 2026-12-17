@@ -12,8 +12,9 @@ import (
 
 const defaultAddr = "127.0.0.1:8080"
 
-// newMux 注册全部路由。main 与端到端测试共用,保证测试走的是真实路由表。
-func newMux(st *postgresStore) *http.ServeMux {
+// newMux 注册全部路由,并在最外面包一层数据可见性的门(guardVisibility)。
+// main 与端到端测试共用,保证测试走的是真实路由表与同一道门。
+func newMux(st *postgresStore) http.Handler {
 	mux := http.NewServeMux()
 	registerAdminRoutes(mux, st)
 	registerDefinitionRoutes(mux, st)
@@ -57,8 +58,8 @@ func newMux(st *postgresStore) *http.ServeMux {
 			list []*Process
 			err  error
 		)
-		if a.isJobless() {
-			list, err = st.ListForSubmitter(a.ID)
+		if !a.seesAllProjects() {
+			list, err = st.ListVisibleTo(a.ID)
 		} else {
 			list, err = st.List()
 		}
@@ -158,7 +159,8 @@ func newMux(st *postgresStore) *http.ServeMux {
 	// S0 修复:公开删除 → 管理员(此前无鉴权,任何人都可删任意流程)。旧地址,与后台那条共用同一个处理函数
 	mux.HandleFunc("DELETE /api/processes/{id}", handleAdminDeleteProcess(st))
 
-	return mux
+	// 数据可见性:按项目 / 流程定义的任何请求,先在这里判一次(见 visibility.go)
+	return guardVisibility(http.Handler(mux), st)
 }
 
 func main() {

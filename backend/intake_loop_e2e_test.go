@@ -70,7 +70,7 @@ func TestIntakeLoop(t *testing.T) {
 	}
 
 	// ---- 方案由谁可以改:PM / CTO / 管理员能改全部;被交由的经办只能改自己节点的原因 ----
-	e.fail(outsider, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": nodeKey("0", "0"), "line": LineOffline, "reason": "x"}}}, 403, "权限")
+	e.fail(outsider, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": nodeKey("0", "0"), "line": LineOffline, "reason": "x"}}}, 404, "项目不存在") // 项目外的人看不到这个项目
 	e.fail(h1, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": nodeKey("0", "0"), "line": LineOffline, "reason": "x"}}}, 403, "权限")
 	e.fail(h1, "PUT", sol, map[string]any{"summary": "x"}, 403, "权限")
 	// 「交由」的对象必须是项目的参与成员
@@ -251,9 +251,10 @@ func TestIntakeLoop(t *testing.T) {
 	got(t, v, "can", "triage", false)
 	got(t, v, "analyses", "2", "conclusion", "银企直连当日回写") // 三处衔接结论都留在这轮评审里
 	got(t, e.intake(admin, pid), "can", "final", true)   // 管理员兜底
-	for _, who := range []string{pm1, cto1, h1, outsider} {
+	for _, who := range []string{pm1, cto1, h1} {
 		got(t, e.intake(who, pid), "can", "final", false)
 	}
+	e.fail(outsider, "GET", "/api/projects/"+pid+"/intake", nil, 404, "项目不存在") // 项目外的人看不到这个项目
 	for _, who := range []string{pmo, admin} {
 		if !hasKind(e.must(who, "GET", "/api/notifications", nil)["list"], "intake_final_pending") {
 			t.Fatalf("%s 应收到终审待办", who)
@@ -291,9 +292,10 @@ func TestIntakeLoop(t *testing.T) {
 	}
 
 	// ---- PMO 终审:退回整改 ----
-	for _, who := range []string{pm1, cto1, h1, outsider} {
+	for _, who := range []string{pm1, cto1, h1} {
 		e.fail(who, "POST", fin, map[string]any{"decision": FinalPassed}, 403, "权限")
 	}
+	e.fail(outsider, "POST", fin, map[string]any{"decision": FinalPassed}, 404, "项目不存在") // 项目外的人看不到这个项目
 	e.fail(pmo, "POST", fin, map[string]any{"decision": "ok"}, 400, "不合法")
 	e.fail(pmo, "POST", fin, map[string]any{"decision": FinalReturned}, 400, "退回整改必须写明")
 	e.fail(pmo, "POST", fin, map[string]any{"decision": FinalPassedNotes}, 400, "有保留通过必须写明")
@@ -612,9 +614,9 @@ func TestIntakeLeadAndReassignment(t *testing.T) {
 	if !sawLast {
 		t.Fatalf("移除最后一名 PM 应在时间线里注明项目回到待指派: %+v", events)
 	}
-	// 没有 PM 时没人能改方案:已经不是 PM 的人没有修改权
-	got(t, e.intake(pm1, pid), "can", "edit", false)
-	e.fail(pm1, "PUT", "/api/projects/"+pid+"/intake/solution", map[string]any{"summary": "x"}, 403, "权限")
+	// 没有 PM 时没人能改方案:已经不是 PM 的人既看不到这个项目,更没有修改权
+	e.fail(pm1, "GET", "/api/projects/"+pid+"/intake", nil, 404, "项目不存在")
+	e.fail(pm1, "PUT", "/api/projects/"+pid+"/intake/solution", map[string]any{"summary": "x"}, 404, "项目不存在")
 
 	// 重新指派:阶段重新启动;之前写下的方案还在
 	proj = members(map[string]any{"userId": pm1ID, "role": RolePM, "action": "add"})
@@ -884,7 +886,7 @@ func TestIntakePlanAndNotes(t *testing.T) {
 		many = append(many, "第"+itoa(i+1)+"条")
 	}
 	e.fail(pm, "PUT", sol, map[string]any{"summaryItems": many}, 400, "线上化方案一次最多 30 条")
-	e.fail(out, "PUT", sol, map[string]any{"summaryItems": []string{"越权的一条"}}, 403, "权限")
+	e.fail(out, "PUT", sol, map[string]any{"summaryItems": []string{"越权的一条"}}, 404, "项目不存在") // 项目外的人看不到这个项目
 
 	// 全空白条目等于没写:summary 清空,缺项里也不再提示(补充说明可选)
 	e.must(pm, "PUT", sol, map[string]any{"summaryItems": []string{"", " "}})
@@ -920,7 +922,7 @@ func TestIntakePlanAndNotes(t *testing.T) {
 	e.must(pm, "PUT", base+"/members", map[string]any{"userId": ownerID, "role": RoleHandler, "action": "add"})
 	e.must(pm, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": offKey, "line": LineOffline, "assigneeId": bhID}}})
 	e.fail(bh, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": offKey, "line": LineOffline, "plan": "越权的方案"}}}, 403, "权限")
-	e.fail(out, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": offKey, "line": LineOffline, "plan": "越权的方案"}}}, 403, "权限")
+	e.fail(out, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": offKey, "line": LineOffline, "plan": "越权的方案"}}}, 404, "项目不存在") // 项目外的人看不到这个项目
 	v = e.must(bh, "PUT", sol, map[string]any{"nodes": []map[string]any{{"key": offKey, "line": LineOffline, "reason": "行政部要求纸质留底"}}})
 	got(t, v, "lines", "0", "nodes", "0", "reason", "行政部要求纸质留底")
 	e.must(pm, "PUT", sol, map[string]any{"lines": []map[string]any{{"key": LineOffline, "ownerId": ownerID}}})

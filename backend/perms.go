@@ -24,8 +24,9 @@ func (a *actor) isPMO() bool   { return a.JobRole == RoleViewer }
 // 其 jobRole 可能为空但拥有全局可见性)。各读取端点按此收口。
 func (a *actor) isJobless() bool { return a.JobRole == RoleNone && !a.isAdmin() }
 
-// joblessSees 无岗位的纯提交人能否看到这个项目:只有自己提交的;有岗位或管理员一律可见。
-// 各项目级读取端点(详情/时间线/承接/导出)在返回前统一过这道闸
+// joblessSees 无岗位的纯提交人能否看到这个项目:只有自己提交的。
+// 这是早先只限制纯提交人时留下的窄口径;现在真正的可见性规则在 visibility.go(按岗位分,PM / BH / TH
+// 只看自己参与的),由 guardVisibility 在路由入口统一拦,这里保留给仍调用它的几处读取端点做二次确认
 func joblessSees(a *actor, pr *Project) bool {
 	return !a.isJobless() || pr.CreatedBy == a.ID
 }

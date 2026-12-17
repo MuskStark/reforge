@@ -102,7 +102,7 @@ func TestProgressNodeLoop(t *testing.T) {
 	got(t, u, "title", "确认「发票粘贴与签字」的原因")
 	got(t, u, "action", "confirm")
 	// 确认的门槛:权限之外的状态要一一说清
-	e.fail(outsider, "POST", base+"/intake/nodes/confirm", map[string]any{"line": LineOffline, "key": nodeKey}, 403, "权限")
+	e.fail(outsider, "POST", base+"/intake/nodes/confirm", map[string]any{"line": LineOffline, "key": nodeKey}, 404, "项目不存在") // 项目外的人看不到这个项目
 	e.fail(bh, "POST", base+"/intake/nodes/confirm", map[string]any{"line": LineOffline, "key": nodeKey}, 403, "权限")
 	e.fail(pm, "POST", base+"/intake/nodes/confirm", map[string]any{"line": LineOffline, "key": "m:99:nope"}, 400, "诊断结果")
 	e.fail(pm, "POST", base+"/intake/nodes/confirm", map[string]any{"line": LineOffline, "key": otherKey}, 400, "还没写")
@@ -125,7 +125,7 @@ func TestProgressNodeLoop(t *testing.T) {
 	e.must(pm, "PUT", sol, map[string]any{"nodes": []map[string]any{
 		{"key": otherKey, "line": LineOffline, "assigneeId": bh2ID},
 	}})
-	e.fail(outsider, "POST", base+"/intake/nodes/takeover", map[string]any{"line": LineOffline, "key": otherKey}, 403, "权限")
+	e.fail(outsider, "POST", base+"/intake/nodes/takeover", map[string]any{"line": LineOffline, "key": otherKey}, 404, "项目不存在") // 项目外的人看不到这个项目
 	e.fail(pm, "POST", base+"/intake/nodes/takeover", map[string]any{"line": LineOffline, "key": nodeKey}, 400, "不能收回")
 	e.must(pm, "POST", base+"/intake/nodes/takeover", map[string]any{"line": LineOffline, "key": otherKey})
 	if !hasText(e.must(bh2, "GET", "/api/notifications", nil)["list"], "intake_node_taken_back", "收回去自己写了，你不用再写") {
@@ -154,7 +154,7 @@ func TestProgressNodeLoop(t *testing.T) {
 	// ---- 催一催:权限、去重、等 CTO 的不能单独催 ----
 	e.fail(pm, "POST", base+"/progress/remind", map[string]any{"key": ""}, 400, "缺少")
 	e.fail(pm, "POST", base+"/progress/remind", map[string]any{"key": "node:offline:zzz"}, 404, "没有这一项")
-	e.fail(outsider, "POST", base+"/progress/remind", map[string]any{"key": key}, 403, "权限")
+	e.fail(outsider, "POST", base+"/progress/remind", map[string]any{"key": key}, 404, "项目不存在") // 项目外的人看不到这个项目
 	e.fail(bh, "POST", base+"/progress/remind", map[string]any{"key": nodeUnitKey(LineOffline, otherKey)}, 403, "权限")
 
 	// 交出去还没写的(收回后的 otherKey 重新交给王经办):催一次来一条,再催不重复

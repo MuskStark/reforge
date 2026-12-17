@@ -628,6 +628,15 @@ CREATE TABLE process_drafts (
 | 完成被指派的工作项 | ✓ | ✓ | ✓ | ✓ | — | ✓ |
 | 评论、@提及 | ✓ | ✓ | ✓ | ✓ | — | ✓ |
 | 修改流程定义（To-Be 工作副本：表单与流程图） | ✓ | ✓ | ✓ | ✓ | ✓（2026-12-17 放开） | ✓ |
+
+**数据可见性（2026-12-17 用户要求；此前有岗位的人登录后能看到全部项目，被当成数据泄露）**：管理员、PMO 岗位、CTO 岗位看全部；
+PM / BH / TH 只看自己是成员的项目与自己提交的需求；无岗位的纯提交人只看自己提交的。实现分三层（`backend/visibility.go`）：
+① 列表与导出按 `visibleProjectCond` 过滤（`/api/projects`、`/api/projects/export.csv` 含按 ids 导出、`/api/processes`、`/api/admin/processes`）；
+② `guardVisibility` 挂在路由入口（`newMux` 最外层），按项目或流程定义的**任何读写**不在可见范围内一律 404「项目不存在」（不暴露存在性；
+固定路径 `/api/projects/export.csv` 除外）；
+③ 监控大屏与进度总览是全局视图，`/api/overview` 对非全局角色 403，前端导航与页面同步拦截（`frontend/lib/shell-nav.ts` 的 `seesAllProjects`）。
+各处理器里原有的 caps 校验照旧管「能做什么」；被移出项目后可见性与权限一起收回。端到端用例 `TestProjectVisibility`。
+
 | 需求承接（21 节）：初级分析 | — | — | — | — | ✓（指派第一位 PM 前） | ✓ |
 | 需求承接：三条推进线的原因 / 方案 / 节点状态 | ✓ | ✓ | 仅自己负责的那条 | 仅自己负责的那条 | — | ✓ |
 | 需求承接：更换推进线负责人、申请 CTO 协助 | ✓ | ✓ | — | — | — | ✓ |

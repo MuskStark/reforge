@@ -14,6 +14,7 @@ import { ProfileDialog } from "@/components/auth/profile-dialog";
 import { ReleaseNotesDialog } from "@/components/release-notes-dialog";
 import { Avatar } from "@/components/projects/stage-rail";
 import type { SessionUser } from "@/lib/auth";
+import { seesAllProjects } from "@/lib/shell-nav";
 import { JOB_ROLE_LABEL } from "@/lib/labels";
 import { latestReleaseNote, markReleaseSeen, recentReleaseNotes } from "@/lib/release-notes";
 import { cn } from "@/lib/utils";
@@ -76,7 +77,7 @@ function MeBody({ me }: { me: SessionUser }) {
   }, [router]);
   const roleLabel = me.role === "admin" ? "管理员" : me.jobRole ? JOB_ROLE_LABEL[me.jobRole] : "无岗位";
   // 无岗位的纯提交人看不到全局大屏
-  const showMonitor = me.role === "admin" || Boolean(me.jobRole);
+  const showMonitor = seesAllProjects(me); // 数据大屏是全局视图,只给看全局的人
 
   return (
     <>

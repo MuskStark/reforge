@@ -12,6 +12,7 @@ import Link from "next/link";
 import { Download, Route, Search, Users } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, authFetchBlob, saveBlob, type SessionUser } from "@/lib/auth";
+import { seesAllProjects } from "@/lib/shell-nav";
 import type { Overview, ProjectView, UserDir } from "@/lib/types";
 import { DIAGNOSIS_LABEL, INTAKE_LINES, LANES, PENDING_ON_LABEL, laneOf } from "@/lib/labels";
 import { inIntakeStage, intakeHref, poolDiagnosis } from "@/lib/intake";
@@ -56,13 +57,15 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
 
   // 无岗位的纯提交人:后端只回他自己提交的项目;用户目录与大屏接口对他关闭,不要去拉
   const jobless = me.role !== "admin" && !me.jobRole;
+  // 进度总览是全局视图:只给看全局的人(管理员 / PMO / CTO);其余岗位不拉总览数据、不给切换入口
+  const oversee = seesAllProjects(me);
 
   const load = useCallback(async () => {
     try {
       const [ps, us, ov] = await Promise.all([
         authFetch<ProjectView[]>("/api/projects", { cache: "no-store" }),
         jobless ? Promise.resolve([] as UserDir[]) : authFetch<UserDir[]>("/api/users", { cache: "no-store" }),
-        jobless ? Promise.resolve(null) : authFetch<Overview>("/api/overview", { cache: "no-store" }),
+        oversee ? authFetch<Overview>("/api/overview", { cache: "no-store" }) : Promise.resolve(null),
       ]);
       setProjects(ps);
       setUsers(us ?? []);
@@ -70,7 +73,7 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
     } catch {
       /* 会话失效由外壳处理 */
     }
-  }, [jobless]);
+  }, [jobless, oversee]);
 
   useEffect(() => {
     void load();
@@ -82,8 +85,9 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
     const v = q.get("scope");
     if (v === "mine" || v === "submitted") setScope(v);
     const w = q.get("view");
-    if (w === "overview" || w === "list" || w === "board") setView(w);
-  }, []);
+    // 进度总览只给看全局的人:其余岗位带着 ?view=overview 进来时落回看板
+    if (w === "list" || w === "board" || (w === "overview" && oversee)) setView(w);
+  }, [oversee]);
 
   // 视图写进地址,分享 / 刷新后还停在同一个视图
   const setViewPicked = (v: "board" | "list" | "overview") => {
@@ -362,7 +366,7 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
             [
               ["board", "看板"],
               ["list", "列表"],
-              ...(jobless ? [] : ([["overview", "进度总览"]] as const)),
+              ...(oversee ? ([["overview", "进度总览"]] as const) : []),
             ] as const
           ).map(([v, label]) => (
             <button key={v} type="button" onClick={() => setViewPicked(v)} className={view === v ? "on" : undefined}>
@@ -388,8 +392,8 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
             流程在前台提交后先进入「待立项」；PMO 指派 PM 后正式立项，开始推进。
           </p>
         </section>
-      ) : view === "overview" ? (
-        /* PMO 进度总览(设计稿屏 C):按逾期等级分四列的「要盯的节点」+ 各流程进度;登录即可看全部 */
+      ) : view === "overview" && oversee ? (
+        /* PMO 进度总览(设计稿屏 C):按逾期等级分四列的「要盯的节点」+ 各流程进度;只给看全局的人 */
         <LedgerOverview projects={projects} />
       ) : shown.length === 0 ? (
         <StateLine>没有符合条件的项目</StateLine>

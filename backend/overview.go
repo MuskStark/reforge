@@ -257,9 +257,10 @@ func (s *postgresStore) handleOverview(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// 大屏是全局统计,无岗位的纯提交人不可见(前端导航也已隐藏,这里兜底)
-	if a.isJobless() {
-		writeError(w, http.StatusForbidden, "数据大屏仅对有岗位的用户开放")
+	// 大屏 / 进度总览是全局视图,列出的是全部流程:只给看全局的人(管理员、PMO、CTO);
+	// 前端导航对其他人已隐藏,这里兜底(见 visibility.go)
+	if !a.seesAllProjects() {
+		writeError(w, http.StatusForbidden, "数据大屏与进度总览仅对管理员、PMO、CTO 开放")
 		return
 	}
 	ov, err := s.buildOverview(r.Context(), r.URL.Query().Get("full") == "1")

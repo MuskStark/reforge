@@ -21,6 +21,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Maximize2, Minimize2 } from "lucide-react";
 import { authFetch, getToken, getUser } from "@/lib/auth";
+import { seesAllProjects } from "@/lib/shell-nav";
 import type { Overview } from "@/lib/types";
 import { LEDGER_STEPS, type LedgerOverviewData } from "@/lib/ledger-view";
 import { BrandMark, DarkPanel, GhostButton, LiveBadge } from "@/components/monitor/bits";
@@ -76,9 +77,8 @@ export default function MonitorPage() {
       router.replace("/login");
       return;
     }
-    // 无岗位的纯提交人看不了全局统计(数据接口同样会拒绝),回工作台
-    const u = getUser();
-    if (u && u.role !== "admin" && !u.jobRole) {
+    // 大屏是全局视图:只有管理员 / PMO / CTO 能看,其余岗位回工作台(数据接口同样会拒绝)
+    if (!seesAllProjects(getUser())) {
       router.replace("/work");
       return;
     }

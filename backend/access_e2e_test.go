@@ -105,7 +105,8 @@ func TestAssignmentRules(t *testing.T) {
 	}
 
 	// ---- 还不是这个项目项目经理的人,分配不了 ----
-	e.expectCode(e.member(pm, pid, h1ID, RoleHandler, "add"), 403, "未到岗的项目经理不能分配")
+	// pm 还不是成员 → 项目对他不可见(2026-12-17 起按岗位分可见范围),与不存在同一个答案
+	e.fail(pm, "PUT", "/api/projects/"+pid+"/members", map[string]any{"userId": h1ID, "role": RoleHandler, "action": "add"}, 404, "项目不存在")
 
 	// ---- 管理员:全部权限分配 ----
 	proj := e.must(admin, "PUT", "/api/projects/"+pid+"/members", map[string]any{"userId": pmID, "role": RolePM, "action": "add"})
@@ -208,7 +209,7 @@ func TestManagerHandover(t *testing.T) {
 	e.expectCode(e.member(bh, pid, bh2ID, RoleHandler, "add"), 403, "普通 BH 不能分配成员")
 
 	// ---- 项目外的人动不了 manager 接口;只能交给项目里现役的 BH ----
-	e.fail(outsider, "POST", "/api/projects/"+pid+"/manager", map[string]any{"userId": bhID}, 403, "没有执行此操作的权限")
+	e.fail(outsider, "POST", "/api/projects/"+pid+"/manager", map[string]any{"userId": bhID}, 404, "项目不存在") // 项目外的人看不到这个项目
 	e.fail(pm, "POST", "/api/projects/"+pid+"/manager", map[string]any{"userId": thID}, 400, "BH（业务经办）")
 	e.fail(pm, "POST", "/api/projects/"+pid+"/manager", map[string]any{"userId": outsiderID}, 400, "BH（业务经办）")
 
@@ -318,7 +319,7 @@ func TestEditFlowPermission(t *testing.T) {
 	savedName := func() string { return e.must(admin, "GET", path, nil)["name"].(string) }
 
 	// ---- 还没有成员时:只有管理员与 CTO ----
-	e.fail(outsider, "PUT", path+"?via=form", processPayload("偷改"), 403, "只有项目成员")
+	e.fail(outsider, "PUT", path+"?via=form", processPayload("偷改"), 404, "项目不存在") // 项目外的人看不到这条流程
 	for _, tok := range []string{admin, cto} {
 		if code, out := rename(tok, "采购申请审批流程"); code != 200 || out["name"] != "采购申请审批流程" {
 			t.Fatalf("管理员与 CTO 应能修改流程,得到 %d: %v", code, out)
@@ -362,7 +363,7 @@ func TestEditFlowPermission(t *testing.T) {
 
 	// ---- 项目外的人、未登录:都不能改(PMO 岗位 2026-12-17 起能改) ----
 	for _, tok := range []string{outsider} {
-		e.fail(tok, "PUT", path+"?via=form", processPayload("越权"), 403, "只有项目成员")
+		e.fail(tok, "PUT", path+"?via=form", processPayload("越权"), 404, "项目不存在") // 项目外的人看不到这条流程
 	}
 	e.fail("", "PUT", path+"?via=form", processPayload("未登录"), 401, "未登录")
 	if savedName() != "采购申请审批流程·改4" {
@@ -374,17 +375,20 @@ func TestEditFlowPermission(t *testing.T) {
 		token         string
 		editFlow, man bool
 	}{
-		{admin, true, true}, {cto, true, true}, {pm, true, true}, {bh, true, false}, {th, true, false}, {gm, true, false}, {outsider, false, false},
+		{admin, true, true}, {cto, true, true}, {pm, true, true}, {bh, true, false}, {th, true, false}, {gm, true, false},
 	} {
 		view := e.must(who.token, "GET", "/api/projects/"+pid, nil)
 		got(t, view, "can", "editFlow", who.editFlow)
 		got(t, view, "can", "manage", who.man)
 	}
+	// 项目外的人看不到这个项目(2026-12-17 起按岗位分可见范围)
+	e.fail(outsider, "GET", "/api/projects/"+pid, nil, 404, "项目不存在")
 
 	// ---- 移出项目后,修改权随之收回 ----
 	e.expectCode(e.member(admin, pid, bhID, RoleHandler, "remove"), 200, "管理员应能移出 BH")
-	e.fail(bh, "PUT", path+"?via=form", processPayload("离队后"), 403, "只有项目成员")
-	got(t, e.must(bh, "GET", "/api/projects/"+pid, nil), "can", "editFlow", false)
+	// 移出后 BH 看不到这个项目(2026-12-17 起按岗位分可见范围),修改权与可见性一起收回
+	e.fail(bh, "GET", "/api/projects/"+pid, nil, 404, "项目不存在")
+	e.fail(bh, "PUT", path+"?via=form", processPayload("离队后"), 404, "项目不存在")
 }
 
 // 台账模式(2026-12-16 流程重设计后的新默认:单阶段「分析定责」)下,流程定义的修改权限与存量七阶段同一份口径:
@@ -425,7 +429,7 @@ func TestEditFlowLedgerPermission(t *testing.T) {
 	}
 
 	// ---- 项目外的人不能改;PMO 岗位不在项目里也能改(2026-12-17 放开) ----
-	e.fail(outsider, "PUT", path+"?via=chart", processPayload("外人偷改"), 403, "只有项目成员")
+	e.fail(outsider, "PUT", path+"?via=chart", processPayload("外人偷改"), 404, "项目不存在") // 项目外的人看不到这条流程
 	if code, out := e.req(pmo, "PUT", path+"?via=chart", processPayload("台账改流程·PMO 不在项目里改")); code != 200 || out["name"] != "台账改流程·PMO 不在项目里改" {
 		t.Fatalf("PMO 岗位不在项目里也应能修改流程,得到 %d: %v", code, out)
 	}

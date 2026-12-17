@@ -239,7 +239,7 @@ func TestStageTemplateConfig(t *testing.T) {
 		t.Fatalf("项目经理负载不符: %+v", p)
 	}
 	// 基础接口不带扩展维度
-	basic := e.must(pm, "GET", "/api/overview", nil)
+	basic := e.must(admin, "GET", "/api/overview", nil) // 全局视图只有管理员 / PMO / CTO 能看(2026-12-17 起)
 	if basic["trend"] != nil || basic["pmLoad"] != nil || len(basic["byStage"].([]any)) != 9 {
 		t.Fatalf("基础聚合不应带扩展维度: %+v", basic)
 	}
@@ -728,7 +728,7 @@ func TestExportAndDeleteProcess(t *testing.T) {
 	e.fail(pm, "GET", "/api/processes/"+procID, nil, 404, "不存在")
 	// 再删一次:流程已不存在
 	e.fail(admin, "DELETE", "/api/admin/processes/"+procID, nil, 404, "不存在")
-	if code, out := e.req(pm, "DELETE", "/api/processes/whatever", nil); code != 403 {
+	if code, out := e.req(pm, "DELETE", "/api/processes/whatever", nil); code != 403 && code != 404 {
 		t.Fatalf("非管理员不能删除流程,得到 %d: %v", code, out)
 	}
 
@@ -737,6 +737,13 @@ func TestExportAndDeleteProcess(t *testing.T) {
 	e.must(admin, "POST", "/api/processes", processPayload("又一个流程"))
 	a1 := e.projectByName(admin, "另一个流程")
 	a2 := e.projectByName(admin, "又一个流程")
+	// pm 不是这两条流程的成员:按 ids 导出也只出看得到的(此时只有表头);加进项目后才有数据(可见性见 visibility.go)
+	code, _, body = e.postRaw(pm, "/api/projects/export.csv", map[string]any{"ids": []string{a2, a1}})
+	if rows := strings.Split(strings.TrimSpace(body[3:]), "\r\n"); code != 200 || len(rows) != 1 {
+		t.Fatalf("不是成员的项目不应被导出: %d %q", code, body)
+	}
+	e.expectCode(e.member(admin, a1, pmID, RolePM, "add"), 200, "加 PM")
+	e.expectCode(e.member(admin, a2, pmID, RolePM, "add"), 200, "加 PM")
 	code, _, body = e.postRaw(pm, "/api/projects/export.csv", map[string]any{"ids": []string{a2, a1}})
 	rows = strings.Split(strings.TrimSpace(body[3:]), "\r\n")
 	if code != 200 || len(rows) != 3 || !strings.HasPrefix(rows[1], "又一个流程,") || !strings.HasPrefix(rows[2], "另一个流程,") {
@@ -761,7 +768,7 @@ func TestExportAndDeleteProcess(t *testing.T) {
 	if _, err := e.st.db.Exec(`UPDATE projects SET created_by = 'ghost' WHERE id = $1`, eviID); err != nil {
 		t.Fatal(err)
 	}
-	_, _, body = e.raw(pm, "/api/projects/export.csv")
+	_, _, body = e.raw(admin, "/api/projects/export.csv") // 全量清单用管理员导出:这条流程的提交人是幽灵账号,pm 看不到它
 	// 含逗号 / 引号的单元格会被 CSV 编码器用双引号包起来,单引号前缀在双引号里面
 	lines := strings.Split(strings.TrimSpace(body[3:]), "\r\n")[1:]
 	var evilRow string
