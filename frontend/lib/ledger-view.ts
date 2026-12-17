@@ -28,6 +28,12 @@ export interface LedgerNodeCardData {
   waitingOn: string; // 现在等谁(显示名或岗位名)
 }
 
+/** 矩阵墙上的一格(2026-12-17 二次重做):一个节点的状态 + 结束日分级,按流程内先后排 */
+export interface LedgerCellData {
+  state: string;
+  grade: string;
+}
+
 /** 大屏 / 总览里每条台账流程的进度行(GET /api/overview?full=1 的 ledger.rows[]) */
 export interface LedgerProjectRowData {
   projectId: string;
@@ -37,17 +43,73 @@ export interface LedgerProjectRowData {
   total: number;
   done: number;
   overdue: number;
+  /** 逾期一级 / 二级 / 三级的节点数(矩阵排序用;旧后端不带,undefined 兜底) */
+  overdue1?: number;
+  overdue2?: number;
+  overdue3?: number;
   maxOverdueDays: number;
   dueSoon: number;
   awaitingPm: number;
   stalledDays: number; // 项目「几天没动」,与列表接口的 progress.stalledDays 同一口径
+  /** 最紧的在办节点还剩几天(计时中的;没有时为 -1)。旧后端不带,用 undefined 兜底 */
+  minRemainDays?: number;
+  /** 全部节点的矩阵格(含已了结;旧后端不带) */
+  cells?: LedgerCellData[];
+}
+
+/** 大屏状态轨上的一步(2026-12-17 大屏重做):「N 条流程 · M 个任务」 */
+export interface LedgerStepCountData {
+  step: "triage" | "assign" | "advance" | "assess" | "running" | "confirm" | "done" | string;
+  label: string;
+  flows: number;
+  /** 任务按问题节点算:分析中的按诊断数计,推进中的按全部节点计,待确认与已完成的按已处理完计 */
+  tasks: number;
+}
+
+/** 七步状态轨的固定顺序与中文名(后端 ledger.steps 缺这份字段时,大屏按全 0 兜底) */
+export const LEDGER_STEPS: LedgerStepCountData[] = [
+  { step: "triage", label: "待初析", flows: 0, tasks: 0 },
+  { step: "assign", label: "待指派", flows: 0, tasks: 0 },
+  { step: "advance", label: "PM 分析中", flows: 0, tasks: 0 },
+  { step: "assess", label: "CTO 评估中", flows: 0, tasks: 0 },
+  { step: "running", label: "推进中", flows: 0, tasks: 0 },
+  { step: "confirm", label: "待 PMO 确认", flows: 0, tasks: 0 },
+  { step: "done", label: "已完成", flows: 0, tasks: 0 },
+];
+
+/** 推进中流程的节点按台账状态的一格(合计 = 状态轨「推进中」那一步的任务数) */
+export interface LedgerNodeStateCountData {
+  state: string;
+  label: string;
+  count: number;
+}
+
+/** 大屏 PM 负载的一行:主负责 PM 或「整体交给 BH 管理」的代管人,按人头 */
+export interface LedgerPmRowData {
+  userId: string;
+  name: string;
+  /** 在途(未完成)且记在 TA 名下的流程数,分析中的也算 */
+  flows: number;
+  /** 在办节点 = 已进入推进中的流程里还没关闭 / 上线 / 暂不上线的节点 */
+  activeNodes: number;
+  overdueNodes: number;
+  confirmNodes: number;
+  /** 最紧在办节点还剩几天(没有计时中的为 -1);最久逾期天数(无逾期为 0)。旧后端不带,undefined 兜底 */
+  minRemainDays?: number;
+  maxOverdueDays?: number;
 }
 
 /** GET /api/overview?full=1 里新增的 ledger 节(其余 Overview 字段见 lib/types.ts) */
 export interface LedgerOverviewData {
   projects: number; // 台账模式在办项目数
+  /** 状态轨(七步各「N 条流程 · M 个任务」)。旧后端不带,大屏按全 0 兜底 */
+  steps?: LedgerStepCountData[];
+  /** 推进中流程的节点按台账状态拆分(合计 = 推进中的任务数)。旧后端不带 */
+  nodeStates?: LedgerNodeStateCountData[];
   nodes: LedgerNodeCardData[];
   rows: LedgerProjectRowData[];
+  /** PM 负载(含代管人,按人头,从重到轻)。旧后端不带 */
+  pmLoad?: LedgerPmRowData[];
 }
 
 /** 后台「逾期分级设置」(GET/PUT /api/admin/settings,仅管理员) */

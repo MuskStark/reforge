@@ -916,3 +916,31 @@ func stalledDaysTx(ctx context.Context, q runner, pr *Project, stageEnteredAt *t
 	created := pr.CreatedAt
 	return daysSinceFull(time.Now(), &created), nil
 }
+
+// lastProgressEventsOf 一组项目各自最近一条进展事件的时间(批量版,大屏聚合用):
+// 查询与 stalledDaysTx 的那条完全同一口径(同一份 progressEventKinds 白名单与 item_status 过滤),
+// 逐项目「几天没动」在调用方按同一条回退规则(阶段进入 / 项目创建)计算。
+func (s *postgresStore) lastProgressEventsOf(ctx context.Context, ids []string) (map[string]time.Time, error) {
+	out := map[string]time.Time{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT project_id, max(created_at) FROM events
+		WHERE project_id = ANY($1) AND kind = ANY($2) AND (kind <> 'item_status' OR detail->>'to' <> 'todo')
+		GROUP BY project_id`, ids, progressEventKinds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pid string
+		var last sql.NullTime
+		if err := rows.Scan(&pid, &last); err != nil {
+			return nil, err
+		}
+		if last.Valid {
+			out[pid] = last.Time
+		}
+	}
+	return out, rows.Err()
+}

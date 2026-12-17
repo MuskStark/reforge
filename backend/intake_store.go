@@ -339,10 +339,38 @@ func loadNodePlansTx(ctx context.Context, q runner, projectID string) (map[strin
 	defer rows.Close()
 	out := map[string]NodePlan{}
 	for rows.Next() {
-		var key string
+		key, p, err := scanNodePlanRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		cur := out[key]
+		out[key] = mergePlanInto(cur, p)
+	}
+	return out, rows.Err()
+}
+
+// nodePlansOf 一组项目的台账列(批量版 loadNodePlansTx,大屏聚合用):
+// 行按 project_id, line_key, node_key 排序后逐行合并,双线计入的同一节点(node_key 同、line_key 不同)
+// 按行序取第一个非空值——合并规则与 loadNodePlansTx 完全同一份(mergePlanInto)。
+func (s *postgresStore) nodePlansOf(ctx context.Context, ids []string) (map[string]map[string]NodePlan, error) {
+	out := map[string]map[string]NodePlan{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT project_id, node_key, status, note, reason, plan, impl, assignee_id,
+		assigned_at, COALESCE(due_date::text,''), reason_at, confirmed_at, confirmed_by,
+		COALESCE(owner_id,''), COALESCE(state,''), COALESCE(state_note,''), state_at, COALESCE(state_by,''),
+		updated_by, updated_at
+		FROM intake_node_plans WHERE project_id = ANY($1) ORDER BY project_id, line_key, node_key`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pid, key string
 		var p NodePlan
 		var assigned, reasonAt, confirmed, stateAt, updated sql.NullTime
-		if err := rows.Scan(&key, &p.Status, &p.Note, &p.Reason, &p.Plan, &p.Impl, &p.AssigneeID,
+		if err := rows.Scan(&pid, &key, &p.Status, &p.Note, &p.Reason, &p.Plan, &p.Impl, &p.AssigneeID,
 			&assigned, &p.DueDate, &reasonAt, &confirmed, &p.ConfirmedBy,
 			&p.OwnerID, &p.State, &p.StateNote, &stateAt, &p.StateBy,
 			&p.UpdatedBy, &updated); err != nil {
@@ -350,49 +378,75 @@ func loadNodePlansTx(ctx context.Context, q runner, projectID string) (map[strin
 		}
 		p.AssignedAt, p.ReasonAt, p.ConfirmedAt = nullTimePtr(assigned), nullTimePtr(reasonAt), nullTimePtr(confirmed)
 		p.StateAt, p.UpdatedAt = nullTimePtr(stateAt), nullTimePtr(updated)
-		cur := out[key]
-		if cur.Reason == "" {
-			cur.Reason = p.Reason
+		m := out[pid]
+		if m == nil {
+			m = map[string]NodePlan{}
+			out[pid] = m
 		}
-		if cur.Plan == "" {
-			cur.Plan = p.Plan
-		}
-		if cur.Impl == "" {
-			cur.Impl = p.Impl
-		}
-		if cur.AssigneeID == "" {
-			cur.AssigneeID = p.AssigneeID
-		}
-		if cur.AssignedAt == nil {
-			cur.AssignedAt = p.AssignedAt
-		}
-		if cur.DueDate == "" {
-			cur.DueDate = p.DueDate
-		}
-		if cur.ReasonAt == nil {
-			cur.ReasonAt = p.ReasonAt
-		}
-		if cur.ConfirmedAt == nil {
-			cur.ConfirmedAt, cur.ConfirmedBy = p.ConfirmedAt, p.ConfirmedBy
-		}
-		if cur.Status == "" || cur.Status == PlanPending {
-			cur.Status = p.Status
-		}
-		if cur.Note == "" {
-			cur.Note = p.Note
-		}
-		if cur.OwnerID == "" {
-			cur.OwnerID = p.OwnerID
-		}
-		if cur.State == "" {
-			cur.State, cur.StateNote, cur.StateAt, cur.StateBy = p.State, p.StateNote, p.StateAt, p.StateBy
-		}
-		if cur.UpdatedAt == nil {
-			cur.UpdatedAt, cur.UpdatedBy = p.UpdatedAt, p.UpdatedBy
-		}
-		out[key] = cur
+		m[key] = mergePlanInto(m[key], p)
 	}
 	return out, rows.Err()
+}
+
+// scanNodePlanRow 读一行台账列(intake_node_plans),不含 project_id 列
+func scanNodePlanRow(rows *sql.Rows) (string, NodePlan, error) {
+	var key string
+	var p NodePlan
+	var assigned, reasonAt, confirmed, stateAt, updated sql.NullTime
+	if err := rows.Scan(&key, &p.Status, &p.Note, &p.Reason, &p.Plan, &p.Impl, &p.AssigneeID,
+		&assigned, &p.DueDate, &reasonAt, &confirmed, &p.ConfirmedBy,
+		&p.OwnerID, &p.State, &p.StateNote, &stateAt, &p.StateBy,
+		&p.UpdatedBy, &updated); err != nil {
+		return "", p, err
+	}
+	p.AssignedAt, p.ReasonAt, p.ConfirmedAt = nullTimePtr(assigned), nullTimePtr(reasonAt), nullTimePtr(confirmed)
+	p.StateAt, p.UpdatedAt = nullTimePtr(stateAt), nullTimePtr(updated)
+	return key, p, nil
+}
+
+// mergePlanInto 双线计入的节点(node_key 同、line_key 不同)按行序取第一个非空值合并。
+// loadNodePlansTx 与大屏的批量版 nodePlansOf 共用这一份,改一处要同步另一处。
+func mergePlanInto(cur, p NodePlan) NodePlan {
+	if cur.Reason == "" {
+		cur.Reason = p.Reason
+	}
+	if cur.Plan == "" {
+		cur.Plan = p.Plan
+	}
+	if cur.Impl == "" {
+		cur.Impl = p.Impl
+	}
+	if cur.AssigneeID == "" {
+		cur.AssigneeID = p.AssigneeID
+	}
+	if cur.AssignedAt == nil {
+		cur.AssignedAt = p.AssignedAt
+	}
+	if cur.DueDate == "" {
+		cur.DueDate = p.DueDate
+	}
+	if cur.ReasonAt == nil {
+		cur.ReasonAt = p.ReasonAt
+	}
+	if cur.ConfirmedAt == nil {
+		cur.ConfirmedAt, cur.ConfirmedBy = p.ConfirmedAt, p.ConfirmedBy
+	}
+	if cur.Status == "" || cur.Status == PlanPending {
+		cur.Status = p.Status
+	}
+	if cur.Note == "" {
+		cur.Note = p.Note
+	}
+	if cur.OwnerID == "" {
+		cur.OwnerID = p.OwnerID
+	}
+	if cur.State == "" {
+		cur.State, cur.StateNote, cur.StateAt, cur.StateBy = p.State, p.StateNote, p.StateAt, p.StateBy
+	}
+	if cur.UpdatedAt == nil {
+		cur.UpdatedAt, cur.UpdatedBy = p.UpdatedAt, p.UpdatedBy
+	}
+	return cur
 }
 
 // saveNodeTx 保存一个节点的逐项承接数据(原因 / 线上化方案 / 实施方式 / 交由 / 截止日 / 负责人;传 nil 的字段保持不变)。

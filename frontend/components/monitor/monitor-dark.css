@@ -1,0 +1,166 @@
+/*
+ * 监控大屏(/monitor)的深色科技风样式 —— 只作用于 .monitor-dark 作用域,不影响全站浅色玻璃风。
+ * 视觉基准:design/liquid-glass/monitor-screen.html(深蓝黑底 + 青/琥珀高亮,红色只给逾期)。
+ * 约定:
+ *   - 颜色一律走这里的 --m-* 变量,组件里不写死色值;改一处要考虑 3–5 米外的可读性(对比度)。
+ *   - 矩阵格:.mc 为 20px 高的小格,状态决定底色形状,结束日分级(红/琥珀)覆盖底色,
+ *     「等 TA 确认」用琥珀角标标识;格子的含义全部靠大屏底部的图例说明,格内不放文字。
+ *   - 动画只有三处:实时徽标呼吸、等确认角标呼吸、跑马灯(全局 .ticker-track);
+ *     全部在 prefers-reduced-motion 下停用。
+ */
+
+.monitor-dark {
+  color-scheme: dark;
+  /* 底色与文字层级(远看清晰:主字近白,次字 0.62,弱字不低于 0.45) */
+  --m-bg: #0a0e1a;
+  --m-ink: rgba(255, 255, 255, 0.92);
+  --m-ink-2: rgba(255, 255, 255, 0.62);
+  --m-ink-3: rgba(255, 255, 255, 0.45);
+  --m-line: rgba(255, 255, 255, 0.08);
+  --m-panel: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.03));
+  --m-panel-edge: rgba(255, 255, 255, 0.1);
+  --m-radius: 18px;
+  /* 语义色:青蓝=在办/系统,琥珀=临期与待办,绿=了结,红=只给逾期 */
+  --m-cyan: #64d2ff;
+  --m-blue: #409cff;
+  --m-indigo: #8b88f0;
+  --m-green: #30d158;
+  --m-amber: #ffd60a;
+  --m-amber-dim: #f5a623;
+  --m-red: #ff453a;
+  --m-red-2: #d1342b;
+  --m-red-3: #a52c26;
+
+  color: var(--m-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
+}
+
+/* 页面壁纸:深蓝黑 + 四角光晕 + 网格点(与旧大屏稿同一套,弱化到不抢数据) */
+.monitor-dark .m-wallpaper {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(64rem 44rem at 10% -12%, rgba(10, 132, 255, 0.20), transparent 60%),
+    radial-gradient(54rem 38rem at 96% -6%, rgba(94, 92, 230, 0.15), transparent 58%),
+    radial-gradient(60rem 42rem at 100% 108%, rgba(48, 209, 88, 0.08), transparent 55%),
+    radial-gradient(48rem 34rem at -8% 110%, rgba(100, 210, 255, 0.10), transparent 55%),
+    linear-gradient(180deg, #0b1020, #080c16);
+}
+.monitor-dark .m-grid-dots {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0.4;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px);
+  background-size: 26px 26px;
+}
+
+/* 玻璃面板 */
+.monitor-dark .m-panel {
+  background: var(--m-panel);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  backdrop-filter: blur(24px) saturate(150%);
+  border-radius: var(--m-radius);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 0 0 0.5px var(--m-panel-edge),
+    0 22px 50px -24px rgba(0, 0, 0, 0.65);
+}
+
+/* 实时徽标的呼吸点 */
+.monitor-dark .m-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  animation: m-pulse 2s infinite;
+}
+@keyframes m-pulse {
+  70% { box-shadow: 0 0 0 9px rgba(48, 209, 88, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(48, 209, 88, 0); }
+}
+
+/* ============ 矩阵格 ============ */
+
+.monitor-dark .mc {
+  position: relative;
+  flex: none;
+  width: var(--mc-w, 30px);
+  height: 20px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+}
+
+/* 未开始:空心 */
+.monitor-dark .mc-idle {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1.5px solid rgba(255, 255, 255, 0.32);
+}
+/* 总行在办:青 */
+.monitor-dark .mc-hq {
+  background: rgba(100, 210, 255, 0.3);
+  border-color: rgba(100, 210, 255, 0.65);
+}
+/* 分行在办:靛蓝 */
+.monitor-dark .mc-branch {
+  background: rgba(139, 136, 240, 0.32);
+  border-color: rgba(139, 136, 240, 0.7);
+}
+/* 已了结(已关闭 / 已上线):实心暗绿 */
+.monitor-dark .mc-settled {
+  background: rgba(48, 209, 88, 0.26);
+  border-color: rgba(48, 209, 88, 0.45);
+}
+/* 暂不上线:灰斜纹 */
+.monitor-dark .mc-paused {
+  background: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.16) 0 4px, transparent 4px 8px);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+/* 「等 TA 确认」:在办底色不变,右上角琥珀角标 + 呼吸描边(有逾期时底色已变红,角标仍在) */
+.monitor-dark .mc-wait {
+  border-color: rgba(255, 214, 10, 0.85);
+}
+.monitor-dark .mc-wait::after {
+  content: "";
+  position: absolute;
+  right: -1px;
+  top: -1px;
+  width: 0;
+  height: 0;
+  border: 5px solid transparent;
+  border-top-color: var(--m-amber-dim);
+  border-right-color: var(--m-amber-dim);
+  border-radius: 0 4px 0 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .monitor-dark .mc-wait { animation: m-wait-glow 2.2s ease-in-out infinite; }
+}
+@keyframes m-wait-glow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 214, 10, 0); }
+  50% { box-shadow: 0 0 0 3px rgba(255, 214, 10, 0.22); }
+}
+
+/* 结束日分级覆盖底色:临期琥珀;逾期红,一级最暗 → 三级最亮最重 */
+.monitor-dark .mc-soon {
+  background: rgba(245, 166, 35, 0.62);
+  border-color: rgba(255, 214, 10, 0.85);
+}
+.monitor-dark .mc-od1 {
+  background: var(--m-red-3);
+  border-color: rgba(255, 90, 82, 0.55);
+}
+.monitor-dark .mc-od2 {
+  background: var(--m-red-2);
+  border-color: rgba(255, 90, 82, 0.75);
+}
+.monitor-dark .mc-od3 {
+  background: var(--m-red);
+  border-color: rgba(255, 159, 138, 0.95);
+  box-shadow: 0 0 10px rgba(255, 69, 58, 0.4);
+}
+
+/* 图例里的小格(同一套类,尺寸缩小) */
+.monitor-dark .mc-sm.mc { width: 18px; height: 12px; border-radius: 3px; }

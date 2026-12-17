@@ -786,6 +786,228 @@ func TestLedgerOverviewRows(t *testing.T) {
 	}
 }
 
+// 大屏重做(2026-12-17,二次扩充)的状态轨:ledger.steps 把全部台账项目按七步报「N 条流程 · M 个任务」——
+// 在分析的按细分环节报(待初析 / 待指派 / PM 分析中 / CTO 评估中),任务数按诊断出的问题节点计;
+// 推进中的按全部节点计,ledger.nodeStates 是它按台账状态的拆分(合计 = 推进中的任务数);
+// 待确认与已完成的按已处理完计。rows 里每条推进中的流程带「最紧的在办节点还剩几天」(没有计时中的节点时为 -1)。
+// ledger.pmLoad 是 PM 负载(主负责 PM 按人头):流程数、在办节点、逾期、等确认、最紧剩余。
+func TestLedgerOverviewSteps(t *testing.T) {
+	e := newTestEnv(t)
+	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+	cto, _ := e.createUser(admin, "张技术", RoleCTO)
+	pmo, _ := e.createUser(admin, "周琳", RoleViewer)
+	pm, pmID := e.createUser(admin, "陈昊", RolePM)
+
+	due := time.Now().AddDate(0, 0, 30).Format("2006-01-02")
+
+	// 待初析:只提交流程,PMO 还没做初级分析
+	e.must(admin, "POST", "/api/processes", simplePayload("大屏待初析"))
+	// 待指派:初析完成,还没指派 PM
+	e.must(admin, "POST", "/api/processes", simplePayload("大屏待指派"))
+	pidAssign := e.projectByName(admin, "大屏待指派")
+	e.must(pmo, "PUT", "/api/projects/"+pidAssign+"/intake/triage", map[string]any{
+		"value": "中", "complexity": "低", "priority": "medium", "conclusion": "纸质签字一处",
+		"completeness": Complete, "done": true,
+	})
+	// PM 分析中:指派了 PM,分析还没提交
+	pidAdvance := e.readyLedger(admin, pmo, pm, pmID, "大屏分析中")
+	_ = pidAdvance
+	// CTO 评估中:提交并起了评估(阶段在数据上是「评审中」)
+	pidAssess := e.readyLedger(admin, pmo, pm, pmID, "大屏评估中")
+	e.fillLedger(pm, pidAssess, due, "")
+	e.must(pm, "POST", "/api/projects/"+pidAssess+"/reviews", map[string]any{"summary": "", "wantCto": true})
+	// 推进中:不需要 CTO,提交即推进
+	pidRun := e.readyLedger(admin, pmo, pm, pmID, "大屏推进中")
+	e.fillLedger(pm, pidRun, due, "")
+	e.must(pm, "POST", "/api/projects/"+pidRun+"/reviews", map[string]any{"summary": "", "wantCto": false})
+
+	// stepOf 取状态轨某一步的 flows / tasks;stateOf 取推进中节点拆分某一格的数
+	stepOf := func(ov map[string]any, step, field string) float64 {
+		t.Helper()
+		for _, raw := range dig(ov, "ledger", "steps").([]any) {
+			if s := raw.(map[string]any); s["step"] == step {
+				return s[field].(float64)
+			}
+		}
+		t.Fatalf("ledger.steps 缺 %s: %v", step, dig(ov, "ledger", "steps"))
+		return -1
+	}
+	stateOf := func(ov map[string]any, state string) float64 {
+		t.Helper()
+		for _, raw := range dig(ov, "ledger", "nodeStates").([]any) {
+			if s := raw.(map[string]any); s["state"] == state {
+				return s["count"].(float64)
+			}
+		}
+		t.Fatalf("ledger.nodeStates 缺 %s: %v", state, dig(ov, "ledger", "nodeStates"))
+		return -1
+	}
+	stateSum := func(ov map[string]any) float64 {
+		t.Helper()
+		sum := float64(0)
+		for _, raw := range dig(ov, "ledger", "nodeStates").([]any) {
+			sum += raw.(map[string]any)["count"].(float64)
+		}
+		return sum
+	}
+	// pmOf 取 PM 负载里某个人的某一格(找不到这个人时全部按 0 处理,方便断言「没有别人的行」)
+	pmOf := func(ov map[string]any, field string) float64 {
+		t.Helper()
+		for _, raw := range dig(ov, "ledger", "pmLoad").([]any) {
+			if s := raw.(map[string]any); s["userId"] == pmID {
+				return s[field].(float64)
+			}
+		}
+		return 0
+	}
+	pmRows := func(ov map[string]any) float64 {
+		t.Helper()
+		return float64(len(dig(ov, "ledger", "pmLoad").([]any)))
+	}
+
+	ov := e.must(admin, "GET", "/api/overview?full=1", nil)
+	// 七步:五条流程各一步,每步 2 个任务(simplePayload 的流程诊断出 2 个问题节点)
+	for _, want := range []struct {
+		step         string
+		flows, tasks float64
+	}{
+		{"triage", 1, 2}, {"assign", 1, 2}, {"advance", 1, 2}, {"assess", 1, 2}, {"running", 1, 2}, {"confirm", 0, 0}, {"done", 0, 0},
+	} {
+		if n := stepOf(ov, want.step, "flows"); n != want.flows {
+			t.Fatalf("状态轨 %s 流程数应为 %v,得到 %v", want.step, want.flows, n)
+		}
+		if n := stepOf(ov, want.step, "tasks"); n != want.tasks {
+			t.Fatalf("状态轨 %s 任务数应为 %v,得到 %v", want.step, want.tasks, n)
+		}
+	}
+	// 推进中的两个节点都是待启动;拆分合计 = 推进中的任务数
+	if n := stateOf(ov, NodeStatePendingStart); n != 2 {
+		t.Fatalf("nodeStates 待启动应为 2,得到 %v", n)
+	}
+	if n := stateOf(ov, NodeStateRunning); n != 0 {
+		t.Fatalf("nodeStates 推进中应为 0,得到 %v", n)
+	}
+	if stateSum(ov) != stepOf(ov, "running", "tasks") {
+		t.Fatalf("nodeStates 合计 %v 应等于推进中任务数 %v", stateSum(ov), stepOf(ov, "running", "tasks"))
+	}
+	// 还在分析的项目不进 rows;rows 里只有推进中的那条
+	if rows := dig(ov, "ledger", "rows").([]any); len(rows) != 1 || dig(rows, "0", "projectId") != pidRun {
+		t.Fatalf("rows 应只含推进中的项目: %v", dig(ov, "ledger", "rows"))
+	}
+	// 还没有人开工:没有计时中的节点,最紧剩余天数是 -1
+	got(t, dig(ov, "ledger", "rows", "0"), "minRemainDays", float64(-1))
+	// PM 负载:陈昊名下 3 条流程(待初析 / 待指派的两条还没有 PM,不记在人名下)、
+	// 2 个在办节点(推进中那条的待启动×2)、无逾期无等确认
+	if n := pmRows(ov); n != 1 {
+		t.Fatalf("PM 负载应只有陈昊一行,得到 %v 行", n)
+	}
+	if n := pmOf(ov, "flows"); n != 3 {
+		t.Fatalf("PM 负载 flows 应为 3,得到 %v", n)
+	}
+	if n := pmOf(ov, "activeNodes"); n != 2 {
+		t.Fatalf("PM 负载 activeNodes 应为 2,得到 %v", n)
+	}
+	if n := pmOf(ov, "overdueNodes") + pmOf(ov, "confirmNodes"); n != 0 {
+		t.Fatalf("PM 负载逾期/等确认应为 0,得到 %v", n)
+	}
+
+	// PM 把总行节点开工:计时开始,行上的最紧剩余天数 = 距结束日的倒计时
+	base := "/api/projects/" + pidRun
+	v := e.intake(pm, pidRun)
+	offKey := dig(v, "lines", "0", "nodes", "0", "key").(string) // 纸质签字(线下)
+	mobKey := dig(v, "lines", "2", "nodes", "0", "key").(string) // 复印登记(线上,不支持移动端)
+	e.must(pm, "POST", base+"/ledger/state", map[string]any{"line": LineOffline, "key": offKey, "to": NodeStateRunning, "note": "开工"})
+	ov = e.must(admin, "GET", "/api/overview?full=1", nil)
+	if remain := dig(ov, "ledger", "rows", "0", "minRemainDays").(float64); remain < 25 || remain > 30 {
+		t.Fatalf("最紧剩余天数应在 25–30,得到 %v", remain)
+	}
+	if n := stateOf(ov, NodeStateRunning); n != 1 {
+		t.Fatalf("nodeStates 推进中应为 1,得到 %v", n)
+	}
+
+	// 全部节点处理完 → 自动「待 PMO 确认」:状态轨从「推进中」挪一格,拆分随之清零
+	e.must(pm, "POST", base+"/ledger/state", map[string]any{"line": LineOffline, "key": offKey, "to": NodeStateResolved, "note": "已解决"})
+	e.must(pm, "POST", base+"/ledger/state", map[string]any{"line": LineOffline, "key": offKey, "to": NodeStateClosed, "note": "确认关闭"})
+	// 把复印登记改成分行实施并拨到待开发(直接改库:分析已提交,方案字段锁定)
+	if _, err := e.st.db.Exec(`UPDATE intake_node_plans SET impl = 'branch', state = 'pending_dev', state_note = '分行开发', state_at = now(), state_by = ''
+		WHERE project_id = $1 AND node_key = $2`, pidRun, mobKey); err != nil {
+		t.Fatal(err)
+	}
+	e.must(cto, "POST", base+"/ledger/state", map[string]any{"line": LineMobile, "key": mobKey, "to": NodeStateDeveloping, "note": "排期开工"})
+	e.must(cto, "POST", base+"/ledger/state", map[string]any{"line": LineMobile, "key": mobKey, "to": NodeStateHandedTest, "note": "第一版联调通过"})
+	e.must(pm, "POST", base+"/ledger/state", map[string]any{"line": LineMobile, "key": mobKey, "to": NodeStateTesting, "note": "测试开始"})
+	e.must(pm, "POST", base+"/ledger/state", map[string]any{"line": LineMobile, "key": mobKey, "to": NodeStateReadyOnline, "note": "测试通过"})
+	e.must(pm, "POST", base+"/ledger/state", map[string]any{"line": LineMobile, "key": mobKey, "to": NodeStateOnline, "note": "已发布上线"})
+	ov = e.must(admin, "GET", "/api/overview?full=1", nil)
+	if n := stepOf(ov, "confirm", "flows"); n != 1 || stepOf(ov, "confirm", "tasks") != 2 {
+		t.Fatalf("状态轨 confirm 应为 1 条流程 2 个任务,得到 %v/%v", stepOf(ov, "confirm", "flows"), stepOf(ov, "confirm", "tasks"))
+	}
+	if n := stepOf(ov, "running", "flows"); n != 0 || stepOf(ov, "running", "tasks") != 0 {
+		t.Fatalf("状态轨 running 应清零,得到 %v/%v", stepOf(ov, "running", "flows"), stepOf(ov, "running", "tasks"))
+	}
+	if stateSum(ov) != 0 {
+		t.Fatalf("流程进入待确认后拆分应清零,得到 %v", stateSum(ov))
+	}
+	got(t, dig(ov, "ledger", "rows", "0"), "phase", "confirm")
+
+	// PMO 通过 → 已完成:挪到最后一格,rows 不再收它;PM 名下的流程数少一
+	e.must(pmo, "POST", base+"/completion", map[string]any{"decision": "approve", "note": "全部节点处理完"})
+	ov = e.must(admin, "GET", "/api/overview?full=1", nil)
+	if n := stepOf(ov, "done", "flows"); n != 1 || stepOf(ov, "done", "tasks") != 2 {
+		t.Fatalf("状态轨 done 应为 1 条流程 2 个任务,得到 %v/%v", stepOf(ov, "done", "flows"), stepOf(ov, "done", "tasks"))
+	}
+	if n := stepOf(ov, "confirm", "flows"); n != 0 {
+		t.Fatalf("状态轨 confirm 应为 0,得到 %v", n)
+	}
+	for _, raw := range dig(ov, "ledger", "rows").([]any) {
+		if dig(raw, "projectId") == pidRun {
+			t.Fatalf("已完成的项目不应再进 rows: %v", dig(ov, "ledger", "rows"))
+		}
+	}
+	if n := pmOf(ov, "flows"); n != 2 {
+		t.Fatalf("PM 负载 flows 应为 2(一条已完成),得到 %v", n)
+	}
+	if n := pmOf(ov, "activeNodes"); n != 0 {
+		t.Fatalf("PM 负载 activeNodes 应为 0,得到 %v", n)
+	}
+
+	// ---- 矩阵墙(2026-12-17 大屏二次重做):rows[].cells 按节点在流程里的先后(步骤序号)排,
+	// 每格带状态与分级;rows[].overdue1/2/3 逐级分列。造一条昨天结束日的流程:线下节点开工即逾期一级。
+	dueYesterday := time.Now().AddDate(0, 0, -1).Format("2006-01-02")
+	pidLate := e.readyLedger(admin, pmo, pm, pmID, "大屏逾期甲")
+	e.fillLedger(pm, pidLate, dueYesterday, "")
+	e.must(pm, "POST", "/api/projects/"+pidLate+"/reviews", map[string]any{"summary": "", "wantCto": false})
+	vLate := e.intake(pm, pidLate)
+	offLate := dig(vLate, "lines", "0", "nodes", "0", "key").(string) // 纸质签字(线下,步骤 3)
+	e.must(pm, "POST", "/api/projects/"+pidLate+"/ledger/state", map[string]any{"line": LineOffline, "key": offLate, "to": NodeStateRunning, "note": "开工"})
+	ov = e.must(admin, "GET", "/api/overview?full=1", nil)
+	var late map[string]any
+	for _, raw := range dig(ov, "ledger", "rows").([]any) {
+		if r := raw.(map[string]any); r["projectId"] == pidLate {
+			late = r
+			break
+		}
+	}
+	if late == nil {
+		t.Fatalf("逾期流程应进 rows: %v", dig(ov, "ledger", "rows"))
+	}
+	got(t, late, "overdue", float64(1))
+	got(t, late, "overdue1", float64(1))
+	got(t, late, "overdue2", float64(0))
+	got(t, late, "overdue3", float64(0))
+	got(t, late, "maxOverdueDays", float64(1))
+	cells := dig(late, "cells").([]any)
+	if len(cells) != 2 {
+		t.Fatalf("矩阵格应有 2 个,得到 %d: %v", len(cells), cells)
+	}
+	// 步骤序号在前的复印登记(步骤 2)排第一:没开工 → 未开始,不计时
+	got(t, cells, "0", "state", NodeStatePendingStart)
+	got(t, cells, "0", "grade", NodeGradeNotStarted)
+	// 纸质签字(步骤 3)开工且过了结束日一天 → 推进中 / 逾期一级
+	got(t, cells, "1", "state", NodeStateRunning)
+	got(t, cells, "1", "grade", NodeGradeOverdue1)
+}
+
 // 原因分析先行(2026-12-16 新规则):原因没写齐时写实施方案字段(plan / impl / dueDate / ownerId)
 // 一律 400「先完成原因分析，才能录入实施方案」且整笔不落库;只写原因与交由不受影响;
 // 原因从全齐变回不齐时已写的实施方案保留但不可再改,补回原因后恢复;存量项目不受影响

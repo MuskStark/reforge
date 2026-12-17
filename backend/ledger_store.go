@@ -99,17 +99,25 @@ func loadLedgerNodesTx(ctx context.Context, q runner, pr *Project) ([]LedgerNode
 	if err != nil {
 		return nil, err
 	}
+	return ledgerNodesFrom(asIs, plans), nil
+}
+
+// ledgerNodesFrom 一份 As-Is 步骤 + 台账列 → 这个项目的台账节点。
+// loadLedgerNodesTx 与大屏的批量聚合(overview.go 的 ledgerAggregates)共用这一份,
+// 节点清单与顺序完全一致,改一处要同步另一处。plans 为 nil 时节点只有诊断信息(state 为空)。
+func ledgerNodesFrom(asIs []Step, plans map[string]NodePlan) []LedgerNode {
+	d := Diagnose(asIs)
 	out := []LedgerNode{}
-	for _, ref := range problemNodeRefs(Diagnose(asIs)) {
+	for _, ref := range problemNodeRefs(d) {
 		pl := plans[ref.Key]
 		out = append(out, LedgerNode{
-			Line: firstLineOf(ref.Key, Diagnose(asIs)), NodeKey: ref.Key, Name: ref.Name, Step: ref.Step,
+			Line: firstLineOf(ref.Key, d), NodeKey: ref.Key, Name: ref.Name, Step: ref.Step,
 			Path: ref.Path, System: ref.System, From: ref.From,
 			Impl: pl.Impl, State: pl.State, StateNote: pl.StateNote, StateAt: pl.StateAt, StateBy: pl.StateBy,
 			OwnerID: pl.OwnerID, DueDate: pl.DueDate, Reason: pl.Reason, Plan: pl.Plan,
 		})
 	}
-	return out, nil
+	return out
 }
 
 // firstLineOf 节点第一次出现的推进线(线下 → 移动端 → 不互通的顺序,与 problemNodeRefs 一致)

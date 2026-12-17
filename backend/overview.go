@@ -74,14 +74,110 @@ type overview struct {
 	Ledger         *ledgerOverview      `json:"ledger,omitempty"`   // 台账模式:按等级分组的节点清单与每条流程的进度(见 ledger_store.go)
 }
 
-// ledgerOverview 大屏的台账聚合(2026-12-16):
+// ledgerOverview 大屏的台账聚合(2026-12-16;2026-12-17 大屏重做二次扩充):
+//   - Steps:状态轨——全部台账项目停在七步(待初析 → 待指派 → PM 分析中 → CTO 评估中 →
+//     推进中 → 待 PMO 确认 → 已完成)里的哪一步,每步给「N 条流程 · M 个任务」两个数。
+//     任务按问题节点算:分析中的流程节点还在分析,按诊断出的问题节点数计(与项目页台账同一份,
+//     按 node_key 去重);推进中的按该流程全部节点计(在办与已关闭 / 已上线的都在内,拆分见 NodeStates);
+//     待确认与已完成的按已处理完计。
+//   - NodeStates:推进中流程的节点按台账状态拆分(固定顺序,合计 = 推进中那一步的任务数)。
 //   - Nodes:要盯的节点清单(临期与逾期各级;按等级分组由前端按 grade 渲染),每条带项目名、节点名、
 //     状态、逾期天数、现在等谁
-//   - Projects:每条台账流程的完成数 / 逾期数 / 最长逾期天数与所处大状态
+//   - Rows:每条台账流程的完成数 / 逾期数 / 最长逾期天数 / 最紧剩余天数与所处大状态
+//   - PMLoad:PM 负载(主负责 PM 与「整体交给 BH 管理」的代管人按人头,每条流程只记在一个人名下),
+//     见 ledgerPmRow。
+//
+// 整份聚合固定 7 条查询:主查询一条,加上 As-Is 基线 / 台账列 / PM 成员 / 最近进展事件四条批量查询,
+// 外加阈值与用户名各一条——与项目数无关。原先「每个项目十来条小查询」的写法在几百条流程时会
+// 放大成上千条(文档 24.9 的已知限制),2026-12-17 大屏重做时批量化。
 type ledgerOverview struct {
-	Projects int                `json:"projects"` // 台账模式在推进的项目数(推进中 + 待确认)
-	Nodes    []ledgerNodeCard   `json:"nodes"`
-	Rows     []ledgerProjectRow `json:"rows"`
+	Projects   int                    `json:"projects"` // 台账模式在推进的项目数(推进中 + 待确认)
+	Steps      []ledgerStepCount      `json:"steps"`
+	NodeStates []ledgerNodeStateCount `json:"nodeStates"`
+	Nodes      []ledgerNodeCard       `json:"nodes"`
+	Rows       []ledgerProjectRow     `json:"rows"`
+	PMLoad     []ledgerPmRow          `json:"pmLoad"`
+}
+
+// ledgerStepCount 状态轨上的一步:「N 条流程 · M 个任务」
+type ledgerStepCount struct {
+	Step  string `json:"step"` // triage | assign | advance | assess | running | confirm | done
+	Label string `json:"label"`
+	Flows int    `json:"flows"` // 停在这一步的流程数
+	Tasks int    `json:"tasks"` // 这一步的任务数(问题节点;口径见 ledgerOverview)
+}
+
+// ledgerSteps 大屏状态轨的七步。顺序就是流程的先后;在分析的拆到细分环节(待初析 / 待指派 /
+// PM 分析中 / CTO 评估中),与承接页、进度总览的口径一致(intakePhase / ledgerPhaseOf)。
+func ledgerStepSlots() []ledgerStepCount {
+	return []ledgerStepCount{
+		{Step: "triage", Label: "待初析"},
+		{Step: "assign", Label: "待指派"},
+		{Step: "advance", Label: "PM 分析中"},
+		{Step: "assess", Label: "CTO 评估中"},
+		{Step: "running", Label: "推进中"},
+		{Step: "confirm", Label: "待 PMO 确认"},
+		{Step: "done", Label: "已完成"},
+	}
+}
+
+// stepAdd 给状态轨上的一步记账(找不到时忽略,调用方只传 ledgerSteps 里有的 step)
+func stepAdd(steps []ledgerStepCount, step string, tasks int) {
+	for i := range steps {
+		if steps[i].Step == step {
+			steps[i].Flows++
+			steps[i].Tasks += tasks
+			return
+		}
+	}
+}
+
+// ledgerNodeStateCount 推进中流程的节点按台账状态的一格
+type ledgerNodeStateCount struct {
+	State string `json:"state"`
+	Label string `json:"label"`
+	Count int    `json:"count"`
+}
+
+// ledgerNodeStateSlots 推进中节点的状态拆分格:总行四态 + 分行六态 + 暂不上线,固定顺序,
+// 数目为 0 的格也带,合计 = 推进中那一步的任务数(状态为空的节点理论上不存在,不计入任何格)。
+func ledgerNodeStateSlots() []ledgerNodeStateCount {
+	states := []string{
+		NodeStatePendingStart, NodeStateRunning, NodeStateResolved, NodeStateClosed,
+		NodeStatePendingDev, NodeStateDeveloping, NodeStateHandedTest, NodeStateTesting,
+		NodeStateReadyOnline, NodeStateOnline, NodeStatePaused,
+	}
+	out := make([]ledgerNodeStateCount, 0, len(states))
+	for _, s := range states {
+		out = append(out, ledgerNodeStateCount{State: s, Label: nodeStateLabel(s)})
+	}
+	return out
+}
+
+func nodeStateAdd(states []ledgerNodeStateCount, state string) {
+	for i := range states {
+		if states[i].State == state {
+			states[i].Count++
+			return
+		}
+	}
+}
+
+// ledgerPmRow PM 负载的一行(主负责 PM 或整体交付的代管人,按人头):
+//   - Flows:在途(未完成)且记在 TA 名下的流程数,分析中的也算——分析也是 TA 的活
+//   - ActiveNodes:在办节点 = 已进入推进中的流程里还没关闭 / 上线 / 暂不上线的节点
+//     (分析中的流程还没有台账,不计);全体 PM 的在办之和 = 状态轨「推进中」在办各格的合计
+//   - OverdueNodes / ConfirmNodes:在办里逾期的、等 TA 确认(已解决待确认 + 已移交测试)的
+//   - MinRemainDays / MaxOverdueDays:最紧在办节点还剩几天(没有计时中的为 -1)、最久逾期天数(无逾期为 0)
+type ledgerPmRow struct {
+	UserID         string `json:"userId"`
+	Name           string `json:"name"`
+	Flows          int    `json:"flows"`
+	ActiveNodes    int    `json:"activeNodes"`
+	OverdueNodes   int    `json:"overdueNodes"`
+	ConfirmNodes   int    `json:"confirmNodes"`
+	MinRemainDays  int    `json:"minRemainDays"`
+	MaxOverdueDays int    `json:"maxOverdueDays"`
 }
 
 // ledgerNodeCard 要盯的节点卡片
@@ -102,19 +198,31 @@ type ledgerNodeCard struct {
 	WaitingOn   string `json:"waitingOn"` // 现在等谁(显示名或岗位名)
 }
 
+// ledgerNodeCell 矩阵墙上的一格(2026-12-17 大屏二次重做):一个节点的状态 + 结束日分级。
+// 格子按节点在流程里的先后(步骤序号 → 路径 → 节点标识)排列,前端只上色不显示文字。
+type ledgerNodeCell struct {
+	State string `json:"state"`
+	Grade string `json:"grade"`
+}
+
 // ledgerProjectRow 每条流程的台账进度
 type ledgerProjectRow struct {
-	ProjectID      string `json:"projectId"`
-	ProjectName    string `json:"projectName"`
-	PM             string `json:"pm"`
-	Phase          string `json:"phase"`       // running | confirm(分析中的台账项目不进这份聚合)
-	StalledDays    int    `json:"stalledDays"` // 几天没动(与列表接口 progress.stalledDays 同一口径)
-	Total          int    `json:"total"`
-	Done           int    `json:"done"`
-	Overdue        int    `json:"overdue"`
-	MaxOverdueDays int    `json:"maxOverdueDays"`
-	DueSoon        int    `json:"dueSoon"`
-	AwaitingPM     int    `json:"awaitingPm"`
+	ProjectID      string           `json:"projectId"`
+	ProjectName    string           `json:"projectName"`
+	PM             string           `json:"pm"`
+	Phase          string           `json:"phase"`       // running | confirm(分析中的台账项目不进这份聚合)
+	StalledDays    int              `json:"stalledDays"` // 几天没动(与列表接口 progress.stalledDays 同一口径)
+	Total          int              `json:"total"`
+	Done           int              `json:"done"`
+	Overdue        int              `json:"overdue"`
+	Overdue1       int              `json:"overdue1"` // 逾期一级 / 二级 / 三级的节点数(矩阵排序与右列计数用)
+	Overdue2       int              `json:"overdue2"`
+	Overdue3       int              `json:"overdue3"`
+	MaxOverdueDays int              `json:"maxOverdueDays"`
+	DueSoon        int              `json:"dueSoon"`
+	AwaitingPM     int              `json:"awaitingPm"`
+	MinRemainDays  int              `json:"minRemainDays"` // 最紧的在办节点还剩几天(计时中的;没有时为 -1)
+	Cells          []ledgerNodeCell `json:"cells"`         // 全部节点的格(含已了结),按流程内先后排
 }
 
 // progressOverview 大屏「项目推进情况」的三块聚合:要盯的项目、每一步平均花几天、现在大家都在等谁
@@ -530,26 +638,49 @@ func (s *postgresStore) progressAggregates(ctx context.Context, ov *overview) er
 	return nil
 }
 
-// ledgerAggregates 大屏的台账聚合:逐个已进入推进中 / 待确认的台账项目读节点台账,
-// 出「要盯的节点」(临期 + 逾期各级,按等级由前端分组)与「各流程进度」表。
-// 还在分析阶段(唯一阶段未通过)的台账项目不进这份聚合——它们还没有台账,由需求承接的
-// 全池诊断与推进监控的单元说话。
+// ledgerAggregates 大屏的台账聚合:出五样东西——
+//   - Steps:全部台账项目(在办 + 已完成)停在七步状态轨的哪一步,「N 条流程 · M 个任务」;
+//     还在分析的按细分环节报(待初析 / 待指派 / PM 分析中 / CTO 评估中,口径与 intakePhase 一致),
+//     任务数按诊断出的问题节点计;
+//   - NodeStates:推进中流程的节点按台账状态的拆分;
+//   - Nodes:「要盯的节点」(临期 + 逾期各级,按等级由前端分组),只对已进入推进中 / 待确认的项目算;
+//   - Rows:「各流程进度」表,同样只收推进中 / 待确认——还在分析的项目还没有台账,由需求承接的
+//     全池诊断与推进监控的单元说话;
+//   - PMLoad:PM 负载(主负责 PM 与整体交付的代管人按人头)。
+//
+// 全部取数批量化:与项目数无关的固定几条查询(见 ledgerOverview 的注释),几百条流程也不放大。
 func (s *postgresStore) ledgerAggregates(ctx context.Context, ov *overview) error {
-	lo := &ledgerOverview{Nodes: []ledgerNodeCard{}, Rows: []ledgerProjectRow{}}
+	lo := &ledgerOverview{
+		Steps: ledgerStepSlots(), NodeStates: ledgerNodeStateSlots(),
+		Nodes: []ledgerNodeCard{}, Rows: []ledgerProjectRow{}, PMLoad: []ledgerPmRow{},
+	}
 	ov.Ledger = lo
-	rows, err := s.db.QueryContext(ctx, `SELECT pr.id, pr.name, pr.completion_status, pr.template
-		FROM projects pr WHERE pr.status = 'active' ORDER BY pr.updated_at DESC`)
+
+	// 主查询:在办与已完成的台账项目都进状态轨;状态轨 / 进度行 / PM 负载要用的字段一次带全
+	// (搁置 / 取消的项目不上轨——大屏只回答「推得怎么样」)
+	rows, err := s.db.QueryContext(ctx, `SELECT pr.id, pr.name, pr.status, pr.completion_status, pr.triage_done_at,
+		COALESCE(pr.lead_pm_id,''), COALESCE(pr.manager_id,''), pr.created_at,
+		EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = pr.id AND m.role = $1),
+		COALESCE((SELECT st.status FROM project_stages st WHERE st.project_id = pr.id AND st.seq = pr.current_stage), ''),
+		(SELECT st.entered_at FROM project_stages st WHERE st.project_id = pr.id AND st.seq = pr.current_stage),
+		pr.template
+		FROM projects pr WHERE pr.status IN ('active','done') ORDER BY pr.updated_at DESC`, RolePM)
 	if err != nil {
 		return err
 	}
 	type proj struct {
-		id, name, completion string
+		id, name, status, completion, stageStatus, leadPM, manager string
+		triaged                                                    sql.NullTime
+		created                                                    time.Time
+		hasPM                                                      bool
+		stageEntered                                               sql.NullTime
 	}
 	var prs []proj
 	for rows.Next() {
 		var x proj
 		var raw []byte
-		if err := rows.Scan(&x.id, &x.name, &x.completion, &raw); err != nil {
+		if err := rows.Scan(&x.id, &x.name, &x.status, &x.completion, &x.triaged, &x.leadPM, &x.manager, &x.created,
+			&x.hasPM, &x.stageStatus, &x.stageEntered, &raw); err != nil {
 			rows.Close()
 			return err
 		}
@@ -562,52 +693,183 @@ func (s *postgresStore) ledgerAggregates(ctx context.Context, ov *overview) erro
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	now := time.Now()
+	ids := make([]string, 0, len(prs))
 	for _, p := range prs {
-		pr, err := getProject(ctx, s.db, p.id, false)
-		if err != nil || pr == nil {
-			return err
-		}
-		// 只收已进入推进中 / 待确认的(唯一阶段已通过);还在分析的不算
-		var stageStatus string
-		var stageEntered sql.NullTime
-		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(ps.status, ''), ps.entered_at FROM project_stages ps
-			JOIN projects x ON x.id = ps.project_id AND x.current_stage = ps.seq WHERE ps.project_id = $1`, p.id).Scan(&stageStatus, &stageEntered); err != nil && err != sql.ErrNoRows {
-			return err
-		}
-		if ledgerPhaseOf(pr, stageStatus) == PhaseLedgerIntake {
-			continue
-		}
-		nodes, err := loadLedgerNodesTx(ctx, s.db, pr)
+		ids = append(ids, p.id)
+	}
+
+	// ---- 批量取数(四条查询,与项目数无关) ----
+	// 1) As-Is 基线:每个项目的问题节点都从它来(与 loadLedgerNodesTx 同一份诊断,按 node_key 去重)
+	asIs, err := asIsStepsOf(ctx, s.db, ids)
+	if err != nil {
+		return err
+	}
+	diags := map[string][]LedgerNode{}
+	for pid, steps := range asIs {
+		diags[pid] = ledgerNodesFrom(steps, nil)
+	}
+	// 2) 台账列(intake_node_plans):双线计入的节点按 loadNodePlansTx 同一条规则合并
+	plansOf, err := s.nodePlansOf(ctx, ids)
+	if err != nil {
+		return err
+	}
+	// 3) 主负责 PM 成员:lead_pm_id 还在 PM 名单里就用它,否则取最早到岗的 PM(与 leadPMIDTx 同口径)
+	pmMembers := map[string][]string{}
+	if len(ids) > 0 {
+		mrows, err := s.db.QueryContext(ctx, `SELECT project_id, user_id FROM project_members
+			WHERE role = $1 AND project_id = ANY($2) ORDER BY project_id, created_at, user_id`, RolePM, ids)
 		if err != nil {
 			return err
 		}
-		gradeNodes(now, nodes, loadLedgerThresholds(ctx, s.db))
-		leadName := ""
-		if id, err := leadPMIDTx(ctx, s.db, pr.ID); err == nil && id != "" {
-			leadName, _ = userNameOfTx(ctx, s.db, id)
+		for mrows.Next() {
+			var pid, uid string
+			if err := mrows.Scan(&pid, &uid); err != nil {
+				mrows.Close()
+				return err
+			}
+			pmMembers[pid] = append(pmMembers[pid], uid)
 		}
-		entered := nullTimePtr(stageEntered)
-		stalled, err := stalledDaysTx(ctx, s.db, pr, entered)
-		if err != nil {
+		mrows.Close()
+		if err := mrows.Err(); err != nil {
 			return err
 		}
-		row := ledgerProjectRow{
-			ProjectID: pr.ID, ProjectName: pr.Name, PM: leadName,
-			Phase:       ledgerPhaseOf(pr, stageStatus),
-			StalledDays: stalled,
+	}
+	// 4) 最近一条进展事件(「几天没动」,与 stalledDaysTx 同一口径)
+	lastEvents, err := s.lastProgressEventsOf(ctx, ids)
+	if err != nil {
+		return err
+	}
+
+	// 全局一次:分级阈值与用户名表(不再逐项目查)
+	th := loadLedgerThresholds(ctx, s.db)
+	userByID := map[string]string{}
+	if users, err := s.ListUsers(); err == nil {
+		for _, u := range users {
+			userByID[u.ID] = displayName(u)
 		}
-		lo.Projects++
-		// 「现在等谁」:总行在办 = 负责人(空 = PM);分行在办前段 = CTO;待 PM 确认 = PM
-		userByID := map[string]string{}
-		if users, err := s.ListUsers(); err == nil {
-			for _, u := range users {
-				userByID[u.ID] = displayName(u)
+	}
+
+	now := time.Now()
+	// PM 负载的归集:每条流程只记一个人——整体交给 BH 管理的记代管人,其余记主负责 PM
+	pmAggs := map[string]*ledgerPmRow{}
+	pmOf := func(p proj) string {
+		if p.manager != "" {
+			return p.manager
+		}
+		lead := p.leadPM
+		members := pmMembers[p.id]
+		if lead == "" || len(members) == 0 || !containsID(members, lead) {
+			if len(members) > 0 {
+				lead = members[0]
+			} else {
+				lead = ""
 			}
 		}
+		return lead
+	}
+	stalledOf := func(p proj) int {
+		if t, ok := lastEvents[p.id]; ok {
+			tt := t
+			return daysSinceFull(now, &tt)
+		}
+		if p.stageEntered.Valid {
+			t := p.stageEntered.Time
+			return daysSinceFull(now, &t)
+		}
+		t := p.created
+		return daysSinceFull(now, &t)
+	}
+
+	for _, p := range prs {
+		// 这个项目的全部问题节点(诊断 + 台账列合并),按当前日期与阈值分级
+		nodes := diags[p.id]
+		if plans := plansOf[p.id]; len(plans) > 0 {
+			nodes = ledgerNodesFrom(asIs[p.id], plans)
+		}
+		gradeNodes(now, nodes, th)
+		tasks := len(nodes)
+
+		// 状态轨:按大状态落格;已完成的不再出 rows(它已经没有在办的节点了)
+		var inRows bool
+		switch {
+		case p.status == ProjDone:
+			stepAdd(lo.Steps, "done", tasks)
+		case p.completion == CompletionPending:
+			stepAdd(lo.Steps, "confirm", tasks) // 待确认的项目也进 rows:节点还挂着「待 PMO 最终确认」的牌
+			inRows = true
+		case p.stageStatus == StageApproved:
+			stepAdd(lo.Steps, "running", tasks)
+			inRows = true
+			// 推进中的节点按台账状态拆分(状态为空的节点理论上不存在,不计入任何格)
+			for _, nd := range nodes {
+				if nd.State != "" {
+					nodeStateAdd(lo.NodeStates, nd.State)
+				}
+			}
+		case p.stageStatus == StageInReview:
+			stepAdd(lo.Steps, "assess", tasks)
+		case p.hasPM:
+			stepAdd(lo.Steps, "advance", tasks)
+		case p.triaged.Valid:
+			stepAdd(lo.Steps, "assign", tasks)
+		default:
+			stepAdd(lo.Steps, "triage", tasks)
+		}
+
+		// PM 负载:流程数(分析中的也算,已完成的不算——它不再是任何人的负载);
+		// 在办 / 逾期 / 等确认 / 最紧只对有台账的(推进中、待确认)算
+		if p.status != ProjDone {
+			if owner := pmOf(p); owner != "" {
+				a := pmAggs[owner]
+				if a == nil {
+					a = &ledgerPmRow{UserID: owner, Name: userByID[owner], MinRemainDays: -1}
+					pmAggs[owner] = a
+				}
+				a.Flows++
+				if inRows {
+					for _, nd := range nodes {
+						if nodeFinished(nd.State) || nd.State == NodeStatePaused {
+							continue
+						}
+						a.ActiveNodes++
+						if nd.Grade == NodeGradeOverdue1 || nd.Grade == NodeGradeOverdue2 || nd.Grade == NodeGradeOverdue3 {
+							a.OverdueNodes++
+							if nd.OverdueDays > a.MaxOverdueDays {
+								a.MaxOverdueDays = nd.OverdueDays
+							}
+						}
+						if nd.State == NodeStateResolved || nd.State == NodeStateHandedTest {
+							a.ConfirmNodes++
+						}
+						if (nd.Grade == NodeGradeNormal || nd.Grade == NodeGradeSoon) && (a.MinRemainDays == -1 || nd.RemainDays < a.MinRemainDays) {
+							a.MinRemainDays = nd.RemainDays
+						}
+					}
+				}
+			}
+		}
+
+		if !inRows {
+			continue
+		}
+		// 走到这里的只有推进中 / 待确认:出「要盯的节点」与进度行
+		leadName := userByID[pmOf(p)]
+		row := ledgerProjectRow{
+			ProjectID: p.id, ProjectName: p.name, PM: leadName,
+			Phase:       phaseOf(p.status, p.completion, p.stageStatus),
+			StalledDays: stalledOf(p),
+		}
+		lo.Projects++
+		minRemain := -1
 		for _, nd := range nodes {
 			if nodeFinished(nd.State) || nd.State == NodeStatePaused {
 				continue
+			}
+			// 最紧的在办节点:只数计时中的(正常 / 临期),逾期的另有 maxOverdueDays 说话
+			if nd.Grade == NodeGradeNormal || nd.Grade == NodeGradeSoon {
+				if minRemain == -1 || nd.RemainDays < minRemain {
+					minRemain = nd.RemainDays
+				}
 			}
 			if nd.Grade == NodeGradeSoon || nd.Grade == NodeGradeOverdue1 || nd.Grade == NodeGradeOverdue2 || nd.Grade == NodeGradeOverdue3 {
 				waiting := ""
@@ -622,20 +884,89 @@ func (s *postgresStore) ledgerAggregates(ctx context.Context, ov *overview) erro
 					waiting = "PM " + leadName
 				}
 				lo.Nodes = append(lo.Nodes, ledgerNodeCard{
-					ProjectID: pr.ID, ProjectName: pr.Name, NodeKey: nd.NodeKey, Name: nd.Name,
+					ProjectID: p.id, ProjectName: p.name, NodeKey: nd.NodeKey, Name: nd.Name,
 					Line: nd.Line, Impl: nd.Impl, State: nd.State, StateLabel: nodeStateLabel(nd.State),
 					Grade: nd.Grade, GradeLabel: nodeGradeLabel(nd.Grade),
 					OverdueDays: nd.OverdueDays, RemainDays: nd.RemainDays, DueDate: nd.DueDate, WaitingOn: waiting,
 				})
 			}
 		}
+		row.MinRemainDays = minRemain
 		s2 := ledgerSummaryOf(nodes)
 		row.Total, row.Done = s2.Total, s2.Done
 		row.Overdue = s2.Overdue1 + s2.Overdue2 + s2.Overdue3
+		row.Overdue1, row.Overdue2, row.Overdue3 = s2.Overdue1, s2.Overdue2, s2.Overdue3
 		row.MaxOverdueDays, row.DueSoon, row.AwaitingPM = s2.MaxOverdueDays, s2.DueSoon, s2.AwaitingPM
+		row.Cells = ledgerCellsOf(nodes)
 		lo.Rows = append(lo.Rows, row)
 	}
+
+	// PM 负载按从重到轻排:在办节点多的在前,同数看逾期、等确认、流程数
+	for _, a := range pmAggs {
+		lo.PMLoad = append(lo.PMLoad, *a)
+	}
+	sort.Slice(lo.PMLoad, func(i, j int) bool {
+		a, b := lo.PMLoad[i], lo.PMLoad[j]
+		if a.ActiveNodes != b.ActiveNodes {
+			return a.ActiveNodes > b.ActiveNodes
+		}
+		if a.OverdueNodes != b.OverdueNodes {
+			return a.OverdueNodes > b.OverdueNodes
+		}
+		if a.ConfirmNodes != b.ConfirmNodes {
+			return a.ConfirmNodes > b.ConfirmNodes
+		}
+		if a.Flows != b.Flows {
+			return a.Flows > b.Flows
+		}
+		return a.Name < b.Name
+	})
 	return nil
+}
+
+// containsID 判断 id 是否在列表里(小列表,线性即可)
+func containsID(list []string, id string) bool {
+	for _, x := range list {
+		if x == id {
+			return true
+		}
+	}
+	return false
+}
+
+// ledgerCellsOf 一条流程的矩阵格:按节点在流程里的先后(步骤序号 → 路径 → 节点标识)排序,
+// 每格只带状态与分级,不带文字(格子的含义靠大屏图例说明)。
+func ledgerCellsOf(nodes []LedgerNode) []ledgerNodeCell {
+	sorted := make([]LedgerNode, len(nodes))
+	copy(sorted, nodes)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].Step != sorted[j].Step {
+			return sorted[i].Step < sorted[j].Step
+		}
+		if sorted[i].Path != sorted[j].Path {
+			return sorted[i].Path < sorted[j].Path
+		}
+		return sorted[i].NodeKey < sorted[j].NodeKey
+	})
+	cells := make([]ledgerNodeCell, 0, len(sorted))
+	for _, nd := range sorted {
+		cells = append(cells, ledgerNodeCell{State: nd.State, Grade: nd.Grade})
+	}
+	return cells
+}
+
+// phaseOf 台账项目的大状态(ledgerPhaseOf 的散装版:主查询不再取整只 Project)
+func phaseOf(status, completion, stageStatus string) string {
+	if status == ProjDone {
+		return PhaseLedgerDone
+	}
+	if completion == CompletionPending {
+		return PhaseLedgerConfirm
+	}
+	if stageStatus == StageApproved {
+		return PhaseLedgerRunning
+	}
+	return PhaseLedgerIntake
 }
 
 // stageDayStats 每个阶段平均花几天:已离开(entered_at → exited_at)与仍在途(entered_at → now)
