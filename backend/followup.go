@@ -100,7 +100,7 @@ func registerDefinitionRoutes(mux *http.ServeMux, st *postgresStore) {
 			}
 		}
 		if !allowed {
-			writeError(w, http.StatusForbidden, "只有项目成员、CTO 或管理员可以修改流程；提交人可在需求开始处理前自行修改")
+			writeError(w, http.StatusForbidden, "只有项目成员、CTO、PMO 或管理员可以修改流程；提交人可在需求开始处理前自行修改")
 			return
 		}
 		var body Process

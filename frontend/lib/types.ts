@@ -672,7 +672,7 @@ export interface IntakeNode extends NodeRef {
   dueDate?: string;
   assigneeId: string;
   assigneeName: string;
-  /** 台账负责人:总行节点是项目里的一位 BH(空 = PM 兼管);分行节点归 CTO,恒为空 */
+  /** 台账负责人:交给 BH 接管的节点(总行或分行)= 接管人,有权改状态;没接管的总行节点是项目里的一位 BH(空 = PM 兼管);没接管的分行节点归 CTO,恒为空 */
   ownerId?: string;
   ownerName?: string;
   updatedByName: string;

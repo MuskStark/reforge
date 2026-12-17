@@ -157,10 +157,10 @@ func TestCapsMatrix(t *testing.T) {
 		{"管理员全权", admin, nil, false, func(c caps) bool {
 			return c.assign() && c.skip() && c.manage() && c.canReview(RoleHandler) && c.triage() && c.finalReview() && c.transfer() && c.takeBack()
 		}, true},
-		// PMO 是全局岗位:初级分析、指派 PM、终审都不需要逐项目授予;除此以外仍然只读
-		{"PMO 可初析、指派 PM、终审", pmo, nil, false, func(c caps) bool { return c.triage() && c.assign() && c.finalReview() }, true},
+		// PMO 是全局岗位:初级分析、指派 PM、终审都不需要逐项目授予;另能改流程定义(2026-12-17 放开),除此以外仍然只读
+		{"PMO 可初析、指派 PM、终审、改流程", pmo, nil, false, func(c caps) bool { return c.triage() && c.assign() && c.finalReview() && c.editFlow() }, true},
 		{"PMO 不能推进、表决、跳过", pmo, nil, false, func(c caps) bool {
-			return c.manage() || c.canReview(RoleCTO) || c.canReview(RoleHandler) || c.skip() || c.editFlow()
+			return c.manage() || c.canReview(RoleCTO) || c.canReview(RoleHandler) || c.skip()
 		}, false},
 		{"PMO 不能分配 BH / TH / PMO 成员", pmo, nil, false, func(c caps) bool { return c.canAssign(RoleHandler) || c.canAssign(RoleDev) || c.canAssign(RoleViewer) }, false},
 		{"PMO 被加进项目后仍然只读(不参与评论与工作项)", pmo, []string{RoleViewer}, false, func(c caps) bool { return c.member() || c.manage() }, false},

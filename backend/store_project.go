@@ -636,21 +636,20 @@ func (s *postgresStore) EnsureStageDueDates(ctx context.Context) error {
 	return nil
 }
 
-// ---- 存量项目迁移:旧七阶段默认立项、还停在「已指派 PM、没往下做」的项目迁到节点台账 ----
+// ---- 存量项目迁移:旧七阶段默认立项、还停在第一阶段的项目全部迁到节点台账 ----
 
 // ledgerMigrateCandidates 台账迁移的候选条件(模板形状在 Go 里与旧内置默认逐项比对)。
+// 2026-12-17 用户要求「数据要完成全量向新模板迁移」:不再限定在途、也不再排除在评审中的——
+// 第一阶段的评审单(G1,CTO 表决)正是台账模式「CTO 评估中」用的同一张单,原样保留。
 // 迁移过的项目靠 events 里的 project_migrated_to_ledger 事件做标记,之后不再重复尝试。
 const ledgerMigrateCandidates = `SELECT pr.id, pr.template
 	FROM projects pr
-	WHERE pr.status = 'active'
-	  AND pr.current_stage = 1
+	WHERE pr.current_stage = 1
 	  AND pr.intake_passed_at IS NULL
 	  AND COALESCE(pr.final_status, '') = ''
-	  AND COALESCE(pr.completion_status, '') = ''
+	  AND (COALESCE(pr.completion_status, '') = '' OR pr.completion_status = '` + CompletionApproved + `')
 	  AND EXISTS (SELECT 1 FROM project_stages ps
-	      WHERE ps.project_id = pr.id AND ps.seq = 1 AND ps.status IN ('pending','in_progress'))
-	  AND NOT EXISTS (SELECT 1 FROM gate_reviews r
-	      WHERE r.project_id = pr.id AND r.status = 'pending')
+	      WHERE ps.project_id = pr.id AND ps.seq = 1 AND ps.status IN ('pending','in_progress','in_review'))
 	  AND NOT EXISTS (SELECT 1 FROM process_versions v
 	      WHERE v.project_id = pr.id AND v.kind IN ('to_be','published'))
 	  AND NOT EXISTS (SELECT 1 FROM events e
@@ -658,10 +657,13 @@ const ledgerMigrateCandidates = `SELECT pr.id, pr.template
 	ORDER BY pr.created_at, pr.id`
 
 // MigrateProjectsToLedger 启动时的存量迁移(幂等,在 EnsureProjects / EnsureStageDueDates 之后执行):
-// 把「旧七阶段内置默认立项、active、停在第一阶段(待指派 / PM 分析中)、还没提交过评审定论、
-// 没有任何 To-Be / 已发布快照」的项目迁到节点台账——模板快照换成当前的新内置默认(单阶段
-// 「分析定责」),删掉第 2 起的阶段行与后面阶段还没动过的必交付物,其余数据(triage、成员、
-// 承接方案、原因 / 方案 / 交由、CTO 协助、评论、事件、通知、As-Is 快照)原样保留。
+// 把「旧七阶段内置默认立项、还停在第一阶段(待指派 / PM 分析中 / 第一阶段评审中)、没有已通过的
+// 承接、没有任何 To-Be / 已发布快照」的项目迁到节点台账——模板快照换成当前的新内置默认(单阶段
+// 「分析定责」),删掉第 2 起的阶段行与后面阶段还没动过的必交付物(挂了评论的留着不删),其余数据
+// (项目状态含已完成 / 已搁置、triage、成员、承接方案、原因 / 方案 / 交由、第一阶段的评审单、
+// CTO 协助、评论、事件、通知、As-Is 快照)原样保留。
+// 仍然不迁、要人工处理的只有两类(生产库里都没有):已经进到后面阶段的项目(进度落在后面的阶段,
+// 迁过去会丢进度),以及模板快照不是旧内置默认(管理员定制过)的项目。
 // 每个项目一个事务;单个项目失败只跳过并记日志,不影响启动。迁移成功的项目写一条
 // project_migrated_to_ledger 事件作为标记。返回成功迁移的项目数。
 func (s *postgresStore) MigrateProjectsToLedger(ctx context.Context) (int, error) {
@@ -711,8 +713,9 @@ func migrateProjectToLedgerTx(ctx context.Context, tx *sql.Tx, projectID string)
 	if err != nil {
 		return err
 	}
-	if pr == nil || pr.Status != ProjActive || pr.CurrentStage != 1 ||
-		pr.IntakePassedAt != nil || pr.FinalStatus != "" || pr.CompletionStatus != "" ||
+	// 已完成的项目完成状态是「已核准」,照迁;「待核准」(PM 申请了、PMO 还没批)的不迁,免得批到一半换了口径
+	if pr == nil || pr.CurrentStage != 1 ||
+		pr.IntakePassedAt != nil || pr.FinalStatus != "" || (pr.CompletionStatus != "" && pr.CompletionStatus != CompletionApproved) ||
 		!sameTemplateShape(pr.template(), legacyBuiltinTemplates) {
 		return nil
 	}
@@ -721,18 +724,18 @@ func migrateProjectToLedgerTx(ctx context.Context, tx *sql.Tx, projectID string)
 		return err
 	}
 	st1, ok := stageStatusOf(stages, 1)
-	if !ok || (st1.Status != StagePending && st1.Status != StageInProgress) {
+	if !ok || (st1.Status != StagePending && st1.Status != StageInProgress && st1.Status != StageInReview) {
 		return nil
 	}
-	var pendingReviews, snapshots, migrated int
+	// 第一阶段在评审中:那张单(G1,CTO 表决)原样保留,迁过来就是台账模式的「CTO 评估中」
+	var snapshots, migrated int
 	if err := tx.QueryRowContext(ctx, `SELECT
-		(SELECT count(*) FROM gate_reviews WHERE project_id = $1 AND status = 'pending'),
 		(SELECT count(*) FROM process_versions WHERE project_id = $1 AND kind IN ('to_be','published')),
 		(SELECT count(*) FROM events WHERE project_id = $1 AND kind = 'project_migrated_to_ledger')`,
-		pr.ID).Scan(&pendingReviews, &snapshots, &migrated); err != nil {
+		pr.ID).Scan(&snapshots, &migrated); err != nil {
 		return err
 	}
-	if pendingReviews > 0 || snapshots > 0 || migrated > 0 {
+	if snapshots > 0 || migrated > 0 {
 		return nil
 	}
 
@@ -748,15 +751,15 @@ func migrateProjectToLedgerTx(ctx context.Context, tx *sql.Tx, projectID string)
 		return err
 	}
 	// 后面阶段还没动过的必交付物一并删掉(先删它们的关系链接);其余工作项保留。
-	// 挂在这些交付物上的评论不删也不改——外键冲突会让整个迁移失败跳过,该项目保持存量模式(见调用方)
-	if _, err := tx.ExecContext(ctx, `DELETE FROM work_item_links WHERE from_id IN
-		(SELECT id FROM work_items WHERE project_id = $1 AND stage_seq > 1 AND required AND status = 'todo')
-		OR to_id IN
-		(SELECT id FROM work_items WHERE project_id = $1 AND stage_seq > 1 AND required AND status = 'todo')`, pr.ID); err != nil {
+	// 上面挂了评论的那几条留着不删(评论不删也不改)——它们和自定义工作项一样留着,不再让整个迁移失败
+	const laterDeliverables = `(SELECT id FROM work_items w
+		WHERE w.project_id = $1 AND w.stage_seq > 1 AND w.required AND w.status = 'todo'
+		  AND NOT EXISTS (SELECT 1 FROM comments c WHERE c.item_id = w.id))`
+	if _, err := tx.ExecContext(ctx, `DELETE FROM work_item_links WHERE from_id IN `+laterDeliverables+
+		` OR to_id IN `+laterDeliverables, pr.ID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM work_items
-		WHERE project_id = $1 AND stage_seq > 1 AND required AND status = 'todo'`, pr.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM work_items WHERE id IN `+laterDeliverables, pr.ID); err != nil {
 		return err
 	}
 	// 迁移标记事件:时间线里能看出「项目已迁到节点台账」,也是幂等的判定依据

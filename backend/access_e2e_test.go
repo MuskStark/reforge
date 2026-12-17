@@ -329,8 +329,8 @@ func TestEditFlowPermission(t *testing.T) {
 		e.must(admin, "PUT", "/api/projects/"+pid+"/members", map[string]any{"userId": m.user, "role": m.role, "action": "add"})
 	}
 
-	// ---- 节点上的经办人都能改,保存生效并写进时间线 ----
-	for i, tok := range []string{pm, bh, th} {
+	// ---- 节点上的经办人与 PMO 都能改,保存生效并写进时间线 ----
+	for i, tok := range []string{pm, bh, th, gm} {
 		name := fmt.Sprintf("采购申请审批流程·改%d", i+1)
 		if code, out := rename(tok, name); code != 200 || out["name"] != name {
 			t.Fatalf("项目成员应能修改流程,得到 %d: %v", code, out)
@@ -341,7 +341,7 @@ func TestEditFlowPermission(t *testing.T) {
 	}
 	// 流程改名后项目(工作台、看板、大屏读的那份)必须跟着改,否则后台改了名、项目里还是旧的;
 	// 申报人同样是提交时从流程复制的副本,也要一起同步
-	lastName := "采购申请审批流程·改3"
+	lastName := "采购申请审批流程·改4"
 	proj := e.must(admin, "GET", "/api/projects/"+pid, nil)
 	if got := dig(proj, "name"); got != lastName {
 		t.Fatalf("流程改名后项目名应同步为 %q,得到 %v", lastName, got)
@@ -360,12 +360,12 @@ func TestEditFlowPermission(t *testing.T) {
 		t.Fatalf("BH 修改流程应记入时间线: %+v", events)
 	}
 
-	// ---- GM 成员、项目外的人、未登录:都不能改 ----
-	for _, tok := range []string{gm, outsider} {
+	// ---- 项目外的人、未登录:都不能改(PMO 岗位 2026-12-17 起能改) ----
+	for _, tok := range []string{outsider} {
 		e.fail(tok, "PUT", path+"?via=form", processPayload("越权"), 403, "只有项目成员")
 	}
 	e.fail("", "PUT", path+"?via=form", processPayload("未登录"), 401, "未登录")
-	if savedName() != "采购申请审批流程·改3" {
+	if savedName() != "采购申请审批流程·改4" {
 		t.Fatalf("被拒绝的保存不应改动流程,得到 %q", savedName())
 	}
 
@@ -374,7 +374,7 @@ func TestEditFlowPermission(t *testing.T) {
 		token         string
 		editFlow, man bool
 	}{
-		{admin, true, true}, {cto, true, true}, {pm, true, true}, {bh, true, false}, {th, true, false}, {gm, false, false}, {outsider, false, false},
+		{admin, true, true}, {cto, true, true}, {pm, true, true}, {bh, true, false}, {th, true, false}, {gm, true, false}, {outsider, false, false},
 	} {
 		view := e.must(who.token, "GET", "/api/projects/"+pid, nil)
 		got(t, view, "can", "editFlow", who.editFlow)
@@ -385,6 +385,84 @@ func TestEditFlowPermission(t *testing.T) {
 	e.expectCode(e.member(admin, pid, bhID, RoleHandler, "remove"), 200, "管理员应能移出 BH")
 	e.fail(bh, "PUT", path+"?via=form", processPayload("离队后"), 403, "只有项目成员")
 	got(t, e.must(bh, "GET", "/api/projects/"+pid, nil), "can", "editFlow", false)
+}
+
+// 台账模式(2026-12-16 流程重设计后的新默认:单阶段「分析定责」)下,流程定义的修改权限与存量七阶段同一份口径:
+// 项目里的 PM / BH / TH 成员、CTO、PMO 岗位(2026-12-17 放开,在不在项目里都能改)与管理员能改;项目外的人不能;
+// 纯提交人在需求还没被处理(初析未完成、未指派 PM)时也能改单。TestEditFlowPermission 立项的项目
+// 在重设计后也落在台账模式,这里把它显式钉住:防止台账分支日后被单独调整时把成员改流程的口子收窄。
+func TestEditFlowLedgerPermission(t *testing.T) {
+	e := newTestEnv(t)
+	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+	pm, pmID := e.createUser(admin, "李经理", RolePM)
+	bh, bhID := e.createUser(admin, "王经办", RoleHandler)
+	th, thID := e.createUser(admin, "钱开发", RoleDev)
+	pmo, _ := e.createUser(admin, "周琳", RoleViewer)
+	outsider, _ := e.createUser(admin, "路人甲", RoleHandler)
+	plain, _ := e.createUser(admin, "路人丁", RoleNone)
+
+	// 纯提交人提交流程:先确认立项确实按新默认模板落在台账模式(单阶段、无关卡)
+	if code, _ := e.req(plain, "POST", "/api/processes", processPayload("台账改流程")); code != 201 {
+		t.Fatalf("提交流程期望 201")
+	}
+	pid := e.projectByName(plain, "台账改流程")
+	stages := dig(e.project(admin, pid), "stages").([]any)
+	if len(stages) != 1 || dig(stages[0], "key") != "intake" || dig(stages[0], "gate") != "" {
+		t.Fatalf("新提交流程应按单阶段台账模板立项: %+v", stages)
+	}
+	processID := dig(e.project(admin, pid), "processId").(string)
+	path := "/api/admin/processes/" + processID
+	// 取当前定义改名后保存;返回状态码与保存结果
+	rename := func(token, name string) (int, map[string]any) {
+		cur := e.must(admin, "GET", path, nil)
+		cur["name"] = name
+		return e.req(token, "PUT", path+"?via=chart", cur)
+	}
+
+	// ---- 改单窗口:初析未完成、未指派 PM,纯提交人能改自己的流程 ----
+	if code, out := rename(plain, "台账改流程·提交人改"); code != 200 || out["name"] != "台账改流程·提交人改" {
+		t.Fatalf("未被处理的提交人应能改单,得到 %d: %v", code, out)
+	}
+
+	// ---- 项目外的人不能改;PMO 岗位不在项目里也能改(2026-12-17 放开) ----
+	e.fail(outsider, "PUT", path+"?via=chart", processPayload("外人偷改"), 403, "只有项目成员")
+	if code, out := e.req(pmo, "PUT", path+"?via=chart", processPayload("台账改流程·PMO 不在项目里改")); code != 200 || out["name"] != "台账改流程·PMO 不在项目里改" {
+		t.Fatalf("PMO 岗位不在项目里也应能修改流程,得到 %d: %v", code, out)
+	}
+
+	// ---- 项目成员:PM / BH / TH 都能改 ----
+	for _, m := range []struct{ user, role string }{{pmID, RolePM}, {bhID, RoleHandler}, {thID, RoleDev}} {
+		e.expectCode(e.member(admin, pid, m.user, m.role, "add"), 200, "管理员应能加成员")
+	}
+	for i, tok := range []string{pm, bh, th} {
+		name := fmt.Sprintf("台账改流程·成员改%d", i+1)
+		if code, out := rename(tok, name); code != 200 || out["name"] != name {
+			t.Fatalf("台账项目成员应能修改流程,得到 %d: %v", code, out)
+		}
+	}
+	if code, out := e.req(pmo, "PUT", path+"?via=chart", processPayload("台账改流程·PMO 改")); code != 200 || out["name"] != "台账改流程·PMO 改" {
+		t.Fatalf("PMO 应能修改流程,得到 %d: %v", code, out)
+	}
+
+	// ---- 能力字段:前端「修改流程」入口的显隐依据,要和服务端校验同口径 ----
+	got(t, e.must(pm, "GET", "/api/projects/"+pid, nil), "can", "editFlow", true)
+	got(t, e.must(bh, "GET", "/api/projects/"+pid, nil), "can", "editFlow", true)
+	got(t, e.must(th, "GET", "/api/projects/"+pid, nil), "can", "editFlow", true)
+	got(t, e.must(pmo, "GET", "/api/projects/"+pid, nil), "can", "editFlow", true)
+	// 纯提交人不是成员,can.editFlow 恒为 false;TA 的入口走的是 canEditSubmission 改单窗口
+	got(t, e.must(plain, "GET", "/api/projects/"+pid, nil), "can", "editFlow", false)
+
+	// ---- 成员改流程(改图)写进项目时间线 ----
+	sawBH := false
+	_, events := e.list(admin, "/api/projects/"+pid+"/events")
+	for _, raw := range events {
+		if dig(raw, "kind") == "edited_chart" && dig(raw, "actorName") == "王经办" {
+			sawBH = true
+		}
+	}
+	if !sawBH {
+		t.Fatalf("BH 在台账项目里改流程应记入时间线: %+v", events)
+	}
 }
 
 func TestFirstLoginMustChangePassword(t *testing.T) {

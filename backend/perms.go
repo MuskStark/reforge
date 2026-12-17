@@ -82,8 +82,9 @@ func (c caps) triage() bool { return c.Admin || c.PMO }
 func (c caps) finalReview() bool { return c.Admin || c.PMO }
 
 // editFlow 能否修改流程定义(表单与流程图)。节点上的经办人最清楚流程实际怎么走,
-// 所以项目里的 PM、BH、TH 都能改,管理员与 CTO 照旧;PMO 在项目里仍是只读。
-func (c caps) editFlow() bool { return c.Admin || c.CTO || c.PM || c.Handler || c.Dev }
+// 所以项目里的 PM、BH、TH 都能改,管理员与 CTO 照旧;PMO 岗位也能改(2026-12-17 用户放开:
+// 初析时看出现场填的流程不对,顺手就能改,不用先找人)。PMO 在项目里的其他事仍是只读。
+func (c caps) editFlow() bool { return c.Admin || c.CTO || c.PMO || c.PM || c.Handler || c.Dev }
 
 // canReview 能否在某类关卡上表决
 func (c caps) canReview(reviewerRole string) bool {

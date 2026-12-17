@@ -20,7 +20,7 @@ func TestMigrateLegacyProjectsToLedger(t *testing.T) {
 	cto, _ := e.createUser(admin, "张技术", RoleCTO)
 	pmo, _ := e.createUser(admin, "周琳", RoleViewer)
 	pm, pmID := e.createUser(admin, "陈昊", RolePM)
-	_, bhID := e.createUser(admin, "王经办", RoleHandler)
+	bhToken, bhID := e.createUser(admin, "王经办", RoleHandler)
 
 	// 全部旧项目都在旧七阶段默认模板下立出
 	e.useLegacyTemplates(admin)
@@ -85,7 +85,8 @@ func TestMigrateLegacyProjectsToLedger(t *testing.T) {
 		t.Fatalf("迁移前后面阶段的必交付物应存在: %+v", items3)
 	}
 
-	// 冲突项目:同样停在分析中,但给后面阶段的必交付物挂一条评论——外键冲突,迁移应跳过它
+	// 挂了评论的项目:同样停在分析中,但给后面阶段的一条必交付物挂了评论——迁移不能因此失败,
+	// 那条交付物留着(评论不删),其余没动过的必交付物照删
 	pidConflict := submit("迁移冲突·分析中")
 	triage(pidConflict)
 	addPM(pidConflict)
@@ -141,20 +142,28 @@ func TestMigrateLegacyProjectsToLedger(t *testing.T) {
 	// 恢复旧默认模板(后续不再立新项目,恢复只为干净)
 	e.useLegacyTemplates(admin)
 
-	// ---- 执行迁移:只有 甲 / 乙 / 丙 迁;冲突项目外键失败跳过 ----
+	// ---- 执行迁移(全量):还停在第一阶段的旧模板项目全迁——在途的 甲乙丙丁、挂了评论的、已完成 / 已搁置的;
+	// 只有已进到后面阶段的(戊)和定制过模板的(辛)不动 ----
 	n, err := e.st.MigrateProjectsToLedger(ctx)
 	if err != nil {
 		t.Fatalf("迁移失败: %v", err)
 	}
-	if n != 3 {
-		t.Fatalf("应迁移 3 个项目(甲乙丙),得到 %d", n)
+	if n != 7 {
+		t.Fatalf("应迁移 7 个项目(甲乙丙丁 + 挂评论的 + 己庚),得到 %d", n)
 	}
 
 	// ---- 该迁的:模板单阶段、阶段表只剩一行且无关卡、事件写入、/ledger 可用 ----
 	for _, tc := range []struct {
 		pid       string
 		stageStat string
-	}{{pidPending, StagePending}, {pidTriaged, StagePending}, {pidAdvanced, StageInProgress}} {
+		phase     string
+	}{
+		{pidPending, StagePending, "intake"}, {pidTriaged, StagePending, "intake"}, {pidAdvanced, StageInProgress, "intake"},
+		{pidConflict, StageInProgress, "intake"},
+		{pidReviewing, StageInReview, "intake"}, // 评审单保留:迁过来就是「CTO 评估中」
+		{pidDone, StageInProgress, "done"},
+		{pidHeld, StageInProgress, "intake"},
+	} {
 		proj := e.project(admin, tc.pid)
 		if n := len(dig(proj, "stages").([]any)); n != 1 {
 			t.Fatalf("%s 迁移后应只剩 1 个阶段,得到 %d", tc.pid, n)
@@ -167,8 +176,25 @@ func TestMigrateLegacyProjectsToLedger(t *testing.T) {
 			t.Fatalf("%s 应有迁移事件", tc.pid)
 		}
 		lv := e.ledgerOf(admin, tc.pid)
-		got(t, lv, "phase", "intake")
+		got(t, lv, "phase", tc.phase)
 	}
+
+	// ---- 丁:第一阶段的评审单还在、仍待表决;CTO 补上逐节点结论就能通过,项目进入推进中、台账建立 ----
+	_, pend := e.list(cto, "/api/reviews/pending")
+	if len(pend) != 1 {
+		t.Fatalf("在评审中的项目迁完后 CTO 应仍看到 1 张待评估: %+v", pend)
+	}
+	got(t, e.intake(pm, pidReviewing), "phase", PhaseAssess)
+	e.approveIntakeWith(cto, pidReviewing, dig(pend[0], "id").(string), "可行")
+	projR := e.project(pm, pidReviewing)
+	got(t, projR, "stages", "0", "status", StageApproved)
+	got(t, projR, "intake", "phase", PhaseRunning)
+	if nn := len(dig(e.ledgerOf(pm, pidReviewing), "nodes").([]any)); nn == 0 {
+		t.Fatalf("通过评估后台账应已建立")
+	}
+	// ---- 己:已完成的项目迁完仍是已完成 ----
+	got(t, e.project(admin, pidDone), "status", ProjDone)
+	got(t, e.project(admin, pidHeld), "status", ProjOnHold)
 
 	// ---- 丙:triage、成员、原因、交由、评论、自定义工作项都在;后面阶段的必交付物没了 ----
 	proj := e.project(pm, pidAdvanced)
@@ -215,16 +241,23 @@ func TestMigrateLegacyProjectsToLedger(t *testing.T) {
 	got(t, v, "analysisStep", "reason")
 	got(t, v, "reasonsLeft", float64(2))
 
-	// ---- 不该迁的:/ledger 仍 404,字段一字不变 ----
-	unchanged := func(pid string) {
-		e.t.Helper()
-		e.fail(admin, "GET", "/api/projects/"+pid+"/ledger", nil, 404, "台账")
+	// ---- 挂了评论的项目也迁了:只剩 1 个阶段,评论与它挂的那条交付物都还在,其余必交付物已删 ----
+	if n := len(dig(e.project(admin, pidConflict), "stages").([]any)); n != 1 {
+		t.Fatalf("挂了评论的项目迁移后应只剩 1 个阶段: %d", n)
 	}
-	e.fail(admin, "GET", "/api/projects/"+pidConflict+"/ledger", nil, 404, "台账")
-	if n := len(dig(e.project(admin, pidConflict), "stages").([]any)); n != 7 {
-		t.Fatalf("冲突项目应保持 7 阶段: %d", n)
+	_, conflictItems := e.list(admin, "/api/projects/"+pidConflict+"/items")
+	sawKept, sawLaterOther := false, false
+	for _, raw := range conflictItems {
+		it := raw.(map[string]any)
+		if it["id"] == deliverableID {
+			sawKept = true
+		} else if it["required"] == true && dig(it, "stageSeq").(float64) > 1 {
+			sawLaterOther = true
+		}
 	}
-	got(t, e.project(admin, pidConflict), "stages", "0", "status", StageInProgress)
+	if !sawKept || sawLaterOther {
+		t.Fatalf("挂评论的必交付物应保留、其余后面阶段的必交付物应删掉: %+v", conflictItems)
+	}
 	_, conflictComments := e.list(admin, "/api/projects/"+pidConflict+"/comments")
 	foundConflictComment := false
 	for _, raw := range conflictComments {
@@ -235,20 +268,16 @@ func TestMigrateLegacyProjectsToLedger(t *testing.T) {
 	if !foundConflictComment {
 		t.Fatalf("冲突项目的评论应原样保留: %+v", conflictComments)
 	}
-	unchanged(pidReviewing)
-	got(t, e.project(admin, pidReviewing), "stages", "0", "status", StageInReview)
+	// ---- 不该迁的:/ledger 仍 404,字段一字不变 ----
+	unchanged := func(pid string) {
+		e.t.Helper()
+		e.fail(admin, "GET", "/api/projects/"+pid+"/ledger", nil, 404, "台账")
+	}
 	unchanged(pidPassed)
 	got(t, e.project(admin, pidPassed), "currentStage", float64(2))
 	if n := len(dig(e.project(admin, pidPassed), "stages").([]any)); n != 7 {
 		t.Fatalf("已过 G1 的项目应保持 7 阶段: %d", n)
 	}
-	unchanged(pidDone)
-	got(t, e.project(admin, pidDone), "status", ProjDone)
-	if n := len(dig(e.project(admin, pidDone), "stages").([]any)); n != 7 {
-		t.Fatalf("已完成的项目应保持 7 阶段: %d", n)
-	}
-	unchanged(pidHeld)
-	got(t, e.project(admin, pidHeld), "status", ProjOnHold)
 	unchanged(pidCustom)
 	customProj := e.project(admin, pidCustom)
 	if n := len(dig(customProj, "stages").([]any)); n != 7 {
@@ -270,7 +299,7 @@ func TestMigrateLegacyProjectsToLedger(t *testing.T) {
 	}
 
 	// 迁过去的项目继续走台账流程:原因(不互通也要)→ 实施方案 → 提交起 CTO 评估(它不是关卡)→ 通过 → 推进中
-	e.fillLedgerTravel(pm, pidAdvanced, time.Now().AddDate(0, 0, 30).Format("2006-01-02"))
+	e.fillLedgerTravel(pm, pidAdvanced, time.Now().AddDate(0, 0, 30).Format("2006-01-02"), map[string]string{bhID: bhToken})
 	v = e.intake(pm, pidAdvanced)
 	got(t, v, "analysisStep", "plan")
 	got(t, v, "reasonsLeft", float64(0))

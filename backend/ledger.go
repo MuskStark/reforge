@@ -117,19 +117,23 @@ func validNodeTransition(from, to string) bool {
 // nodeStateAllowedTo 一组可选的目标状态(界面上按它渲染按钮)
 func nodeStateAllowedTo(from string) []string { return nodeTransitions[from] }
 
-// canChangeNodeState 谁能改这个节点的状态(服务端逐请求校验):
-//   - 分行节点:「已移交测试」之前(待开发 → 开发中 → 已移交测试)由 CTO / 管理员改;之后由 PM 一方(PM 与被
-//     整体交付管理的 BH)改,管理员始终可以;
-//   - 总行节点:节点负责人(项目里的一位 BH;为空时 PM 兼管)、PM 一方、CTO、管理员。
+// canChangeNodeState 谁能改这个节点的状态(服务端逐请求校验;管理员始终可以):
+//   - 分行节点:「已移交测试」之前(待开发 → 开发中 → 已移交测试)只能 CTO 改——交给 BH 接管的也一样,
+//     开发归 CTO 排期;移交之后由节点负责人(交给 BH 接管时就是接管人)与 PM 一方(PM 与被整体交付的 BH)改,
+//     CTO 不再插手;
+//   - 总行节点:节点负责人(项目里的一位 BH;为空时 PM 兼管)与 PM 一方;总行的推进不是 CTO 的事,
+//     CTO 不能改(2026-12-17 用户明确:CTO 只管分行待开发这一段)。
 func canChangeNodeState(impl, from string, c caps, isOwner bool) bool {
-	if impl == ImplBranch {
-		switch from {
-		case NodeStatePendingDev, NodeStateDeveloping:
-			return c.CTO || c.Admin
-		}
-		return c.PM || c.Manager || c.Admin
+	if c.Admin {
+		return true
 	}
-	return isOwner || c.PM || c.Manager || c.CTO || c.Admin
+	if impl == ImplBranch {
+		if from == NodeStatePendingDev || from == NodeStateDeveloping {
+			return c.CTO
+		}
+		return isOwner || c.PM || c.Manager
+	}
+	return isOwner || c.PM || c.Manager
 }
 
 // ---- 结束日分级 ----

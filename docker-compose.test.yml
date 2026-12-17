@@ -1,10 +1,10 @@
-# 测试环境编排：直接复用生产镜像（不从源码构建）
+# 测试环境编排：从源码构建（镜像名 flow-test-*，与生产的 flow-prod-* 分开）
 #   - 独立项目名 / 容器名 / 数据卷（flow-test-pgdata）
 #   - 独立宿主机端口 3100（生产占用 3000）
-# 前置：先把当前生产镜像复制一份标签（冻结快照，之后重建生产不影响测试）
-#   docker tag flow-prod-frontend flow-test-frontend:latest
-#   docker tag flow-prod-backend  flow-test-backend:latest
-# 用法：docker compose -f docker-compose.test.yml up -d
+#   - 前端比生产多一个「测试账号快速切换」悬浮按钮：靠构建参数 NEXT_PUBLIC_TEST_ACCOUNTS /
+#     NEXT_PUBLIC_TEST_PASSWORD 打开（见 frontend/Dockerfile），生产构建不传这两个参数就没有这个功能
+# 构建：docker compose -f docker-compose.test.yml build
+# 启动：docker compose -f docker-compose.test.yml up -d
 # 管理：logs -f ｜ down（卷保留）｜ down -v（连测试数据一起清）
 
 name: flow-test
@@ -29,6 +29,7 @@ services:
       retries: 12
 
   backend:
+    build: ./backend
     image: flow-test-backend:latest
     container_name: flow-test-backend
     environment:
@@ -40,6 +41,12 @@ services:
         condition: service_healthy
 
   frontend:
+    build:
+      context: ./frontend
+      args:
+        # 测试账号快速切换:六个标准测试账号(用户名:显示名:岗位说明)与共用密码,编译进测试镜像
+        NEXT_PUBLIC_TEST_ACCOUNTS: "admin:管理员:可进后台,pmo:PMO,cto:CTO,pm:PM,bh:BH业务经办,th:TH科技经办"
+        NEXT_PUBLIC_TEST_PASSWORD: "Flow@2026"
     image: flow-test-frontend:latest
     container_name: flow-test-frontend
     environment:

@@ -211,6 +211,8 @@ type progressInput struct {
 	// 台账模式(2026-12-16):推进单元换成节点。LedgerNodes 带每个节点的台账现状(分级已按 Thresholds 算好)
 	LedgerNodes []LedgerNode
 	Thresholds  ledgerThresholds
+	// 台账模式(进入 intakePlanUnits 时按项目填好):交给 BH 接管的节点,方案与结束日归接管人写
+	Ledger bool
 }
 
 // leadMine 主负责 PM 手上的事是否也算当前登录人的:PM 本人,或被 PM 交付管理整个项目的那位 BH
@@ -231,8 +233,9 @@ func problemKeys(d Diagnosis) []string {
 	return out
 }
 
-// intakeNodeUnits 承接阶段的逐节点单元(线下 + 移动端,口径与 intakeMissing 一致;系统不互通不算)
-func intakeNodeUnits(d Diagnosis, plans map[string]NodePlan, in progressInput) []ProgressUnit {
+// intakeNodeUnits 承接阶段的逐节点单元(线下 + 移动端,口径与 intakeMissing 一致;系统不互通不算)。
+// ledger(台账模式):交给 BH 接管的节点由接管人写,写完就算完成,没有「PM 确认」这一步
+func intakeNodeUnits(d Diagnosis, plans map[string]NodePlan, in progressInput, ledger bool) []ProgressUnit {
 	out := []ProgressUnit{}
 	for _, line := range []string{LineOffline, LineMobile} {
 		for _, ref := range d.refs(line) {
@@ -251,7 +254,7 @@ func intakeNodeUnits(d Diagnosis, plans map[string]NodePlan, in progressInput) [
 			reasonEmpty := strings.TrimSpace(pl.Reason) == ""
 			switch {
 			case reasonEmpty && pl.AssigneeID == "":
-				// 还没交由:该主负责 PM 自己写(项目交给哪位 BH 管理时,那位 BH 也能写)
+				// 还没交给别人:该主负责 PM 自己写(项目交给哪位 BH 管理时,那位 BH 也能写)
 				u.State, u.OwnerID, u.OwnerName = ProgTodo, in.LeadID, in.LeadName
 				u.Days = daysSinceFull(in.Now, in.Stage.EnteredAt)
 				if in.leadMine() {
@@ -271,8 +274,8 @@ func intakeNodeUnits(d Diagnosis, plans map[string]NodePlan, in progressInput) [
 				case in.Caps.manage():
 					u.Action = "remind"
 				}
-			case pl.AssigneeID != "" && !confirmed:
-				// 写完了等 PM 确认
+			case pl.AssigneeID != "" && !confirmed && !ledger:
+				// 写完了等 PM 确认(存量模式)
 				u.State, u.OwnerID, u.OwnerName = ProgWait, in.LeadID, in.LeadName
 				u.Title = "确认「" + ref.Name + "」的原因"
 				u.Days = daysSinceFull(in.Now, pl.ReasonAt)
@@ -283,7 +286,7 @@ func intakeNodeUnits(d Diagnosis, plans map[string]NodePlan, in progressInput) [
 					u.Mine = true
 				}
 			default:
-				// PM 自己写的,或已确认的:完成。Days 填用了几天
+				// PM 自己写的、接管人写的(台账模式不用确认),或已确认的:完成。Days 填用了几天
 				u.State, u.Done = ProgDone, true
 				start := pl.AssignedAt
 				if start == nil {
@@ -297,56 +300,98 @@ func intakeNodeUnits(d Diagnosis, plans map[string]NodePlan, in progressInput) [
 	return out
 }
 
-// intakePlanUnits 承接阶段的实施方式与线上化方案两条单元。线上化方案(2026-12-14 起)按节点写,
-// 全部问题节点都写了才算完成;补充说明(整体方案条目)可选,不再是一条单元
-func intakePlanUnits(d Diagnosis, in progressInput) []ProgressUnit {
+// planUnitOwner 方案类单元的归属:缺这项的节点里,有没交给别人的就归主负责 PM,否则归第一个接管人
+// (台账模式下交给 BH 的节点,怎么线上化 / 结束日由接管人写)。mineBy 说当前登录人算不算要写的人
+func planUnitOwner(keys []string, plans map[string]NodePlan, in progressInput) (ownerID, ownerName string, mine bool) {
+	if len(keys) == 0 {
+		return "", "", false
+	}
+	// 存量模式没有接管:方案始终归主负责 PM
+	if !in.Ledger {
+		return in.LeadID, in.LeadName, in.leadMine()
+	}
+	first := plans[keys[0]]
+	if first.AssigneeID == "" {
+		return in.LeadID, in.LeadName, in.leadMine()
+	}
+	for _, k := range keys {
+		if plans[k].AssigneeID == "" && in.leadMine() {
+			return in.LeadID, in.LeadName, true
+		}
+		if a := plans[k].AssigneeID; a != "" && a == in.MeID {
+			mine = true
+		}
+	}
+	return first.AssigneeID, in.Names[first.AssigneeID], mine
+}
+
+// intakePlanUnits 承接阶段的实施方式与线上化方案单元。线上化方案(2026-12-14 起)按节点写,
+// 全部问题节点都写了才算完成;补充说明(整体方案条目)可选,不再是一条单元。
+// 台账模式另有一条「结束日」单元,并把没点过的实施方式按默认的总行算
+func intakePlanUnits(d Diagnosis, in progressInput, ledger bool) []ProgressUnit {
+	in.Ledger = ledger
 	out := []ProgressUnit{}
+	keys := problemKeys(d)
 	impl := ProgressUnit{Key: "impl", Kind: "impl", Group: "线上化方案", Title: "实施方式"}
-	if !d.hasAny() {
-		impl.State, impl.Done = ProgDone, true
+	implMissing := []string{}
+	for _, key := range keys {
+		// 「总行实施」是默认值:没点过按钮库里是空,台账模式按已选总行算
+		if in.Plans[key].Impl == "" && !ledger {
+			implMissing = append(implMissing, key)
+		}
+	}
+	if len(implMissing) > 0 {
+		impl.State = ProgTodo
+		impl.OwnerID, impl.OwnerName, impl.Mine = planUnitOwner(implMissing, in.Plans, in)
+		impl.Days = daysSinceFull(in.Now, in.Stage.EnteredAt)
+		if impl.Mine {
+			impl.Action = "write"
+		}
 	} else {
-		missing := false
-		for _, key := range problemKeys(d) {
-			if in.Plans[key].Impl == "" {
-				missing = true
-				break
-			}
-		}
-		if missing {
-			impl.State = ProgTodo
-			impl.OwnerID, impl.OwnerName = in.LeadID, in.LeadName
-			impl.Days = daysSinceFull(in.Now, in.Stage.EnteredAt)
-			if in.leadMine() {
-				impl.Mine, impl.Action = true, "write"
-			}
-		} else {
-			impl.State, impl.Done = ProgDone, true
-		}
+		impl.State, impl.Done = ProgDone, true
 	}
 	out = append(out, impl)
-	summary := ProgressUnit{Key: "summary", Kind: "summary", Group: "线上化方案", Title: "线上化方案"}
-	if !d.hasAny() {
-		summary.State, summary.Done = ProgDone, true
-	} else {
-		missing := false
-		for _, key := range problemKeys(d) {
-			if strings.TrimSpace(in.Plans[key].Plan) == "" {
-				missing = true
-				break
-			}
-		}
-		if missing {
-			summary.State = ProgTodo
-			summary.OwnerID, summary.OwnerName = in.LeadID, in.LeadName
-			summary.Days = daysSinceFull(in.Now, in.Stage.EnteredAt)
-			if in.leadMine() {
-				summary.Mine, summary.Action = true, "write"
-			}
-		} else {
-			summary.State, summary.Done = ProgDone, true
+
+	summaryMissing := []string{}
+	for _, key := range keys {
+		if strings.TrimSpace(in.Plans[key].Plan) == "" {
+			summaryMissing = append(summaryMissing, key)
 		}
 	}
-	return append(out, summary)
+	summary := ProgressUnit{Key: "summary", Kind: "summary", Group: "线上化方案", Title: "线上化方案"}
+	if len(summaryMissing) > 0 {
+		summary.State = ProgTodo
+		summary.OwnerID, summary.OwnerName, summary.Mine = planUnitOwner(summaryMissing, in.Plans, in)
+		summary.Days = daysSinceFull(in.Now, in.Stage.EnteredAt)
+		if summary.Mine {
+			summary.Action = "write"
+		}
+	} else {
+		summary.State, summary.Done = ProgDone, true
+	}
+	out = append(out, summary)
+
+	if ledger {
+		dueMissing := []string{}
+		for _, key := range keys {
+			if strings.TrimSpace(in.Plans[key].DueDate) == "" {
+				dueMissing = append(dueMissing, key)
+			}
+		}
+		due := ProgressUnit{Key: "due", Kind: "impl", Group: "线上化方案", Title: "节点结束日"}
+		if len(dueMissing) > 0 {
+			due.State = ProgTodo
+			due.OwnerID, due.OwnerName, due.Mine = planUnitOwner(dueMissing, in.Plans, in)
+			due.Days = daysSinceFull(in.Now, in.Stage.EnteredAt)
+			if due.Mine {
+				due.Action = "write"
+			}
+		} else {
+			due.State, due.Done = ProgDone, true
+		}
+		out = append(out, due)
+	}
+	return out
 }
 
 // intakeSupportUnit CTO 协助请求:已申请、还没人加入才算一条
@@ -487,7 +532,7 @@ func ledgerUnits(nodes []LedgerNode, in progressInput) []ProgressUnit {
 				u.Action = "remind"
 			}
 		case n.State == NodeStatePendingStart || n.State == NodeStatePendingDev:
-			// 未开始:总行节点该负责人(或 PM 兼管)启动;分行节点等 CTO 排期
+			// 未开始:该节点负责人(或 PM 兼管)启动;分行节点等 CTO 排期(交给 BH 接管的也一样)
 			if n.Impl == ImplBranch {
 				u.OwnerName = "CTO"
 			} else {
@@ -509,8 +554,8 @@ func ledgerUnits(nodes []LedgerNode, in progressInput) []ProgressUnit {
 	return out
 }
 
-// ledgerWaitOwner 台账节点现在该动的人:总行节点 = 负责人(空 = PM 兼管 → 主负责 PM);
-// 分行节点在办与移交前等 CTO(owner 置空,由 OwnerName 说话),移交后等 PM 一方。
+// ledgerWaitOwner 台账节点现在该动的人:负责人(交给 BH 接管的节点 = 接管人;没接管的总行节点 = 分析时指定的 BH,
+// 空 = PM 兼管 → 主负责 PM);分行节点待开发与开发中等 CTO(owner 置空,由 OwnerName 说话),移交后等负责人 / PM 一方。
 func ledgerWaitOwner(n LedgerNode, in progressInput) (string, string) {
 	switch {
 	case n.Impl == ImplBranch && (n.State == NodeStatePendingDev || n.State == NodeStateDeveloping):
@@ -576,8 +621,8 @@ func computeProgress(pr *Project, me actor, in progressInput) Progress {
 		p.Ledger = &led
 	} else if intakeLive && cur.Status == StageInProgress {
 		d := Diagnose(in.AsIs)
-		p.Units = append(p.Units, intakeNodeUnits(d, in.Plans, in)...)
-		p.Units = append(p.Units, intakePlanUnits(d, in)...)
+		p.Units = append(p.Units, intakeNodeUnits(d, in.Plans, in, pr.ledger())...)
+		p.Units = append(p.Units, intakePlanUnits(d, in, pr.ledger())...)
 		p.Units = append(p.Units, intakeSupportUnit(pr, in)...)
 		p.Units = append(p.Units, reviewUnit(pr, in)...)
 	} else if intakeLive && cur.Status == StageInReview {

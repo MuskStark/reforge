@@ -141,8 +141,10 @@ func initLedgerTx(ctx context.Context, tx *sql.Tx, pr *Project, a *actor) (int, 
 		if nd.Impl == ImplBranch {
 			state = NodeStatePendingDev
 		}
-		// 分行节点的负责人是 CTO 岗位(owner_id 留空);总行节点用分析时指定的 BH(可能为空 = PM 兼管)
-		if _, err := tx.ExecContext(ctx, `UPDATE intake_node_plans SET state = $3, state_note = $4, state_at = now(), state_by = $5
+		// 负责人:交给 BH 接管的节点(总行或分行)就是接管人,接管人有权改状态;没接管的分行节点是 CTO 岗位
+		// (owner_id 留空);没接管的总行节点用分析时指定的 BH(可能为空 = PM 兼管)
+		if _, err := tx.ExecContext(ctx, `UPDATE intake_node_plans SET state = $3, state_note = $4, state_at = now(), state_by = $5,
+			owner_id = CASE WHEN assignee_id <> '' THEN assignee_id ELSE owner_id END
 			WHERE project_id = $1 AND node_key = $2 AND state = ''`,
 			pr.ID, nd.NodeKey, state, "进入推进中", userIDOf(a)); err != nil {
 			return n, err
@@ -343,10 +345,11 @@ func buildLedgerView(ctx context.Context, q runner, pr *Project, a *actor, c cap
 		if nv.History == nil {
 			nv.History = []ledgerHistoryItem{}
 		}
-		// 负责人:总行节点 = 分析时指定的 BH(空 = PM 兼管,显示主负责 PM);分行节点 = CTO 岗位
+		// 负责人:交给 BH 接管的节点(总行或分行) = 接管人;没接管的总行节点 = 分析时指定的 BH(空 = PM 兼管,
+		// 显示主负责 PM);没接管的分行节点 = CTO 岗位
 		isOwner := nd.OwnerID != "" && a != nil && nd.OwnerID == a.ID
 		switch {
-		case nd.Impl == ImplBranch:
+		case nd.Impl == ImplBranch && nd.OwnerID == "":
 			nv.OwnerIsCTO = true
 		case nd.OwnerID != "":
 			nv.OwnerName = names[nd.OwnerID]
@@ -546,7 +549,7 @@ func changeNodeStateTx(ctx context.Context, tx *sql.Tx, pr *Project, in nodeStat
 	return out, nil
 }
 
-// notifyNodeStateTx 状态变化的通知:退回上一个状态时通知节点负责人(分行在办阶段是全体 CTO);
+// notifyNodeStateTx 状态变化的通知:退回上一个状态时通知节点负责人(分行待开发 / 开发中是全体 CTO);
 // 进入「已解决待确认」「已移交测试」「测试通过待上线」时通知 PM 一方(主负责 PM 与被交付的 BH)。
 func notifyNodeStateTx(ctx context.Context, tx *sql.Tx, pr *Project, nodeName, ownerID, impl, from, to, note string) error {
 	text := "「" + pr.Name + "」的节点「" + nodeName + "」：" + nodeStateLabel(from) + " → " + nodeStateLabel(to)
@@ -717,7 +720,7 @@ func changeNodeOwnerTx(ctx context.Context, tx *sql.Tx, pr *Project, in nodeOwne
 		return LedgerNode{}, notFound("没有这个节点,请刷新后重试")
 	}
 	if nd.Impl == ImplBranch {
-		return LedgerNode{}, badRequest("分行实施的节点由 CTO 负责,不能指定负责人")
+		return LedgerNode{}, badRequest("分行实施的节点要么交给 BH 接管(负责人就是接管人),要么由 CTO 负责,不能在这里换负责人")
 	}
 	ownerID := strings.TrimSpace(in.OwnerID)
 	if ownerID != "" {
@@ -897,7 +900,8 @@ func scanLedgerNodes(ctx context.Context, st *postgresStore) error {
 				if nd.Grade == "" || nd.Grade == NodeGradeNormal || nd.Grade == NodeGradeOffClock || nd.Grade == NodeGradeNotStarted {
 					continue
 				}
-				// 收件人按等级:负责人 = 总行节点的 BH(空 = PM 一方);分行节点负责人是 CTO 岗位
+				// 收件人按等级:负责人 = 交给 BH 接管的节点的接管人,或没接管的总行节点的 BH(空 = PM 一方);
+				// 没接管的分行节点负责人是 CTO 岗位
 				ownerIDs := []string{}
 				if nd.OwnerID != "" {
 					ownerIDs = []string{nd.OwnerID}

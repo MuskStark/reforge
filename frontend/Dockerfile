@@ -17,9 +17,15 @@ FROM ${NODE_IMAGE} AS builder
 ARG NPM_REGISTRY=https://registry.npmjs.org
 # BACKEND_ORIGIN 会在构建期被编译进 rewrites（routes-manifest），必须构建时注入
 ARG BACKEND_ORIGIN=http://backend:8080
+# 测试账号快速切换(仅测试环境镜像):两个变量都是构建期编译进页面代码的,不传就不带这个功能。
+# 测试环境用 docker-compose.test.yml 的 build.args 注入,生产构建不要传
+ARG NEXT_PUBLIC_TEST_ACCOUNTS=""
+ARG NEXT_PUBLIC_TEST_PASSWORD=""
 ENV NEXT_TELEMETRY_DISABLED=1 \
     COREPACK_NPM_REGISTRY=${NPM_REGISTRY} \
-    BACKEND_ORIGIN=${BACKEND_ORIGIN}
+    BACKEND_ORIGIN=${BACKEND_ORIGIN} \
+    NEXT_PUBLIC_TEST_ACCOUNTS=${NEXT_PUBLIC_TEST_ACCOUNTS} \
+    NEXT_PUBLIC_TEST_PASSWORD=${NEXT_PUBLIC_TEST_PASSWORD}
 RUN corepack enable && corepack prepare pnpm@12.16.1 --activate
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules

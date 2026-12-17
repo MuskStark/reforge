@@ -85,8 +85,9 @@ export function LedgerTab({
     }
   }, [ledger.nodes, filter, me, project]);
 
+  // 「总行实施」是默认值,没点过按钮库里 impl 是空串(后端按「不是分行就是总行」处理),这里口径要一致
   const branch = visible.filter((n) => n.impl === "branch");
-  const hq = visible.filter((n) => n.impl === "hq");
+  const hq = visible.filter((n) => n.impl !== "branch");
   const pct = s.total > 0 ? Math.round((s.done / s.total) * 100) : 0;
   const lastTouch = ledger.nodes.reduce<string>((acc, n) => (n.stateAt && n.stateAt > acc ? n.stateAt : acc), "");
   const askNode = askTo ? ledger.nodes.find((n) => n.nodeKey === askTo.key) : null;
@@ -160,8 +161,8 @@ export function LedgerTab({
           </p>
         ) : (
           <>
-            <NodeGroup title="分行解决" hint="开发阶段 CTO 更新,移交测试后 PM 确认" nodes={branch} onOpen={setOpenNode} onAsk={setAskTo} me={me} project={project} />
-            <NodeGroup title="总行解决" hint="BH 推进,PM 确认后关闭" nodes={hq} onOpen={setOpenNode} onAsk={setAskTo} me={me} project={project} />
+            <NodeGroup title="分行解决" hint="待开发、开发中由 CTO 更新;移交测试后由负责人推进、PM 确认" nodes={branch} onOpen={setOpenNode} onAsk={setAskTo} me={me} project={project} />
+            <NodeGroup title="总行解决" hint="负责人 BH 推进(没指定则 PM 兼管),PM 确认后关闭" nodes={hq} onOpen={setOpenNode} onAsk={setAskTo} me={me} project={project} />
           </>
         )}
       </section>

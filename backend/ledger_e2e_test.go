@@ -56,10 +56,12 @@ func (e *env) fillLedger(pm, pid string, due string, offlineOwner string) {
 
 // fillLedgerTravel 台账模式的差旅流程分析(有不互通节点):先把还缺原因的问题节点的原因写齐
 // (可能已有节点被交由的经办写好),原因齐了再给每个问题节点写实施方案(怎么线上化 + 结束日)。
-func (e *env) fillLedgerTravel(pm, pid, due string) {
+// takers:交给 BH 接管的节点的接管人(用户 ID → 令牌);这些节点的原因与实施方案由接管人自己提交
+func (e *env) fillLedgerTravel(pm, pid, due string, takers map[string]string) {
 	e.t.Helper()
 	v := e.intake(pm, pid)
 	reasons, plans := []map[string]any{}, []map[string]any{}
+	taken := map[string]*struct{ reasons, plans []map[string]any }{} // 接管人 ID → 自己节点的原因与方案
 	seen := map[string]bool{}
 	for _, raw := range dig(v, "lines").([]any) {
 		line := dig(raw, "key").(string)
@@ -70,14 +72,29 @@ func (e *env) fillLedgerTravel(pm, pid, due string) {
 			}
 			seen[key] = true
 			name := dig(nd, "name").(string)
-			if strings.TrimSpace(dig(nd, "reason").(string)) == "" {
-				reasons = append(reasons, map[string]any{"key": key, "line": line, "reason": "「" + name + "」的老办法原因"})
+			who, _ := dig(nd, "assigneeId").(string)
+			rs, ps := &reasons, &plans
+			if who != "" {
+				if taken[who] == nil {
+					taken[who] = &struct{ reasons, plans []map[string]any }{}
+				}
+				rs, ps = &taken[who].reasons, &taken[who].plans
 			}
-			plans = append(plans, map[string]any{"key": key, "line": line, "plan": "「" + name + "」改为线上办理并接入移动端", "dueDate": due})
+			if strings.TrimSpace(dig(nd, "reason").(string)) == "" {
+				*rs = append(*rs, map[string]any{"key": key, "line": line, "reason": "「" + name + "」的老办法原因"})
+			}
+			*ps = append(*ps, map[string]any{"key": key, "line": line, "plan": "「" + name + "」改为线上办理并接入移动端", "dueDate": due})
 		}
 	}
+	// 先写齐原因,再录方案(原因没写齐时服务端拒收实施方案字段)
 	e.must(pm, "PUT", "/api/projects/"+pid+"/intake/solution", map[string]any{"nodes": reasons})
+	for who, mine := range taken {
+		e.must(takers[who], "PUT", "/api/projects/"+pid+"/intake/solution", map[string]any{"nodes": mine.reasons})
+	}
 	e.must(pm, "PUT", "/api/projects/"+pid+"/intake/solution", map[string]any{"nodes": plans})
+	for who, mine := range taken {
+		e.must(takers[who], "PUT", "/api/projects/"+pid+"/intake/solution", map[string]any{"nodes": mine.plans})
+	}
 }
 
 // ledgerOf 取台账视图
@@ -378,25 +395,51 @@ func TestLedgerCTOPath(t *testing.T) {
 	missingHas("「付款结果回写」的原因") // 只不互通的节点
 	missingHas("「行程预订」的原因")   // 双计入的节点(记在移动端)
 
-	// 不互通节点的原因同样可以交由 BH 写:被交由的经办只能写原因,写不了实施方案字段;PM 确认照旧
+	// 不互通节点同样可以交给 BH 接管:原因与实施方案(怎么线上化 / 总行或分行 / 结束日)都归接管人写,
+	// 写完不用 PM 确认;PM 对这个节点只读,要改先收回
 	t11 := dig(v, "lines", "1", "nodes", "2", "key").(string) // 付款结果回写(只不互通)
+	e.fail(pm, "PUT", base+"/intake/solution", map[string]any{"nodes": []map[string]any{
+		{"key": t11, "line": LineInterop, "assigneeId": pmID},
+	}}, 400, "BH")
 	e.must(pm, "PUT", base+"/intake/solution", map[string]any{"nodes": []map[string]any{
 		{"key": t11, "line": LineInterop, "assigneeId": bhID},
 	}})
-	if !hasText(e.must(bh, "GET", "/api/notifications", nil)["list"], "intake_node_assigned", "「付款结果回写」的原因交给你分析") {
-		t.Fatalf("被交由的 BH 应收到不互通节点的交由通知")
+	if !hasText(e.must(bh, "GET", "/api/notifications", nil)["list"], "intake_node_assigned", "「付款结果回写」交给你接管") {
+		t.Fatalf("被交由的 BH 应收到不互通节点的接管通知")
 	}
 	e.must(bh, "PUT", base+"/intake/solution", map[string]any{"nodes": []map[string]any{
 		{"key": t11, "line": LineInterop, "reason": "财务系统与费控分属两家厂商,付款状态靠邮件人工回写"},
 	}})
+	// 接管人写不了别人的节点,也换不了人
 	e.fail(bh, "PUT", base+"/intake/solution", map[string]any{"nodes": []map[string]any{
-		{"key": t11, "line": LineInterop, "plan": "越权的方案"},
+		{"key": t11, "line": LineInterop, "assigneeId": ""},
 	}}, 403, "权限")
-	e.must(pm, "POST", base+"/intake/nodes/confirm", map[string]any{"line": LineInterop, "key": t11})
+	// 其余节点的原因还没写齐:实施方案字段先不收(对接管人一样)
+	e.fail(bh, "PUT", base+"/intake/solution", map[string]any{"nodes": []map[string]any{
+		{"key": t11, "line": LineInterop, "plan": "原因没写齐就想录方案"},
+	}}, 400, "先完成原因分析")
+	// PM 对交给 BH 的节点只读:改原因被拒,确认这一步不存在
+	e.fail(pm, "PUT", base+"/intake/solution", map[string]any{"nodes": []map[string]any{
+		{"key": t11, "line": LineInterop, "reason": "PM 想直接改"},
+	}}, 403, "要改请先收回")
+	e.fail(pm, "POST", base+"/intake/nodes/confirm", map[string]any{"line": LineInterop, "key": t11}, 400, "不用确认")
 
 	// 原因写齐后再写实施方案(怎么线上化 + 结束日);写入过程本身按「先原因后方案」分两笔
-	e.fillLedgerTravel(pm, pid, due)
+	e.fillLedgerTravel(pm, pid, due, map[string]string{bhID: bh})
 	got(t, e.intake(pm, pid), "analysisStep", "plan")
+	// 接管人选分行实施并写结束日:可以;负责人归不了接管人自己指定(负责人就是 TA,由 PM 一方在交由时定)
+	e.must(bh, "PUT", base+"/intake/solution", map[string]any{"nodes": []map[string]any{
+		{"key": t11, "line": LineInterop, "impl": ImplBranch, "dueDate": due},
+	}})
+	e.fail(bh, "PUT", base+"/intake/solution", map[string]any{"nodes": []map[string]any{
+		{"key": t11, "line": LineInterop, "ownerId": bhID},
+	}}, 403, "权限")
+	e.fail(pm, "PUT", base+"/intake/solution", map[string]any{"nodes": []map[string]any{
+		{"key": t11, "line": LineInterop, "ownerId": bhID},
+	}}, 403, "要改请先收回")
+	e.fail(pm, "PUT", base+"/intake/solution", map[string]any{"nodes": []map[string]any{
+		{"key": t11, "line": LineInterop, "plan": "PM 越过接管人改方案"},
+	}}, 403, "要改请先收回")
 
 	// 提交 → 起评估(不是关卡):阶段在数据上是「评审中」,pendingOn=cto
 	rv := e.must(pm, "POST", base+"/reviews", map[string]any{"summary": "请逐节点评估", "wantCto": false})
@@ -425,6 +468,25 @@ func TestLedgerCTOPath(t *testing.T) {
 		t.Fatalf("差旅流程应有 8 个台账节点(10 处诊断、行程预订与借款申请双计入),得到 %d", n)
 	}
 	got(t, dig(lv, "summary"), "total", float64(8))
+	// 交给 BH 接管的分行节点:负责人是接管人(不再是 CTO 岗位),但待开发 / 开发中只能 CTO 推进
+	n11 := ledgerNodeByName(t, lv, "付款结果回写")
+	got(t, n11, "ownerId", bhID)
+	got(t, n11, "ownerIsCto", false)
+	got(t, n11, "state", NodeStatePendingDev)
+	got(t, n11, "waitingOn", "CTO")
+	stURL := base + "/ledger/state"
+	got(t, ledgerNodeByName(t, e.ledgerOf(bh, pid), "付款结果回写"), "can", "state", false)
+	e.fail(bh, "POST", stURL, map[string]any{"line": LineInterop, "key": t11, "to": NodeStateDeveloping, "note": "接管人想自己排期"}, 403, "权限")
+	e.must(cto, "POST", stURL, map[string]any{"line": LineInterop, "key": t11, "to": NodeStateDeveloping, "note": "CTO 排期"})
+	got(t, ledgerNodeByName(t, e.ledgerOf(pm, pid), "付款结果回写"), "state", NodeStateDeveloping)
+	// 总行节点的推进不归 CTO
+	ctoView := e.ledgerOf(cto, pid)
+	for _, raw := range dig(ctoView, "nodes").([]any) {
+		nd := raw.(map[string]any)
+		if nd["impl"] == ImplHQ {
+			got(t, nd, "can", "state", false)
+		}
+	}
 	// 台账模式下没有终审:终审待办与 intake/final 都不存在
 	if hasKind(e.must(pmo, "GET", "/api/notifications", nil)["list"], "intake_final_pending") {
 		t.Fatalf("台账模式不应有终审待办")

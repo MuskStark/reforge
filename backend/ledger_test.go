@@ -127,6 +127,10 @@ func TestLedgerStatePermission(t *testing.T) {
 		if canChangeNodeState(ImplBranch, from, pm, false) || canChangeNodeState(ImplBranch, from, bh, false) {
 			t.Fatalf("分行 %s 不应可由 PM 一方或经办改", from)
 		}
+		// 交给 BH 接管的分行节点:待开发 / 开发中照样只有 CTO 能改
+		if canChangeNodeState(ImplBranch, from, bh, true) || canChangeNodeState(ImplBranch, from, pm, true) {
+			t.Fatalf("分行 %s 即使交给 BH 接管也不应由接管人或 PM 改", from)
+		}
 	}
 	for _, from := range []string{NodeStateHandedTest, NodeStateTesting, NodeStateReadyOnline, NodeStateOnline, NodeStatePaused} {
 		if !canChangeNodeState(ImplBranch, from, pm, false) || !canChangeNodeState(ImplBranch, from, mgr, false) || !canChangeNodeState(ImplBranch, from, admin, false) {
@@ -135,12 +139,19 @@ func TestLedgerStatePermission(t *testing.T) {
 		if canChangeNodeState(ImplBranch, from, cto, false) {
 			t.Fatalf("分行 %s 移交之后不应再由 CTO 改", from)
 		}
+		// 交给 BH 接管的分行节点:移交之后由接管人改
+		if !canChangeNodeState(ImplBranch, from, bh, true) {
+			t.Fatalf("分行 %s 交给 BH 接管后移交应由接管人改", from)
+		}
 	}
-	// 总行节点:负责人、PM 一方(含被交付的 BH)、CTO、管理员
+	// 总行节点:负责人、PM 一方(含被交付的 BH)、管理员;CTO 不能改
 	for _, from := range []string{NodeStatePendingStart, NodeStateRunning, NodeStateResolved} {
 		if !canChangeNodeState(ImplHQ, from, pm, false) || !canChangeNodeState(ImplHQ, from, mgr, false) ||
-			!canChangeNodeState(ImplHQ, from, cto, false) || !canChangeNodeState(ImplHQ, from, admin, false) {
-			t.Fatalf("总行 %s 应可由 PM 一方 / CTO / 管理员改", from)
+			!canChangeNodeState(ImplHQ, from, admin, false) {
+			t.Fatalf("总行 %s 应可由 PM 一方 / 管理员改", from)
+		}
+		if canChangeNodeState(ImplHQ, from, cto, false) {
+			t.Fatalf("总行 %s 不应由 CTO 改", from)
 		}
 		if canChangeNodeState(ImplHQ, from, bh, false) {
 			t.Fatalf("总行 %s 非负责人不应可改", from)

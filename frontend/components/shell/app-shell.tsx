@@ -10,6 +10,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ChevronLeft, ChevronUp, LogOut, Plus, Sparkles, UserRound } from "lucide-react";
@@ -29,6 +30,12 @@ import { cn } from "@/lib/utils";
 /** 手机底部 Tab 栏:「我的」只在手机上有这一页(桌面端这些入口在侧栏底部) */
 const ME_ITEM: ShellNavItem = { id: "me", href: "/me", label: "我的", short: "我的", icon: UserRound };
 const MOBILE_TABS: ShellNavItem[] = [WORK_NAV[0], { ...WORK_NAV[1], short: "项目" }, WORK_NAV[2], ME_ITEM];
+
+/** 测试账号快速切换(仅测试环境):两个构建期变量都配置了才动态加载,生产构建不会带上这段组件代码 */
+const TestAccountSwitcher =
+  process.env.NEXT_PUBLIC_TEST_ACCOUNTS && process.env.NEXT_PUBLIC_TEST_PASSWORD
+    ? dynamic(() => import("@/components/shell/test-account-switcher"))
+    : null;
 
 const WAITING = <p className="py-24 text-center text-sm text-[color:var(--ink-2)]">验证会话中…</p>;
 
@@ -462,6 +469,8 @@ export function AppShell({
       </div>
 
       {mobileTabs && tabs}
+
+      {TestAccountSwitcher && <TestAccountSwitcher />}
 
       {profileOpen && <ProfileDialog me={me} onClose={() => setProfileOpen(false)} onSaved={setMe} />}
 

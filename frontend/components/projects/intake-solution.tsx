@@ -109,19 +109,19 @@ export function IntakeSolution({
             {/* ① 原因分析:全部问题节点(含不互通)写「之前是什么原因造成的」,可交由 BH;流程完整性也在这张卡 */}
             <ReasonsStepCard v={v} project={project} me={me} onSaved={onSaved} onEdit={() => setEditOpen(true)} complete={reasonsComplete} reasonsLeft={reasonsLeft} step={step} />
             {/* ② 实施方案:原因写齐才解锁;没写齐时整卡锁定,只发原因字段的请求(服务端会拒收实施方案字段) */}
-            <SolutionCard v={v} projectId={project.id} onSaved={onSaved} ledgerMode handlers={handlers} locked={step === "reason"} reasonsLeft={reasonsLeft} firstMissingNode={firstMissing} />
+            <SolutionCard v={v} projectId={project.id} onSaved={onSaved} ledgerMode handlers={handlers} locked={step === "reason"} reasonsLeft={reasonsLeft} firstMissingNode={firstMissing} me={me} />
             <SupportCard v={v} demand={demand} ledgerMode />
           </>
         ) : (
           <>
             <CompletenessCard v={v} projectId={project.id} onEdit={() => setEditOpen(true)} onSaved={onSaved} />
             <ReasonsCard v={v} project={project} me={me} onSaved={onSaved} />
-            <SolutionCard v={v} projectId={project.id} onSaved={onSaved} handlers={handlers} />
+            <SolutionCard v={v} projectId={project.id} onSaved={onSaved} handlers={handlers} me={me} />
             <SupportCard v={v} demand={demand} />
           </>
         )
       ) : (
-        <IntakeReadonly v={v} project={project} me={me} demand={demand} projectId={project.id} onSaved={onSaved} ledgerMode={ledgerMode} />
+        <IntakeReadonly v={v} project={project} me={me} demand={demand} projectId={project.id} onSaved={onSaved} ledgerMode={ledgerMode} locked={step === "reason"} />
       )}
 
       {/* 提交 */}
@@ -519,14 +519,16 @@ function ReasonRow({
   const [reason, setReason] = useState(plan?.reason || legacy);
   const [due, setDue] = useState(plan?.dueDate ?? "");
   const { busy, run } = useAction(onSaved);
-  const canWriteReason = v.can.edit || (!!plan?.assigneeId && plan.assigneeId === me.id);
+  // 台账模式:交给 BH 接管的节点只有接管人能写,PM 也只读(要改先收回);没接管的照旧 PM 一方能写
+  const takenOver = !!ledger && !!plan?.assigneeId;
+  const canWriteReason = (!!plan?.assigneeId && plan.assigneeId === me.id) || (v.can.edit && !takenOver);
   const saveReason = () => {
     if (canWriteReason && reason !== (plan?.reason || legacy)) {
       void run("保存失败", () => putSolution(projectId, { nodes: [{ key: row.node.key, line: row.line, reason }] }));
     }
   };
   const assign = (assigneeId: string) =>
-    run("保存失败", () => putSolution(projectId, { nodes: [{ key: row.node.key, line: row.line, assigneeId }] }), assigneeId ? "已交由分析" : undefined);
+    run("保存失败", () => putSolution(projectId, { nodes: [{ key: row.node.key, line: row.line, assigneeId }] }), assigneeId ? (ledger ? "已交给 BH 接管" : "已交由分析") : ledger ? "已收回，改由 PM 接管" : undefined);
   /** 「几号前写完」:选填;收回给自己写时清掉(只在存量模式出现) */
   const saveDue = (value: string) => {
     if (value !== (plan?.dueDate ?? "")) {
@@ -560,7 +562,7 @@ function ReasonRow({
         disabled={busy || !canWriteReason}
         onChange={(e) => setReason(e.target.value)}
         onBlur={saveReason}
-        placeholder={canWriteReason ? (ledger ? "之前是什么原因造成的？" : `这个节点为什么是${row.line === "offline" ? "线下办理" : "不支持移动端"}？`) : "由 PM 或被交由的经办填写"}
+        placeholder={canWriteReason ? (ledger ? "之前是什么原因造成的？" : `这个节点为什么是${row.line === "offline" ? "线下办理" : "不支持移动端"}？`) : ledger ? "由这个节点的接管人填写" : "由 PM 或被交由的经办填写"}
         aria-label={`「${row.node.name}」的原因`}
         className="field !h-8 min-w-[140px] flex-1 !px-2.5 !text-[12.5px] disabled:opacity-60"
       />
@@ -579,15 +581,15 @@ function ReasonRow({
       )}
       {v.can.edit && (
         <label className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-[color:var(--ink-2)]">
-          交由
+          {ledger ? "接管" : "交由"}
           <select
             value={plan?.assigneeId ?? ""}
             disabled={busy}
             onChange={(e) => void assign(e.target.value)}
-            aria-label={`「${row.node.name}」的原因交由谁写`}
+            aria-label={ledger ? `「${row.node.name}」交给谁接管` : `「${row.node.name}」的原因交由谁写`}
             className="field !h-8 w-auto min-w-[92px] !px-2 !text-[12px] disabled:opacity-60"
           >
-            <option value="">我自己写</option>
+            <option value="">{ledger ? "PM 自己接管" : "我自己写"}</option>
             {handlers.map((x) => (
               <option key={x.userId} value={x.userId}>
                 {x.displayName}（BH）
@@ -613,13 +615,16 @@ function ReasonRow({
           />
         </label>
       )}
-      {plan?.assigneeName && !v.can.edit && <span className="shrink-0 text-[11px] text-[color:var(--ink-3)]">交由 {plan.assigneeName}</span>}
+      {plan?.assigneeName && !v.can.edit && <span className="shrink-0 text-[11px] text-[color:var(--ink-3)]">{ledger ? "由" : "交由"} {plan.assigneeName}{ledger ? " 接管" : ""}</span>}
+      {ledger && v.can.edit && plan?.assigneeName && <span className="shrink-0 text-[11px] text-[color:var(--ink-3)]" title="交给 BH 接管的节点，原因与实施方案都由 TA 填，你只看；要改先在上面收回">由 {plan.assigneeName} 填写</span>}
     </div>
   );
 }
 
 /** ③ 线上化方案:全部问题节点按 node_key 去重后逐行写一句「怎么线上化」+ 选总行 / 分行(选分行琥珀高亮);
- *  台账模式再加两样:结束日(每个节点必填,缺一个不能提交)与总行节点的负责人 BH(分行节点归 CTO,不能指定)。
+ *  台账模式再加两样:结束日(每个节点必填,缺一个不能提交)与推进负责人——交给 BH 接管的节点负责人就是接管人
+ *  (怎么线上化 / 总行或分行 / 结束日也都由 TA 填,其余人只读);没接管的:总行节点可指定一位负责人 BH(不指定 = PM 兼管),
+ *  分行节点由 CTO 负责。
  *  下方补充说明选填,按条填写(一行一件事)。方案与实施方式是节点属性,同一节点跨线只算一行 */
 function SolutionCard({
   v,
@@ -630,12 +635,14 @@ function SolutionCard({
   locked,
   reasonsLeft,
   firstMissingNode,
+  me,
 }: {
   v: IntakeView;
   projectId: string;
   onSaved: () => Promise<void>;
   ledgerMode?: boolean;
   handlers: ProjectView["members"];
+  me: SessionUser;
   /** 台账模式:原因没写齐时整卡锁定(服务端会拒收实施方案字段,这里不渲染可编辑控件) */
   locked?: boolean;
   reasonsLeft?: number;
@@ -687,14 +694,21 @@ function SolutionCard({
         </p>
         <div className={cn("mt-1.5 grid gap-1.5", locked && "pointer-events-none select-none")}>
           {rows.map((r) => (
-            <PlanRow key={r.node.key} v={v} projectId={projectId} row={r} canWrite={canWrite} locked={locked} onSaved={onSaved} ledgerMode={ledgerMode} handlers={handlers} />
+            <PlanRow key={r.node.key} v={v} projectId={projectId} row={r} canWrite={canWrite} locked={locked} onSaved={onSaved} ledgerMode={ledgerMode} handlers={handlers} me={me} />
           ))}
         </div>
         <p className="mt-2 flex items-start gap-2 rounded-2xl bg-white/55 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[color:var(--ink-2)] shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
           <span className="shrink-0 text-[color:var(--amber)]">ⓘ</span>
           <span>
             选「分行实施」的节点,流程将<b className="text-[color:var(--amber-deep)]">必须移交 CTO</b> 逐节点分析。
-            {isLedger && <>,推进阶段由 CTO 更新开发状态;总行节点可以指定一位负责人 BH,不指定就由 PM 兼管。</>}
+            {isLedger && (
+              <>
+                ，评估后由 CTO 排期开发。
+                <br />
+                原因分析里<b className="text-[color:var(--amber-deep)]">交给 BH 接管</b>的节点,怎么线上化、总行 / 分行、结束日都由那位 BH 填,推进阶段也由 TA 负责,你只看不动;要改先在原因分析里收回。
+                没接管的总行节点可以指定一位负责人 BH,不指定就由你兼管。
+              </>
+            )}
             {demand.locked && demand.branch + demand.interop > 0 && (
               <>
                 <br />
@@ -734,25 +748,32 @@ function PlanRow({
   v,
   projectId,
   row,
-  canWrite,
+  canWrite: canEdit,
   locked,
   onSaved,
   ledgerMode,
   handlers,
+  me,
 }: {
   v: IntakeView;
   projectId: string;
   row: ReturnType<typeof problemNodes>[number];
+  /** 有管理权(PM 一方 / CTO / 管理员)且没被整卡锁定 */
   canWrite: boolean;
   /** 台账模式原因没写齐时的锁定态:控件只读、缺项提示不重复出现(横幅已经说了) */
   locked?: boolean;
   onSaved: () => Promise<void>;
   ledgerMode?: boolean;
   handlers: ProjectView["members"];
+  me: SessionUser;
 }) {
   const primary = row.cats[0];
   const planRow = nodePlanOf(v, row.node.key);
   const impl = planRow?.impl === "branch" ? "branch" : "hq";
+  // 台账模式:交给 BH 接管的节点由接管人写(怎么线上化 / 总行或分行 / 结束日),其余人(含 PM)只读;没接管的照旧管理者写
+  const takenOver = !!ledgerMode && !!planRow?.assigneeId;
+  const iTakeOver = !!planRow && planRow.assigneeId === me.id;
+  const canWrite = takenOver ? iTakeOver : canEdit;
   const [plan, setPlan] = useState(planRow?.plan ?? "");
   const { busy, run } = useAction(onSaved);
   const missing = !locked && v.missing.includes(`「${row.node.name}」怎么线上化`);
@@ -772,7 +793,7 @@ function PlanRow({
       void run("保存失败", () => putSolution(projectId, { nodes: [{ key: row.node.key, line: primary, dueDate: value }] }), value ? "已记录结束日" : undefined);
     }
   };
-  /** 台账模式:总行节点的负责人 BH(空 = PM 兼管);分行节点归 CTO,不能指定 */
+  /** 台账模式:没接管的总行节点的负责人 BH(空 = PM 兼管);交给 BH 接管的节点负责人就是接管人,分行节点归 CTO */
   const setOwner = (ownerId: string) =>
     run("保存失败", () => putSolution(projectId, { nodes: [{ key: row.node.key, line: primary, ownerId }] }), ownerId ? "已指定负责人" : "已收回,由 PM 兼管");
   return (
@@ -828,7 +849,11 @@ function PlanRow({
               className="field !h-8 w-auto !px-2 !text-[12px] disabled:opacity-60"
             />
           </label>
-          {impl === "hq" ? (
+          {takenOver ? (
+            <span className="shrink-0 text-[11.5px] text-[color:var(--ink-2)]" title="交给 BH 接管的节点，推进由 TA 负责">
+              由 {planRow?.assigneeName || "接管人"} 推进
+            </span>
+          ) : impl === "hq" ? (
             <label className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-[color:var(--ink-2)]">
               负责人
               <select
@@ -848,7 +873,7 @@ function PlanRow({
               {ledgerMode && handlers.length === 0 && <NoBhHint what="指定负责人" />}
             </label>
           ) : (
-            <span className="shrink-0 text-[11.5px] text-[color:var(--amber-deep)]" title="分行实施的节点在推进阶段由 CTO 更新开发状态">
+            <span className="shrink-0 text-[11.5px] text-[color:var(--amber-deep)]" title="没交给 BH 接管的分行节点，开发与测试由 CTO 更新">
               CTO 负责
             </span>
           )}
@@ -885,7 +910,8 @@ function SupportCard({ v, demand, ledgerMode }: { v: IntakeView; demand: ReturnT
   );
 }
 
-/** 没有管理权的人(被交由的经办、PMO 成员等)看到只读的现状;自己被交由的节点在原因区可写 */
+/** 没有管理权的人(被交由的经办、PMO 成员等)看到只读的现状;自己被交由的节点在原因区可写。
+ *  台账模式下交给 TA 接管的节点,实施方案(怎么线上化 / 总行或分行 / 结束日)也在这里由 TA 填 */
 function IntakeReadonly({
   v,
   project,
@@ -894,6 +920,7 @@ function IntakeReadonly({
   projectId,
   onSaved,
   ledgerMode,
+  locked,
 }: {
   v: IntakeView;
   project: ProjectView;
@@ -902,6 +929,8 @@ function IntakeReadonly({
   projectId: string;
   onSaved: () => Promise<void>;
   ledgerMode?: boolean;
+  /** 台账模式:原因没写齐时实施方案整卡锁定(与服务端拒收实施方案字段对齐) */
+  locked?: boolean;
 }) {
   const rows = reasonRows(v);
   // 交给你写原因的节点:存量按线下 / 移动端行;台账模式下不互通的节点也会被交由,按全部问题节点找
@@ -934,13 +963,29 @@ function IntakeReadonly({
       </section>
       {mine.length > 0 ? (
         <section className="glass-card p-5">
-          <h2 className="text-[15px] font-semibold text-neutral-900">交给你分析的原因</h2>
-          <p className="mt-1 text-xs leading-relaxed text-[color:var(--ink-2)]">这些节点的原因交给你写;方案、完整性与提交由 PM 负责。</p>
+          <h2 className="text-[15px] font-semibold text-neutral-900">{ledgerMode ? "交给你接管的节点" : "交给你分析的原因"}</h2>
+          <p className="mt-1 text-xs leading-relaxed text-[color:var(--ink-2)]">
+            {ledgerMode ? "这些节点交给你接管:原因、怎么线上化、总行 / 分行实施、结束日都由你填,推进阶段也由你负责;提交由 PM 负责。" : "这些节点的原因交给你写;方案、完整性与提交由 PM 负责。"}
+          </p>
           <div className="mt-2.5 grid gap-1.5">
             {mine.map((r) => (
               <ReasonRow key={r.node.key} v={v} projectId={projectId} me={me} row={{ node: r.node, line: r.cats[0], alsoInterop: false }} handlers={[]} project={project} onSaved={onSaved} ledger={ledgerMode} cats={r.cats} />
             ))}
           </div>
+          {ledgerMode && (
+            <>
+              <h2 className="mt-4 text-[15px] font-semibold text-neutral-900">
+                实施方案
+                <span className={cn("ml-2 badge !h-[20px] text-[11px]", locked ? "badge-plain" : "badge-blue")}>{locked ? "原因没写齐,先锁定" : "可录入"}</span>
+              </h2>
+              {locked && <p className="mt-1 text-xs leading-relaxed text-[color:var(--amber-deep)]">全部节点(含别人接管的)的原因都写完后,才能录入实施方案。</p>}
+              <div className={cn("mt-2.5 grid gap-1.5", locked && "pointer-events-none select-none opacity-70")}>
+                {mine.map((r) => (
+                  <PlanRow key={r.node.key} v={v} projectId={projectId} row={{ node: r.node, cats: r.cats }} canWrite={false} locked={locked} onSaved={onSaved} ledgerMode handlers={[]} me={me} />
+                ))}
+              </div>
+            </>
+          )}
         </section>
       ) : (
         <section className="glass-card p-5">

@@ -15,16 +15,19 @@ import { needsMyFinal, needsMyTriage } from "@/lib/intake";
  *   待我初析指派  PMO 与管理员:新流程还没有 PM,等初级分析与指派
  *   待我终审      PMO 与管理员:技术可行性评估已通过,等终审(台账模式没有终审,不出现)
  *   待我最终确认  PMO 与管理员:台账项目全部节点处理完,等最终确认(通过 / 退回)
- *   今天要做的    仅 PM:我负责的项目里没动静 / 已超期 / 在等别人的,按状态分三组(推进摘要)
+ *   今天要做的    仅 PM:我负责的项目里已超期 / 还没做(等我动手)/ 没动静 / 在等别人的,按状态分组(推进摘要)
  *   我的任务      所有人:分配给我的未完成任务
- *   台账的节点行  PM / BH / CTO:「等我确认的节点」「等我推进的节点」由工作台页面按
- *                 ledgerTodoRows 从各项目的台账视图里算(节点只有台账里有)
+ *   台账的流程行  PM / BH / CTO:「等我确认的流程」「等我推进的流程」由工作台页面按 ledgerTodoRows 从各项目的
+ *                 台账视图里算出节点(节点只有台账里有),再用 groupLedgerRows 按流程归并——待办一律以流程为单位,
+ *                 一个流程一行(2026-12-17 用户要求:逐节点各占一行时,收到的人分不清是哪条流程的事)
  */
 
-/** 「今天要做的」的三组:没动静 / 已超期(卡住了的并进这组)/ 在等别人;顺序即要紧程度 */
+  /** 「今天要做的」的四组:已超期(卡住了的并进这组)/ 还没做 / 没动静 / 在等别人;顺序即要紧程度 */
 export interface TodayModel {
   stall: ProjectView[];
   late: ProjectView[];
+  /** 还没做:轮到我动手、还没拖到「没动静」的(刚接手时都在这组;台账项目的节点另由节点行负责) */
+  todo: ProjectView[];
   wait: ProjectView[];
   /** 已超期组里卡住了几件(组头点出「有 N 件事卡住了」) */
   blocked: number;
@@ -101,22 +104,26 @@ export function computeWorkbench(me: { id: string; role: string; jobRole: string
   const completeReq = active.filter((p) => !ledgerOf(p) && p.completionStatus === "pending" && p.can.assign)
     .sort((a, b) => (a.completionRequestedAt ?? "").localeCompare(b.completionRequestedAt ?? ""));
 
-  // 今天要做的(PM):按推进摘要的状态分三组;接口默认排序已是「要紧的在前」,这里只分组、不再重排。
+  // 今天要做的(PM):按推进摘要的状态分组;接口默认排序已是「要紧的在前」,这里只分组、不再重排。
   // 卡住了的并进「已超期」组,行内点出;都顺利的收起来,不占地方。
   // 整体被交给 BH 管理的人不在 PM 岗位上,但代管的这些项目同样要 TA 推进,按 PM 的口径纳入
   const manages = active.some((p) => p.can.isManager);
   const pmActive = me.jobRole === "pm" || manages ? active.filter((p) => iAmPM(myId, p)) : [];
   const stateOf = (p: ProjectView) => p.progress?.state ?? "ok";
+  // 「还没做」:项目级状态还是顺利,但摘要有等我动手的事。刚被指派时就是这样——不算进来的话,
+  // 项目会被收进「都顺利,不用管」,PM 就漏掉了。台账项目的推进单元是节点,另由节点行负责
+  const todo = (p: ProjectView) => !ledgerOf(p) && stateOf(p) === "ok" && (p.progress?.mine ?? 0) > 0;
   const today: TodayModel = {
     stall: pmActive.filter((p) => stateOf(p) === "stall"),
     late: pmActive.filter((p) => stateOf(p) === "late" || stateOf(p) === "block"),
+    todo: pmActive.filter(todo),
     wait: pmActive.filter((p) => stateOf(p) === "wait"),
     blocked: pmActive.filter((p) => stateOf(p) === "block").length,
     total: 0,
   };
-  today.total = today.stall.length + today.late.length + today.wait.length;
+  today.total = today.stall.length + today.late.length + today.todo.length + today.wait.length;
   // 都顺利(包括暂时没有摘要的):默认收起
-  const smooth = pmActive.filter((p) => !today.stall.includes(p) && !today.late.includes(p) && !today.wait.includes(p));
+  const smooth = pmActive.filter((p) => !today.stall.includes(p) && !today.late.includes(p) && !today.todo.includes(p) && !today.wait.includes(p));
 
   // 每组都把最该先做的排在最前:清单默认只露前三条,排在前面的必须是最要紧的
   // 任务:逾期 → 阻塞 → 快到期 → 没有截止日 → 还早;同档按截止日
@@ -181,8 +188,30 @@ export function computeWorkbench(me: { id: string; role: string; jobRole: string
 
 /* ---- 台账的节点行(工作台页面用;节点数据只在各项目的台账视图里) ---- */
 
+/** 工作台上「等我推进 / 等我确认」按流程归并后的一行:待办以流程为单位,不逐节点各占一行 */
+export interface LedgerProjectGroup {
+  projectId: string;
+  projectName: string;
+  /** 这个流程里等我处理的节点,已按要紧程度排好 */
+  rows: LedgerTodoRow[];
+}
+
+export const isOverdueGrade = (r: Pick<LedgerTodoRow, "grade">) => r.grade === "overdue_1" || r.grade === "overdue_2" || r.grade === "overdue_3";
+
+/** 节点行按流程归并(同一流程的保持原有要紧顺序),流程之间也按最要紧的排 */
+export function groupLedgerRows(rows: LedgerTodoRow[]): LedgerProjectGroup[] {
+  const map = new Map<string, LedgerProjectGroup>();
+  for (const r of rows) {
+    const g = map.get(r.projectId);
+    if (g) g.rows.push(r);
+    else map.set(r.projectId, { projectId: r.projectId, projectName: r.projectName, rows: [r] });
+  }
+  const rank = (g: LedgerProjectGroup) => GRADE_SEVERITY[g.rows[0].grade] ?? 9;
+  return [...map.values()].sort((a, b) => rank(a) - rank(b) || b.rows[0].overdueDays - a.rows[0].overdueDays);
+}
+
 /** 分级的要紧程度:小者在前(与后端 nodeGradeSeverity 同一份) */
-const GRADE_SEVERITY: Record<string, number> = { overdue_3: 0, overdue_2: 1, overdue_1: 2, due_soon: 3, normal: 4, not_started: 5, none: 6 };
+export const GRADE_SEVERITY: Record<string, number> = { overdue_3: 0, overdue_2: 1, overdue_1: 2, due_soon: 3, normal: 4, not_started: 5, none: 6 };
 
 const settledState = (s: string) => s === "closed" || s === "online" || s === "paused_online";
 
@@ -226,7 +255,7 @@ export function ledgerTodoRows(
     }
     const mine =
       n.ownerId === me.id ||
-      (opts.pmSide && n.impl === "hq" && n.ownerId === "") ||
+      (opts.pmSide && n.impl !== "branch" && n.ownerId === "") ||
       (opts.ctoRole && n.ownerId === "" && n.impl === "branch");
     if (mine) push.push(base);
   }

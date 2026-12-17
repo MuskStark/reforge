@@ -422,11 +422,24 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 			if !known[n.Line][n.Key] {
 				return badRequest("有节点不在「" + intakeLineTitle(n.Line) + "」的诊断结果里（可能已被消除），请刷新后重试")
 			}
+			cur := merged[n.Key]
+			// 接管:台账模式的节点交给一位 BH 后,原因与实施方案(怎么线上化 / 实施方式 / 结束日)都归这位 BH 写,
+			// 其他人(含 PM / CTO / 管理员)只读,要改先收回。换人与收回本身不受限
+			takenOver := pr.ledger() && cur.AssigneeID != "" && cur.AssigneeID != a.ID
+			if n.AssigneeID == nil && takenOver {
+				var who string
+				if err := tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(display_name, ''), username) FROM users WHERE id = $1`, cur.AssigneeID).Scan(&who); err != nil {
+					return err
+				}
+				return &apiError{http.StatusForbidden, "「" + nodeNames(diag, []string{n.Key})[n.Key] + "」交给了 " + who + " 接管，要改请先收回"}
+			}
+			// 接管人只能改自己节点的内容;换人与推进负责人归 PM 一方(或推进线负责人)。
+			// 存量模式(七阶段)没有接管:被交由的经办只能写原因,实施方案字段仍归 PM 一方
 			if c.manage() || owns(n.Line) {
 				continue
 			}
-			// 被交由的经办:只能改自己节点的原因,线上化方案、实施方式、负责人与换人都归 PM(或推进线负责人)
-			if n.Impl != nil || n.Plan != nil || n.AssigneeID != nil || n.OwnerID != nil || merged[n.Key].AssigneeID != a.ID {
+			implFields := n.Impl != nil || n.Plan != nil || n.DueDate != nil
+			if n.AssigneeID != nil || n.OwnerID != nil || cur.AssigneeID != a.ID || (implFields && !pr.ledger()) {
 				return noPermission()
 			}
 		}
@@ -453,8 +466,19 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 				if !ok {
 					return badRequest("「交由」的对象必须是项目的参与成员（PM / BH / TH）")
 				}
+				// 台账模式的接管人是这个节点的推进负责人:必须是项目里的 BH
+				if pr.ledger() {
+					var role string
+					if err := tx.QueryRowContext(ctx, `SELECT role FROM project_members WHERE project_id = $1 AND user_id = $2`, pr.ID, *n.AssigneeID).Scan(&role); err != nil {
+						return err
+					}
+					if role != RoleHandler {
+						return badRequest("接管节点的必须是这个项目里的 BH（业务经办）")
+					}
+				}
 			}
-			// 台账负责人:总行节点是项目里的一位 BH;分行节点归 CTO,不能指定
+			// 台账负责人:PM 自己接管的节点里,总行节点可以指定一位 BH 推进(不指定 = PM 兼管);
+			// 分行节点归 CTO。交给 BH 接管的节点负责人就是接管人——上面的只读校验已经拦住了另指
 			if n.OwnerID != nil && *n.OwnerID != "" {
 				impl := ""
 				if n.Impl != nil {
@@ -575,8 +599,12 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 				}); err != nil {
 					return err
 				}
+				assigned := "「" + pr.Name + "」的节点「" + name + "」的原因交给你分析"
+				if pr.ledger() {
+					assigned = "「" + pr.Name + "」的节点「" + name + "」交给你接管：原因、怎么线上化、总行 / 分行实施与结束日都由你填"
+				}
 				if err := notifyTx(ctx, tx, after, "intake_node_assigned", pr.ID, "", "",
-					"「"+pr.Name+"」的节点「"+name+"」的原因交给你分析", "intake_node_assigned:"+pr.ID+":"+n.Key+":"+after+":"+timeNowKey()); err != nil {
+					assigned, "intake_node_assigned:"+pr.ID+":"+n.Key+":"+after+":"+timeNowKey()); err != nil {
 					return err
 				}
 			}
@@ -653,7 +681,7 @@ func intakeNodeActionTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []P
 	return merged[in.Key], name, nil
 }
 
-// handleIntakeNodeConfirm POST /api/projects/{id}/intake/nodes/confirm —— PM 确认 BH 写的节点原因:
+// handleIntakeNodeConfirm POST /api/projects/{id}/intake/nodes/confirm —— PM 确认 BH 写的节点原因(仅存量模式):
 // 要求已交由、原因非空、还没确认过。确认后这个节点在推进监控里就算完成。
 func (s *postgresStore) handleIntakeNodeConfirm(w http.ResponseWriter, r *http.Request) {
 	a, ok := currentActor(w, r, s)
@@ -668,6 +696,10 @@ func (s *postgresStore) handleIntakeNodeConfirm(w http.ResponseWriter, r *http.R
 	if !s.inProjectLock(w, r, pathID(r), func(ctx context.Context, tx *sql.Tx, pr *Project, stages []ProjectStage, _ *actor, c caps) error {
 		if !c.manage() {
 			return noPermission()
+		}
+		// 台账模式没有「PM 确认 BH 写的原因」这一步:交给 BH 接管的节点 BH 写完就算数,PM 只看
+		if pr.ledger() {
+			return badRequest("交给 BH 接管的节点写完就算数，不用确认；要改请先收回")
 		}
 		pl, name, err := intakeNodeActionTx(ctx, tx, pr, stages, body)
 		if err != nil {
@@ -704,8 +736,8 @@ func (s *postgresStore) handleIntakeNodeConfirm(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// handleIntakeNodeTakeover POST /api/projects/{id}/intake/nodes/takeover —— PM 把交出去的节点原因收回来自己写:
-// 要求已交由、原因还没写(写了就不能收回,让 PM 直接确认)。收回后清掉交由人与截止日。
+// handleIntakeNodeTakeover POST /api/projects/{id}/intake/nodes/takeover —— PM 把交给 BH 的节点收回来自己接管:
+// 存量模式要求原因还没写(写了就不能收回,让 PM 直接确认);台账模式随时能收(没有确认这一步)。收回后清掉交由人。
 func (s *postgresStore) handleIntakeNodeTakeover(w http.ResponseWriter, r *http.Request) {
 	a, ok := currentActor(w, r, s)
 	if !ok {
@@ -725,9 +757,11 @@ func (s *postgresStore) handleIntakeNodeTakeover(w http.ResponseWriter, r *http.
 			return err
 		}
 		if pl.AssigneeID == "" {
-			return badRequest("「" + name + "」的原因没有交由给经办，不用收回")
+			return badRequest("「" + name + "」没有交给 BH 接管，不用收回")
 		}
-		if strings.TrimSpace(pl.Reason) != "" {
+		// 存量模式:原因写了就不能收回,让 PM 直接确认。台账模式没有确认这一步,交给 BH 的节点 PM 只读,
+		// 要改就得先收回——所以什么时候都能收,BH 写过的原因与方案原样留下,收回后归 PM 改
+		if strings.TrimSpace(pl.Reason) != "" && !pr.ledger() {
 			return badRequest("「" + name + "」的原因已经写了，不能收回；可以直接确认")
 		}
 		// 台账模式的结束日是实施方案的一部分:收回交由不清它(存量模式照旧连截止日一起清)
@@ -749,8 +783,12 @@ func (s *postgresStore) handleIntakeNodeTakeover(w http.ResponseWriter, r *http.
 		}); err != nil {
 			return err
 		}
+		takenBack := "「" + name + "」的原因" + a.name() + "收回去自己写了，你不用再写"
+		if pr.ledger() {
+			takenBack = "「" + name + "」" + a.name() + "收回去了，你不用再管这个节点"
+		}
 		return notifyTx(ctx, tx, pl.AssigneeID, "intake_node_taken_back", pr.ID, "", "",
-			"「"+name+"」的原因"+a.name()+"收回去自己写了，你不用再写", "intake_node_taken_back:"+pr.ID+":"+body.Key+":"+timeNowKey())
+			takenBack, "intake_node_taken_back:"+pr.ID+":"+body.Key+":"+timeNowKey())
 	}) {
 		return
 	}
