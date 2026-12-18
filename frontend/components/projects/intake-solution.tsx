@@ -15,7 +15,7 @@
  */
 
 import { createContext, useContext, useEffect, useState } from "react";
-import { FileSignature, PencilLine } from "lucide-react";
+import { FileSignature, PencilLine, Workflow } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, type SessionUser } from "@/lib/auth";
 import type { FlowProcess, IntakeAssessment, IntakeLineKey, IntakePoint, IntakeView, NodeRef, ProjectView, Verdict } from "@/lib/types";
@@ -40,6 +40,7 @@ export function IntakeSolution({
   onFocused,
   ledgerMode,
   onAddMembers,
+  onGoFlow,
 }: {
   v: IntakeView;
   project: ProjectView;
@@ -55,9 +56,25 @@ export function IntakeSolution({
   ledgerMode?: boolean;
   /** 打开「成员」弹层:项目里还没有 BH 时,「交由 / 负责人」旁边给一个添加 BH 的直达入口 */
   onAddMembers?: () => void;
+  /** 去「流程」标签看流程图(确认流程图那一步用) */
+  onGoFlow: () => void;
 }) {
   const [editOpen, setEditOpen] = useState(false);
   const [submitOpen, setSubmitOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  // 确认流程图:看过没问题才点;点了之后流程图锁定,才能开始写原因
+  const confirmChart = async () => {
+    setConfirming(true);
+    try {
+      await authFetch(`/api/projects/${project.id}/chart/confirm`, { method: "POST" });
+      toast.success("流程图已确认", { description: "流程图自此锁定，可以开始写原因了" });
+      await onSaved();
+    } catch (e) {
+      toast.error("确认没成功", { description: e instanceof Error && e.message !== "UNAUTHORIZED" ? e.message : "请稍后重试" });
+    } finally {
+      setConfirming(false);
+    }
+  };
   const support = v.ctoSupport;
   const demand = ctoDemand(v);
   const canEdit = v.can.edit;
@@ -101,7 +118,27 @@ export function IntakeSolution({
           <span className="text-[color:var(--ink-2)]">　按意见调整后重新提交（要不要 CTO 可以重新选）。</span>
         </p>
       )}
-      {canEdit ? (
+      {ledgerMode && !project.chartConfirmed ? (
+        <section className="glass-card space-y-3 p-5">
+          <div className="flex items-start gap-3">
+            <span className="badge badge-plain mt-0.5 shrink-0 !h-7"><Workflow className="h-4 w-4" /></span>
+            <div className="min-w-0 flex-1 space-y-1">
+              <h3 className="text-base font-semibold">第一步：先看流程图有没有问题</h3>
+              <p className="text-sm text-[color:var(--ink-2)]">
+                后面的原因和方案都是按这张流程图的节点写的。确认之前可以随便改流程图；确认之后就锁定，不能再改。
+              </p>
+            </div>
+          </div>
+          {project.can.confirmChart ? (
+            <div className="flex flex-wrap gap-3">
+              <button type="button" className="btn btn-glass" onClick={onGoFlow}>看流程图 / 有问题先改</button>
+              <button type="button" className="btn btn-primary disabled:opacity-50" onClick={() => void confirmChart()} disabled={confirming}>{confirming ? "正在确认…" : "流程图没问题，开始分析"}</button>
+            </div>
+          ) : (
+            <p className="text-sm text-[color:var(--ink-2)]">流程图还没确认。等主负责 PM 看过并确认之后，才能开始写原因和方案。</p>
+          )}
+        </section>
+      ) : canEdit ? (
         ledgerMode ? (
           <>
             {/* 步骤条:一眼看出现在在哪一步 */}

@@ -119,6 +119,11 @@ export function eventLine(e: ProjectEvent): { title: string; body?: string; tone
         body: "没有阶段和关卡了:先做原因分析,再录实施方案,之后在「节点台账」里逐个节点推进",
         tone: "info",
       };
+    // PM 看过流程图没问题、确认并锁定;存量项目由系统按「已写过原因」补记
+    case "chart_confirmed":
+      return d.backfill === true
+        ? { title: "存量项目：已写过原因，视为已确认流程图", body: "流程图自此锁定，不能再改", tone: "ok" }
+        : { title: "确认流程图没问题", body: "流程图自此锁定，可以开始写原因了", tone: "ok" };
     case "intake_solution_updated":
       return { title: "更新承接方案", body: Array.isArray(d.sections) ? d.sections.map(String).join("、") : undefined };
     case "intake_submitted":

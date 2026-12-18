@@ -378,6 +378,10 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 		if _, err := intakeContextTx(pr); err != nil {
 			return err
 		}
+		// 还没确认流程图:原因与方案都先不收(见 chart_confirm.go)
+		if err := requireChartConfirmed(ctx, tx, pr); err != nil {
+			return err
+		}
 		// 权限:整体字段与方案要能管理项目;逐节点的数据,管理者或被交由的经办(只能改自己节点的原因)。
 		// 权限校验先于状态校验——与项目里其他接口一致
 		global := body.Completeness != nil || body.CompletenessNote != nil || body.Summary != nil || body.SummaryItems != nil
@@ -659,6 +663,9 @@ func intakeNodeActionTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []P
 	if stages[0].Status != StageInProgress {
 		return NodePlan{}, "", badRequest("只能在 PM 推进时确认或收回节点的原因")
 	}
+	if err := requireChartConfirmed(ctx, tx, pr); err != nil {
+		return NodePlan{}, "", err
+	}
 	asIs, _, err := asIsStepsTx(ctx, tx, pr.ID)
 	if err != nil {
 		return NodePlan{}, "", err
@@ -825,6 +832,9 @@ func (s *postgresStore) handleIntakeSupport(w http.ResponseWriter, r *http.Reque
 		ctx := r.Context()
 		c, err := loadCaps(ctx, tx, pr.ID, a)
 		if err != nil {
+			return err
+		}
+		if err := requireChartConfirmed(ctx, tx, pr); err != nil {
 			return err
 		}
 		if _, err := intakeContextTx(pr); err != nil {

@@ -298,6 +298,16 @@ func TestMigrateLegacyProjectsToLedger(t *testing.T) {
 		t.Fatalf("迁移事件应只有一条,得到 %d", eventCount)
 	}
 
+	// 迁过去的项目迁移前已写过原因:按「写过原因的视为已确认」补记流程图确认,流程图随之锁定
+	if err := e.st.backfillChartConfirmed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got(t, e.project(pm, pidAdvanced), "chartConfirmed", true)
+	pathAdv := "/api/admin/processes/" + dig(e.project(pm, pidAdvanced), "processId").(string)
+	cur := e.must(admin, "GET", pathAdv, nil)
+	cur["steps"].([]any)[0].(map[string]any)["name"] = "锁定后想改步骤"
+	e.fail(pm, "PUT", pathAdv+"?via=chart", cur, 409, "流程图已确认并锁定")
+
 	// 迁过去的项目继续走台账流程:原因(不互通也要)→ 实施方案 → 提交起 CTO 评估(它不是关卡)→ 通过 → 推进中
 	e.fillLedgerTravel(pm, pidAdvanced, time.Now().AddDate(0, 0, 30).Format("2006-01-02"), map[string]string{bhID: bhToken})
 	v = e.intake(pm, pidAdvanced)

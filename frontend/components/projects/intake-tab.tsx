@@ -171,7 +171,7 @@ export function IntakeTab({ ctx, ledgerMode }: { ctx: DetailCtx; ledgerMode?: bo
         {early && <IntakeTriage v={v} project={project} me={me} onSaved={ctx.refresh} />}
         {assigning && early && <IntakeAssign v={v} project={project} users={users} me={me} onSaved={ctx.refresh} />}
         {phase === "advance" && (
-          <IntakeSolution v={v} project={project} me={me} process={ctx.process} onSaved={ctx.refresh} focusNode={ctx.focusNode} onFocused={() => ctx.setFocusNode(null)} ledgerMode={ledgerMode} onAddMembers={() => ctx.setMembersOpen(true)} />
+          <IntakeSolution v={v} project={project} me={me} process={ctx.process} onSaved={ctx.refresh} focusNode={ctx.focusNode} onFocused={() => ctx.setFocusNode(null)} ledgerMode={ledgerMode} onAddMembers={() => ctx.setMembersOpen(true)} onGoFlow={() => ctx.goTab("flow")} />
         )}
         {phase === "assess" && <IntakeAssessment key={v.reviewId} v={v} project={project} me={me} onSaved={ctx.refresh} ledgerMode={ledgerMode} />}
         {/* 台账模式没有 PMO 终审:分析定责完成后在「节点台账」推进,这里只给只读回看 */}

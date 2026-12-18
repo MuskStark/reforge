@@ -424,6 +424,8 @@ export interface ProjectCaps {
   manage: boolean;
   /** 修改流程定义(表单与流程图):管理员、CTO,以及项目里的 PM、BH、TH */
   editFlow: boolean;
+  /** 确认流程图没问题(台账项目、还没确认时):PM 一方与管理员 */
+  confirmChart?: boolean;
   /** 指派 / 更换 PM:PMO 岗位与管理员 */
   assign: boolean;
   /** 分配 BH(业务经办):管理员、PM */
@@ -456,6 +458,8 @@ export interface ProjectCaps {
 }
 
 export interface ProjectView extends Project {
+  /** 流程图是否已确认:台账项目由 PM 确认过(或存量项目已写过原因);确认后流程图锁定,分析以它为准。非台账项目恒为 true */
+  chartConfirmed: boolean;
   /** 待谁处理:pmo(待 PMO 初析、指派或终审) | admin(待指派) | pm | cto | handler | "" */
   pendingOn: "pmo" | "admin" | "pm" | "cto" | "handler" | "";
   applicant: string;

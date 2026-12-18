@@ -57,6 +57,10 @@ func (s *postgresStore) handleSubmitReview(w http.ResponseWriter, r *http.Reques
 	var out *GateReview
 	if !s.inProjectLock(w, r, pathID(r), func(ctx context.Context, tx *sql.Tx, pr *Project, stages []ProjectStage, a *actor, c caps) error {
 		var err error
+		// 台账项目的 CTO 评估是承接的一部分:流程图没确认前不能提交(见 chart_confirm.go)
+		if err := requireChartConfirmed(ctx, tx, pr); err != nil {
+			return err
+		}
 		out, err = submitReviewTx(ctx, tx, pr, stages, a, c, trimRunes(body.Summary, 2000), body.WantCto)
 		return err
 	}) {

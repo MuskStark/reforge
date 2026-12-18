@@ -518,7 +518,8 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
     const confirming = led ? ledgerConfirming(p) : false;
     const href = led ? ledgerHref(p.id) : inIntakeStage(p) ? intakeHref(p) : `/projects/${p.id}?tab=overview`;
     const mineFirst = (brief?.mine ?? 0) > 0;
-    const todoText = `还差 ${brief?.todo ?? 0} 件事要你写，从原因分析开始`;
+    // 流程图还没确认的,先提醒确认流程图(确认之后才谈得上写原因)
+    const todoText = led && !p.chartConfirmed ? "流程图等你确认：看过没问题再开始分析" : `还差 ${brief?.todo ?? 0} 件事要你写，从原因分析开始`;
     return (
       <div key={p.id} className="act-row">
         <StateDot state={st} />

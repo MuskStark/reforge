@@ -546,6 +546,7 @@ func TestIntakeLegacyPlanData(t *testing.T) {
 	base := "/api/projects/" + pid
 	sol := base + "/intake/solution"
 
+	e.confirmChart(pm, pid)
 	// 旧版接口的形状:整线一条原因与方案;节点标注(三态 + 说明)
 	e.must(pm, "PUT", sol, map[string]any{
 		"summary": "旧版写的综合方案总述",
@@ -592,6 +593,7 @@ func TestIntakeLeadAndReassignment(t *testing.T) {
 	got(t, members(map[string]any{"userId": pm3ID, "role": RolePM, "action": "remove"}), "leadPmId", pm1ID)
 
 	// 写了一些方案,然后移除全部 PM:项目回到待指派,由 PMO 重新指派
+	e.confirmChart(pm1, pid)
 	e.must(pm1, "PUT", "/api/projects/"+pid+"/intake/solution", map[string]any{"summary": "先写下一部分"})
 	got(t, members(map[string]any{"userId": pm1ID, "role": RolePM, "action": "remove"}), "leadPmId", pm2ID)
 	proj := members(map[string]any{"userId": pm2ID, "role": RolePM, "action": "remove"})

@@ -116,6 +116,24 @@ func registerDefinitionRoutes(mux *http.ServeMux, st *postgresStore) {
 			writeError(w, http.StatusBadRequest, msg)
 			return
 		}
+		// 流程图确认后锁定(见 chart_confirm.go):分析的节点清单取自确认那一刻的流程图,再改图两边就对不上。
+		// 只改名称 / 申报人不动步骤的,不算改流程图,照旧可以
+		if projectID != "" && !stepsEqual(body.Steps, p.Steps) {
+			pr, err := getProject(r.Context(), st.db, projectID, false)
+			if err != nil {
+				writeErr(w, r, err)
+				return
+			}
+			locked, err := chartConfirmedTx(r.Context(), st.db, pr)
+			if err != nil {
+				writeErr(w, r, err)
+				return
+			}
+			if locked {
+				writeError(w, http.StatusConflict, "流程图已确认并锁定：分析是基于这张图做的，不能再改步骤（可以改名、改申报人）")
+				return
+			}
+		}
 		if err := st.Update(&body); err != nil {
 			writeError(w, http.StatusInternalServerError, "保存失败: "+err.Error())
 			return

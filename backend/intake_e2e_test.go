@@ -21,6 +21,7 @@ func (e *env) intake(token, pid string) map[string]any {
 // 测试流程(processPayload / travelPayload)三类节点都有。全总行实施;要测分行实施的用例自己再改 impl。
 func (e *env) fillIntake(pm, pid string) {
 	e.t.Helper()
+	e.confirmChart(pm, pid)
 	v := e.intake(pm, pid)
 	nodesOf := func(line string) []map[string]any {
 		out := []map[string]any{}

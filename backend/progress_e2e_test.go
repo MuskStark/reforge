@@ -357,6 +357,7 @@ func TestProgressReminders(t *testing.T) {
 	}
 
 	// ---- 节点原因:交由后原因为空,满 2 天提醒被交由的经办 ----
+	e.confirmChart(pm, pid)
 	v := e.intake(pm, pid)
 	nodeKey := dig(v, "lines", "0", "nodes", "0", "key").(string)
 	e.must(pm, "PUT", base+"/intake/solution", map[string]any{"nodes": []map[string]any{

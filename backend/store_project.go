@@ -799,13 +799,14 @@ func (s *postgresStore) CreateProjectForProcess(ctx context.Context, p *Process,
 // ---- 读取 ----
 
 type projectBundle struct {
-	procs   map[string]*Process
-	asis    map[string][]Step // 各项目立项时的流程定义(As-Is 快照):自动诊断的基准
-	stages  map[string][]ProjectStage
-	rounds  map[string]map[int]int
-	members map[string][]MemberView
-	reviews map[string]*GateReview
-	stats   map[string]*ItemStats
+	procs     map[string]*Process
+	asis      map[string][]Step // 各项目立项时的流程定义(As-Is 快照):自动诊断的基准
+	stages    map[string][]ProjectStage
+	rounds    map[string]map[int]int
+	members   map[string][]MemberView
+	reviews   map[string]*GateReview
+	stats     map[string]*ItemStats
+	confirmed map[string]bool // 已确认过流程图的项目(事件 chart_confirmed)
 }
 
 func nullTimePtr(ns sql.NullTime) *time.Time {
@@ -819,13 +820,14 @@ func nullTimePtr(ns sql.NullTime) *time.Time {
 // loadBundle 批量加载一组项目的关联数据(避免逐项目 N+1 查询)
 func loadBundle(ctx context.Context, q runner, ids []string) (*projectBundle, error) {
 	b := &projectBundle{
-		procs:   map[string]*Process{},
-		asis:    map[string][]Step{},
-		stages:  map[string][]ProjectStage{},
-		rounds:  map[string]map[int]int{},
-		members: map[string][]MemberView{},
-		reviews: map[string]*GateReview{},
-		stats:   map[string]*ItemStats{},
+		procs:     map[string]*Process{},
+		asis:      map[string][]Step{},
+		stages:    map[string][]ProjectStage{},
+		rounds:    map[string]map[int]int{},
+		members:   map[string][]MemberView{},
+		reviews:   map[string]*GateReview{},
+		stats:     map[string]*ItemStats{},
+		confirmed: map[string]bool{},
 	}
 	if len(ids) == 0 {
 		return b, nil
@@ -835,6 +837,11 @@ func loadBundle(ctx context.Context, q runner, ids []string) (*projectBundle, er
 		return nil, err
 	}
 	b.asis = asis
+	confirmed, err := chartConfirmedOf(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
+	b.confirmed = confirmed
 
 	// 传入的是项目 ID;流程定义要按其 process_id 去取
 	rows, err := q.QueryContext(ctx, `SELECT process_id FROM projects WHERE id = ANY($1)`, ids)
@@ -1142,6 +1149,13 @@ func (b *projectBundle) view(pr *Project, users []*User, c caps) *ProjectView {
 	}
 	v.PendingOn = pendingOnOf(pr.template(), pr, stages[pr.CurrentStage], v.HasPM)
 	v.Can = c.flags()
+	// 流程图确认(见 chart_confirm.go):非台账项目不走这一步
+	v.ChartConfirmed = !pr.ledger() || b.confirmed[pr.ID]
+	v.Can["confirmChart"] = pr.ledger() && !v.ChartConfirmed && pr.Status == ProjActive && mayConfirmChart(c)
+	// 确认之后流程图锁定,改图入口随之关掉(服务端在 PUT 流程定义处另有一道检查)
+	if v.ChartConfirmed && pr.ledger() {
+		v.Can["editFlow"] = false
+	}
 	return v
 }
 

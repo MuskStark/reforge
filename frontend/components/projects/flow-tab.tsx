@@ -92,8 +92,10 @@ export function FlowTab({ ctx, autoEdit = null, onAutoEditDone }: { ctx: DetailC
   const asIs = latestAsIs(versions);
   // 节点上的经办人最清楚流程实际怎么走:项目里的 PM / BH / TH、CTO 与管理员都能改(服务端逐请求校验),项目结束后锁定;
   // 提交人另有改单窗口——需求还没被处理时可自行修改
+  // 流程图确认(2026-12-18):台账项目确认之后流程图锁定
+  const chartLocked = !!project.chartConfirmed;
   const canEdit =
-    (project.can.editFlow || canEditSubmission(ctx.me.id, project)) && project.status !== "done" && project.status !== "cancelled";
+    (project.can.editFlow || canEditSubmission(ctx.me.id, project)) && project.status !== "done" && project.status !== "cancelled" && !chartLocked;
   const leftSource: ChartSource | null = view?.steps ? { name: `${KIND_LABEL[view.kind] ?? ""} · v${view.version}`, steps: view.steps } : null;
   const rightSource: ChartSource | null = process ? { name: "当前（To-Be 工作副本）", steps: process.steps } : null;
 
@@ -205,7 +207,7 @@ export function FlowTab({ ctx, autoEdit = null, onAutoEditDone }: { ctx: DetailC
         />
         <ChartPane
           title="当前 · To-Be 工作副本"
-          subtitle={canEdit ? "可直接修改，保存后立即反映在这里" : "只读 · 加入项目成员（PM / BH / TH）后可以修改"}
+          subtitle={chartLocked ? "流程图已确认并锁定 · 原因和方案都是按这张图写的，不能再改" : canEdit ? "可直接修改，保存后立即反映在这里" : "只读 · 加入项目成员（PM / BH / TH）后可以修改"}
           source={rightSource}
           highlight
         />

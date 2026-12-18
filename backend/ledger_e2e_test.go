@@ -33,8 +33,17 @@ func (e *env) readyLedger(admin, pmo, pm, pmID, name string) string {
 // fillLedger 台账模式的分析两步走(原因分析先行):先写齐全部问题节点的原因,原因齐了才能写
 // 实施方案(怎么线上化 + 结束日 + 总行节点的负责人)。offlineOwner 非空时把线下节点(纸质签字)
 // 的台账负责人交给这位 BH。
+// confirmChart PM 确认流程图没问题(2026-12-18 起分析前必须先确认;已确认过的直接跳过)
+func (e *env) confirmChart(token, pid string) {
+	e.t.Helper()
+	if dig(e.must(token, "GET", "/api/projects/"+pid, nil), "can", "confirmChart") == true {
+		e.must(token, "POST", "/api/projects/"+pid+"/chart/confirm", nil)
+	}
+}
+
 func (e *env) fillLedger(pm, pid string, due string, offlineOwner string) {
 	e.t.Helper()
+	e.confirmChart(pm, pid)
 	v := e.intake(pm, pid)
 	offKey := dig(v, "lines", "0", "nodes", "0", "key").(string) // 纸质签字(线下)
 	mobKey := dig(v, "lines", "2", "nodes", "0", "key").(string) // 复印登记(线上,不支持移动端)
@@ -59,6 +68,7 @@ func (e *env) fillLedger(pm, pid string, due string, offlineOwner string) {
 // takers:交给 BH 接管的节点的接管人(用户 ID → 令牌);这些节点的原因与实施方案由接管人自己提交
 func (e *env) fillLedgerTravel(pm, pid, due string, takers map[string]string) {
 	e.t.Helper()
+	e.confirmChart(pm, pid)
 	v := e.intake(pm, pid)
 	reasons, plans := []map[string]any{}, []map[string]any{}
 	taken := map[string]*struct{ reasons, plans []map[string]any }{} // 接管人 ID → 自己节点的原因与方案
@@ -183,6 +193,13 @@ func TestLedgerMainFlow(t *testing.T) {
 	v := e.intake(pm, pid)
 	offKey := dig(v, "lines", "0", "nodes", "0", "key").(string)
 	mobKey := dig(v, "lines", "2", "nodes", "0", "key").(string)
+
+	// ---- 没确认流程图之前写不了原因;PM 确认之后才能写 ----
+	e.fail(pm, "PUT", base+"/intake/solution", map[string]any{"nodes": []map[string]any{
+		{"key": offKey, "line": LineOffline, "reason": "还没确认流程图就想写"},
+	}}, 409, "请先确认流程图")
+	e.confirmChart(pm, pid)
+	got(t, e.project(pm, pid), "chartConfirmed", true)
 
 	// ---- 原因分析先行:先把原因写齐(只写原因的请求不受限),实施方案交给 fillLedger 的第二步 ----
 	e.must(pm, "PUT", base+"/intake/solution", map[string]any{"nodes": []map[string]any{
@@ -397,6 +414,7 @@ func TestLedgerCTOPath(t *testing.T) {
 
 	// 不互通节点同样可以交给 BH 接管:原因与实施方案(怎么线上化 / 总行或分行 / 结束日)都归接管人写,
 	// 写完不用 PM 确认;PM 对这个节点只读,要改先收回
+	e.confirmChart(pm, pid)
 	t11 := dig(v, "lines", "1", "nodes", "2", "key").(string) // 付款结果回写(只不互通)
 	e.fail(pm, "PUT", base+"/intake/solution", map[string]any{"nodes": []map[string]any{
 		{"key": t11, "line": LineInterop, "assigneeId": pmID},
@@ -1031,6 +1049,7 @@ func TestLedgerReasonAnalysisFirst(t *testing.T) {
 	got(t, v, "reasonsComplete", false)
 	got(t, v, "reasonsLeft", float64(2))
 
+	e.confirmChart(pm, pid)
 	// 原因没写齐:同一笔里带实施方案字段 → 400,整笔不落库(连原因也不写进去)
 	e.fail(pm, "PUT", sol, map[string]any{"nodes": []map[string]any{
 		{"key": offKey, "line": LineOffline, "reason": "行政部要求纸质留底", "plan": "影像化归档", "dueDate": due},

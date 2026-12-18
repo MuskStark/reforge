@@ -180,6 +180,11 @@ WHERE pr.process_id = p.id AND pr.created_by = ''
 	} else if n > 0 {
 		slog.Info("已把存量项目迁到节点台账", "count", n)
 	}
+	// 存量项目的流程图确认补记(幂等):已写过原因的视为已确认并锁定(见 chart_confirm.go)
+	if err := s.backfillChartConfirmed(context.Background()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("存量项目流程图确认补记失败: %w", err)
+	}
 	if err := s.SeedSystemsFromProcesses(); err != nil {
 		db.Close()
 		return nil, err
