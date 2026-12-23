@@ -11,10 +11,10 @@ import { needsMyFinal, needsMyTriage } from "@/lib/intake";
  * 工作台的内容:把"我要做的事"归成几类,外加右栏的项目与风险。
  * 工作台页面和外壳(侧栏「工作台」后的数字)都从这里算,保证两处的口径一致。
  *
- *   待我评审      我是当前关卡的评审人,且有等我决定的评审(含 CTO 的技术可行性评估)
- *   待我初析指派  PMO 与管理员:新流程还没有 PM,等初级分析与指派
- *   待我终审      PMO 与管理员:技术可行性评估已通过,等终审(台账模式没有终审,不出现)
- *   待我最终确认  PMO 与管理员:台账项目全部节点处理完,等最终确认(通过 / 退回)
+ *   待我评审      我是当前关卡的评审人,且有等我决定的评审(含 CTO 的技术可行性评估;管理员不再因为身份看到全部评审)
+ *   待我初析指派  PMO 岗位:新流程还没有 PM,等初级分析与指派(管理员不再被当成这里的经办人,2026-12-23)
+ *   待我终审      PMO 岗位:技术可行性评估已通过,等终审(台账模式没有终审,不出现)
+ *   待我最终确认  PMO 岗位:台账项目全部节点处理完,等最终确认(通过 / 退回)
  *   今天要做的    仅 PM:我负责的项目里已超期 / 还没做(等我动手)/ 没动静 / 在等别人的,按状态分组(推进摘要)
  *   我的任务      所有人:分配给我的未完成任务
  *   台账的流程行  PM / BH / CTO:「等我确认的流程」「等我推进的流程」由工作台页面按 ledgerTodoRows 从各项目的
@@ -93,16 +93,17 @@ export function computeWorkbench(me: { id: string; role: string; jobRole: string
 
   const active = projects.filter((p) => p.status === "active");
 
-  // 初析、指派与终审都是 PMO 的职责,管理员兜底
-  const isPMO = me.role === "admin" || me.jobRole === "viewer";
+  // 初析、指派与终审是 PMO 的职责(2026-12-23 用户定的:管理员不因为身份被当成流程节点的经办人,
+  // 这些待办不再给管理员;管理员仍可在项目里直接改数据,按钮与权限不动)
+  const isPMO = me.jobRole === "viewer";
   const assign = isPMO ? active.filter((p) => p.can.assign && needsMyTriage(p, me)) : [];
   // 待我终审只属于存量项目:台账项目没有终审(全部节点处理完走「待我最终确认」)
   const final = isPMO ? active.filter((p) => !ledgerOf(p) && needsMyFinal(p, me)) : [];
   // 待我最终确认:台账项目全部节点处理完,系统自动提交,等 PMO 通过 / 退回
   const ledgerConfirm = isPMO ? active.filter((p) => !!ledgerOf(p) && ledgerConfirming(p) && p.can.assign) : [];
   // 完成核准(存量项目):PM 申请标记完成后,到这里通过/退回;台账项目的完成走最终确认,不在这里
-  const completeReq = active.filter((p) => !ledgerOf(p) && p.completionStatus === "pending" && p.can.assign)
-    .sort((a, b) => (a.completionRequestedAt ?? "").localeCompare(b.completionRequestedAt ?? ""));
+  const completeReq = isPMO ? active.filter((p) => !ledgerOf(p) && p.completionStatus === "pending" && p.can.assign)
+    .sort((a, b) => (a.completionRequestedAt ?? "").localeCompare(b.completionRequestedAt ?? "")) : [];
 
   // 今天要做的(PM):按推进摘要的状态分组;接口默认排序已是「要紧的在前」,这里只分组、不再重排。
   // 卡住了的并进「已超期」组,行内点出;都顺利的收起来,不占地方。

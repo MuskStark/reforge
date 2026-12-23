@@ -136,22 +136,14 @@ func handlerMembersTx(ctx context.Context, q runner, projectID string) ([]*User,
 }
 
 // reviewersForTx 关卡的评审人:CTO 关卡 = 全部 CTO 岗位用户;经办关卡 = 项目内经办成员。
-// 两者都为空时回退到系统管理员,流程不会因为缺人而卡死。
+// 找不到人就返回空,由调用方拦下提交并提示先把岗位 / 成员配好——不再回退到系统管理员
+// (2026-12-23 用户定的:管理员只保留改数据的权限,不因为身份被列进评审名单、也不收「请你评审」;
+// 评审卡住时管理员仍可在项目页直接裁决,见 decideReviewTx 的管理员裁决)。
 func reviewersForTx(ctx context.Context, q runner, projectID, role string) ([]*User, error) {
-	var us []*User
-	var err error
 	if role == RoleCTO {
-		us, err = usersWithJobTx(ctx, q, RoleCTO)
-	} else {
-		us, err = handlerMembersTx(ctx, q, projectID)
+		return usersWithJobTx(ctx, q, RoleCTO)
 	}
-	if err != nil {
-		return nil, err
-	}
-	if len(us) > 0 {
-		return us, nil
-	}
-	return usersWithRoleTx(ctx, q, "admin")
+	return handlerMembersTx(ctx, q, projectID)
 }
 
 func processStepsTx(ctx context.Context, q runner, processID string) (*Process, error) {
@@ -302,7 +294,10 @@ func submitReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []Proje
 		return nil, err
 	}
 	if len(reviewers) == 0 {
-		return nil, badRequest("找不到可以评审的人，请先在用户管理里设置 CTO 岗位")
+		if role == RoleCTO {
+			return nil, badRequest("找不到可以评审的人，请先在用户管理里设置 CTO 岗位")
+		}
+		return nil, badRequest("找不到可以评审的人，请先在项目成员里添加经办")
 	}
 
 	var last int
@@ -527,7 +522,7 @@ func finishReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []Proje
 				return err
 			}
 			return notifyManyTx(ctx, tx, members, "review_approved", pr.ID, "", rv.ID,
-				"「"+pr.Name+"」的 CTO 评估已通过，进入推进中", "review_result:"+rv.ID)
+				"「"+pr.Name+"」的首席技术官评估已通过，进入推进中", "review_result:"+rv.ID)
 		}
 		// 需求承接阶段:技术可行性评估通过后不直接进入下一阶段,等 PMO 终审(见 handleIntakeFinal)
 		if st, ok := pr.intakeStage(); ok && st.Seq == rv.StageSeq {
@@ -741,7 +736,13 @@ func myPendingReviews(ctx context.Context, s *postgresStore, a *actor) ([]*pendi
 		if err != nil {
 			return nil, err
 		}
-		if !c.canReview(x.rv.ReviewerRole) {
+		// 待我评审只列与我有关系的:本轮名单里的评审人,或我以岗位身份有权表决的(CTO / BH)。
+		// 管理员不再因为身份看到全部待决评审(2026-12-23)——要裁决时去项目页,表决权限仍在(caps.canReview)
+		listed, err := reviewHasReviewerTx(ctx, s.db, x.rv.ID, a.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !listed && !((x.rv.ReviewerRole == RoleCTO && c.CTO) || (x.rv.ReviewerRole == RoleHandler && c.Handler)) {
 			continue
 		}
 		var mine sql.NullString

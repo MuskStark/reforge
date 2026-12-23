@@ -276,8 +276,8 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
       empty: "没有等你初析指派的流程",
       items: model.assign,
       keyOf: (p) => p.id,
-      // PMO 岗位与管理员:新流程还没有 PM
-      applies: isAdmin || isPMO,
+      // PMO 岗位:新流程还没有 PM(管理员不再被当成这里的经办人,2026-12-23)
+      applies: isPMO,
       render: (p) => (
         <div className="act-row">
           <Link href={p.intake ? intakeHref(p) : `/projects/${p.id}`} prefetch={false} className="act-main">
@@ -314,8 +314,8 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
       empty: "没有等你终审的方案",
       items: model.final,
       keyOf: (p) => p.id,
-      // PMO 岗位与管理员:技术可行性评估已通过、等终审
-      applies: isAdmin || isPMO,
+      // PMO 岗位:技术可行性评估已通过、等终审
+      applies: isPMO,
       render: (p) => (
         <div className="act-row">
           <Link href={intakeHref(p)} prefetch={false} className="act-main">
@@ -339,8 +339,8 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
       empty: "没有等你最终确认的流程",
       items: model.ledgerConfirm,
       keyOf: (p) => p.id,
-      // PMO 岗位与管理员:台账项目全部节点处理完,系统自动提交最终确认(通过 / 退回)
-      applies: isAdmin || isPMO,
+      // PMO 岗位:台账项目全部节点处理完,系统自动提交最终确认(通过 / 退回)
+      applies: isPMO,
       render: (p) => {
         const led = ledgerOf(p);
         return (
@@ -370,8 +370,8 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
       empty: "没有等你核准的完成申请",
       items: model.completeReq,
       keyOf: (p) => p.id,
-      // PMO 岗位与管理员:PM 申请标记完成,核准后才算完成
-      applies: isAdmin || isPMO,
+      // PMO 岗位:PM 申请标记完成,核准后才算完成
+      applies: isPMO,
       render: (p) => (
         <div className="act-row">
           <Link href={`/projects/${p.id}?tab=overview`} prefetch={false} className="act-main">

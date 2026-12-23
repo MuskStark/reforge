@@ -346,7 +346,7 @@ func scanFinalAging(ctx context.Context, st *postgresStore) error {
 				return err
 			}
 			return notifyManyTx(ctx, tx, uniq(append(userIDs(pmos), userIDs(admins)...)), "intake_final_aging", x.pid, "", x.rid,
-				"「"+x.pname+"」的技术可行性评估已通过超过 3 天，等待 PMO 终审", "intake_final_aging:"+x.rid+":"+todayKey())
+				"「"+x.pname+"」的技术可行性评估已通过超过 3 天，等待项目管理办公室终审", "intake_final_aging:"+x.rid+":"+todayKey())
 		})
 		if err != nil {
 			return err
@@ -476,7 +476,7 @@ func scanNodeReasonAging(ctx context.Context, st *postgresStore) error {
 				if days >= 2 {
 					who := leadName
 					if who == "" {
-						who = "PM"
+						who = "项目经理"
 					}
 					if err := notifyTx(ctx, tx, x.assignee, "node_reason_aging", pid, "", "",
 						who+"交给你写的「"+name+"」的原因，已经 "+itoa(days)+" 天了",
@@ -589,7 +589,7 @@ func scanSupportAging(ctx context.Context, st *postgresStore) error {
 				}
 			}
 			return notifyManyTx(ctx, tx, userIDs(to), "cto_support_aging", x.pid, "", "",
-				"「"+x.pname+"」的 CTO 协助请求已经 "+itoa(daysSinceFull(now, &x.requested))+" 天没人响应",
+				"「"+x.pname+"」的首席技术官协助请求已经 "+itoa(daysSinceFull(now, &x.requested))+" 天没人响应",
 				"cto_support_aging:"+x.pid+":"+todayKey())
 		})
 		if err != nil {

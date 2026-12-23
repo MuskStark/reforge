@@ -274,8 +274,8 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
         </section>
       )}
 
-      {/* 需求承接的待办提示:PMO 与管理员看得到,直达对应项目的「承接」标签 */}
-      {intakeTodo && projects.some((p) => p.can.assign) && (
+      {/* 需求承接的待办提示:PMO 岗位看得到(管理员不再被当成初析 / 终审的经办人,2026-12-23),直达对应项目的「承接」标签 */}
+      {intakeTodo && me.jobRole === "viewer" && (
         <div className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl bg-[color:var(--amber-soft)] px-4 py-3 text-[13px] text-[color:var(--amber-deep)] shadow-[inset_0_0_0_0.5px_rgba(255,149,0,0.25)]">
           <span className="font-semibold">
             {[

@@ -289,13 +289,13 @@ export interface IntakeActor {
   jobRole: string;
 }
 
-/** 需要我做的终审:PMO 岗位与管理员 */
+/** 需要我做的终审:PMO 岗位(2026-12-23 起管理员不再被当成终审的经办人,身份只保留改数据的权限) */
 export const needsMyFinal = (p: ProjectView, me: IntakeActor): boolean =>
-  p.status === "active" && !!p.intake?.finalPending && (me.role === "admin" || me.jobRole === "viewer");
+  p.status === "active" && !!p.intake?.finalPending && me.jobRole === "viewer";
 
-/** 需要我做的初级分析与指派:还没有 PM 的在途项目,PMO 岗位与管理员 */
+/** 需要我做的初级分析与指派:还没有 PM 的在途项目,PMO 岗位(管理员不再被当成这里的经办人) */
 export const needsMyTriage = (p: ProjectView, me: IntakeActor): boolean =>
-  p.status === "active" && !p.hasPm && (me.role === "admin" || me.jobRole === "viewer");
+  p.status === "active" && !p.hasPm && me.jobRole === "viewer";
 
 /** 一条待决评审是不是技术可行性评估(是的话直达「承接」标签,而不是普通的评审页) */
 export const isIntakeReview = (r: { projectId: string; stageSeq: number }, p: ProjectView | undefined): boolean =>

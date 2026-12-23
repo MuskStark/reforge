@@ -3,8 +3,13 @@
  * 视觉基准:design/liquid-glass/monitor-screen.html(深蓝黑底 + 青/琥珀高亮,红色只给逾期)。
  * 约定:
  *   - 颜色一律走这里的 --m-* 变量,组件里不写死色值;改一处要考虑 3–5 米外的可读性(对比度)。
- *   - 矩阵格:.mc 为 20px 高的小格,状态决定底色形状,结束日分级(红/琥珀)覆盖底色,
- *     「等 TA 确认」用琥珀角标标识;格子的含义全部靠大屏底部的图例说明,格内不放文字。
+ *   - 矩阵格:.mc 为 24px 高的文案格(2026-12-23 起格内写状态与停留天数,3 米外要能读出数字),
+ *     状态决定底色形状,结束日分级(红/琥珀)覆盖底色,「等 TA 确认」用琥珀角标标识;
+ *     办结格是暗绿实心 + 「N 天完成」,推不出时间的格只写状态名。
+ *     一条流程的格子装在 .mcells 里固定排成一行不折行;放不下先截状态文字(.mc-t)与时间的修饰字
+ *     (.mc-t2),天数(.mc-d)最后才截,6 格起 .mcells-dense 收紧间距;行模板 .mrow 在 <1600 让列给格子。
+ *   - 步骤牌:.mstep 一行一个,写流程现在停在哪一步、在这步停了几天(青=推进中,琥珀=待确认,
+ *     靛蓝=评估,灰=分析各步)。
  *   - 动画只有三处:实时徽标呼吸、等确认角标呼吸、跑马灯(全局 .ticker-track);
  *     全部在 prefers-reduced-motion 下停用。
  */
@@ -82,21 +87,137 @@
   100% { box-shadow: 0 0 0 0 rgba(48, 209, 88, 0); }
 }
 
-/* ============ 矩阵格 ============ */
+/* ============ 矩阵格(文案格:状态 + 停留天数) ============ */
 
 .monitor-dark .mc {
   position: relative;
   flex: none;
-  width: var(--mc-w, 30px);
-  height: 20px;
-  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
   border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  color: var(--m-ink);
+  font-variant-numeric: tabular-nums;
+}
+/* 时间数字再加重一档:墙前的人先读颜色,再读数字 */
+.monitor-dark .mc .mc-d {
+  font-weight: 800;
 }
 
-/* 未开始:空心 */
+/* 一条流程的节点格容器:固定一行、按节点先后从左到右,任何屏宽都不折行、不竖排、不撑高行
+   (2026-12-23 修复:原先 flex-wrap 放不下会把格子折成竖排,左边空一大块、行被撑高)。
+   放不下时格子整体压缩:先截状态文字(.mc-t)与时间的修饰字(.mc-t2,省略号,悬停 title 有全文),
+   天数(.mc-d)最后才截。 */
+.monitor-dark .mcells {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  min-height: 24px;
+}
+.monitor-dark .mcells .mc {
+  /* 格子随内容占宽、随余量伸展(flex-grow),空间不够时按内容宽度比例收缩、可压到 0 */
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* 让路链(收缩权重):状态文字(9999)→ 时间的修饰字如「停」「天完成」(50)→ 天数(1)。
+   空间不够时先截状态、再截修饰字、天数最后才动,省略号截断,悬停 title 有全文 */
+.monitor-dark .mcells .mc-t {
+  flex: 0 9999 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.monitor-dark .mcells .mc-t2 {
+  flex: 0 50 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.monitor-dark .mcells .mc-d {
+  /* 天数:永不收缩(状态与修饰字足够让路;收缩算法的亚像素损失也会把「13」截成「1…」误读) */
+  flex: 0 0 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 节点多(6 格起)时用更紧的间距 / 内边距 / 字距,1280 宽 8 格也保住一行与天数 */
+.monitor-dark .mcells-dense {
+  gap: 2px;
+}
+.monitor-dark .mcells-dense .mc {
+  padding: 0 4px;
+  gap: 1px;
+  letter-spacing: 0;
+}
+
+/* 墙上一行的四列:流程名 / 步牌 / 节点格 / 右列计数。列模板写在 CSS 里是为了窄屏断点:
+   <1600 时把流程名列和列距让出来给节点格(名字自带省略号与 title,悬停有全文) */
+.monitor-dark .mrow {
+  display: grid;
+  align-items: center;
+  column-gap: 10px;
+  grid-template-columns: minmax(150px, 218px) minmax(148px, auto) minmax(0, 1fr) minmax(164px, 188px);
+}
+/* 待 PMO 确认的行没有右列计数(步牌已说明),节点格延伸到行尾,把计数列让给格子 */
+.monitor-dark .mrow > :nth-child(3):last-child {
+  grid-column: 3 / -1;
+}
+@media (max-width: 1599.5px) {
+  .monitor-dark .mrow {
+    column-gap: 6px;
+    grid-template-columns: minmax(110px, 150px) minmax(132px, auto) minmax(0, 1fr) minmax(164px, 188px);
+  }
+}
+
+/* 步骤牌:流程现在停在哪一步、在这步停了几天 */
+.monitor-dark .mstep {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 5px;
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.monitor-dark .mstep-plain {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--m-ink-2);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.13);
+}
+.monitor-dark .mstep-run {
+  background: rgba(100, 210, 255, 0.13);
+  color: var(--m-cyan);
+  box-shadow: inset 0 0 0 1px rgba(100, 210, 255, 0.35);
+}
+.monitor-dark .mstep-confirm {
+  background: rgba(255, 214, 10, 0.1);
+  color: var(--m-amber);
+  box-shadow: inset 0 0 0 1px rgba(255, 214, 10, 0.35);
+}
+.monitor-dark .mstep-assess {
+  background: rgba(139, 136, 240, 0.14);
+  color: var(--m-indigo);
+  box-shadow: inset 0 0 0 1px rgba(139, 136, 240, 0.4);
+}
+
+/* 未开始:空心(文字弱一档) */
 .monitor-dark .mc-idle {
   background: rgba(255, 255, 255, 0.04);
   border: 1.5px solid rgba(255, 255, 255, 0.32);
+  color: var(--m-ink-2);
 }
 /* 总行在办:青 */
 .monitor-dark .mc-hq {
@@ -143,10 +264,11 @@
   50% { box-shadow: 0 0 0 3px rgba(255, 214, 10, 0.22); }
 }
 
-/* 结束日分级覆盖底色:临期琥珀;逾期红,一级最暗 → 三级最亮最重 */
+/* 结束日分级覆盖底色:临期琥珀(底色亮,文字换深色才读得清);逾期红,一级最暗 → 三级最亮最重 */
 .monitor-dark .mc-soon {
-  background: rgba(245, 166, 35, 0.62);
+  background: rgba(245, 166, 35, 0.72);
   border-color: rgba(255, 214, 10, 0.85);
+  color: rgba(32, 20, 0, 0.92);
 }
 .monitor-dark .mc-od1 {
   background: var(--m-red-3);
@@ -162,5 +284,5 @@
   box-shadow: 0 0 10px rgba(255, 69, 58, 0.4);
 }
 
-/* 图例里的小格(同一套类,尺寸缩小) */
-.monitor-dark .mc-sm.mc { width: 18px; height: 12px; border-radius: 3px; }
+/* 图例里的小格(同一套类,尺寸缩小、不装文字) */
+.monitor-dark .mc-sm.mc { width: 18px; height: 12px; padding: 0; gap: 0; border-radius: 3px; font-size: 0; }

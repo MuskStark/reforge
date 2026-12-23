@@ -250,15 +250,17 @@ func TestIntakeLoop(t *testing.T) {
 	got(t, v, "can", "final", true)
 	got(t, v, "can", "triage", false)
 	got(t, v, "analyses", "2", "conclusion", "银企直连当日回写") // 三处衔接结论都留在这轮评审里
-	got(t, e.intake(admin, pid), "can", "final", true)   // 管理员兜底
+	got(t, e.intake(admin, pid), "can", "final", true)   // 管理员仍保有代行终审的权限(改数据),但不再是终审的经办人
 	for _, who := range []string{pm1, cto1, h1} {
 		got(t, e.intake(who, pid), "can", "final", false)
 	}
 	e.fail(outsider, "GET", "/api/projects/"+pid+"/intake", nil, 404, "项目不存在") // 项目外的人看不到这个项目
-	for _, who := range []string{pmo, admin} {
-		if !hasKind(e.must(who, "GET", "/api/notifications", nil)["list"], "intake_final_pending") {
-			t.Fatalf("%s 应收到终审待办", who)
-		}
+	// 终审待办只发 PMO 岗位(2026-12-23 用户定的:管理员不因为身份被当成流程节点的经办人)
+	if !hasKind(e.must(pmo, "GET", "/api/notifications", nil)["list"], "intake_final_pending") {
+		t.Fatalf("PMO 应收到终审待办")
+	}
+	if hasKind(e.must(admin, "GET", "/api/notifications", nil)["list"], "intake_final_pending") {
+		t.Fatalf("管理员不应收到终审待办")
 	}
 	if _, p := e.list(admin, "/api/projects?pending=pmo"); len(p) != 1 || dig(p[0], "id") != pid {
 		t.Fatalf("按「待 PMO 处理」筛选应只剩这一个项目: %+v", p)
@@ -462,7 +464,7 @@ func TestIntakeSkipAndVoluntaryCTO(t *testing.T) {
 	if _, events := e.list(admin, base+"/events"); !hasKind(events, "intake_submitted") {
 		t.Fatalf("跳过 CTO 的提交应记入动态")
 	}
-	if !hasText(e.must(pmo, "GET", "/api/notifications", nil)["list"], "intake_final_pending", "承接方案已提交（未申请 CTO 评估）") {
+	if !hasText(e.must(pmo, "GET", "/api/notifications", nil)["list"], "intake_final_pending", "承接方案已提交（未申请首席技术官评估）") {
 		t.Fatalf("PMO 应收到终审待办")
 	}
 	got(t, e.intake(cto, pid), "can", "assess", false)
@@ -653,8 +655,8 @@ func TestIntakeDisabledWithoutIntakeStage(t *testing.T) {
 		t.Fatalf("第一个阶段不是承接阶段的项目不应有承接摘要: %+v", proj["intake"])
 	}
 	// 新流程的通知也按模板说话:没有承接阶段时不提「初级分析」
-	if !hasText(e.must(pmo, "GET", "/api/notifications", nil)["list"], "project_created", "等待指派 PM") {
-		t.Fatalf("没有承接阶段的新流程,通知里应只说等待指派 PM")
+	if !hasText(e.must(pmo, "GET", "/api/notifications", nil)["list"], "project_created", "等待指派项目经理") {
+		t.Fatalf("没有承接阶段的新流程,通知里应只说等待指派项目经理")
 	}
 	// 仍是管理员指派,没有「等 PMO 初级分析」这一步;能指派 PM 是岗位带来的能力,与项目有没有承接阶段无关
 	got(t, proj, "pendingOn", "admin")

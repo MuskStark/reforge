@@ -428,14 +428,10 @@ func (s *postgresStore) handleProjectStatus(w http.ResponseWriter, r *http.Reque
 				}); err != nil {
 					return err
 				}
-				// 知会 PMO(管理员兜底):完成申请来了
+				// 核准待办只发 PMO 岗位(2026-12-23 用户定的:管理员不因为身份被当成核准的经办人)
 				message := "「" + pr.Name + "」申请标记完成，待你核准"
 				if pmos, err := usersWithJobTx(r.Context(), tx, RoleViewer); err == nil {
 					_ = notifyManyTx(r.Context(), tx, userIDs(pmos), "completion_requested", pr.ID, "", "", message,
-						"completion_requested:"+pr.ID+":"+now.Format("20060102150405"))
-				}
-				if admins, err := usersWithRoleTx(r.Context(), tx, "admin"); err == nil {
-					_ = notifyManyTx(r.Context(), tx, userIDs(admins), "completion_requested", pr.ID, "", "", message,
 						"completion_requested:"+pr.ID+":"+now.Format("20060102150405"))
 				}
 				audit(r, "completion.request", "project", pr.ID, "note", body.Note)
@@ -608,7 +604,7 @@ func (s *postgresStore) handleCompletionDecision(w http.ResponseWriter, r *http.
 		now := time.Now()
 		label, kind := "已核准完成", "completion_approved"
 		if body.Decision == "reject" {
-			label, kind = "的完成申请被 PMO 退回", "completion_rejected"
+			label, kind = "的完成申请被项目管理办公室退回", "completion_rejected"
 		}
 		message := "「" + pr.Name + "」" + label
 		if body.Note != "" {

@@ -1115,3 +1115,129 @@ func TestLedgerReasonAnalysisFirst(t *testing.T) {
 	}
 	got(t, e.project(pm, pid), "intake", "phase", PhaseRunning)
 }
+
+// 大屏矩阵墙的行(2026-12-23,ledger.flows):每条在途的台账项目一条,六步都在内,
+// 每行带所在步、在这步停了几天(stepDays)与「推进中」这一步总共几天(runDays);
+// 推进中 / 待确认的行每格节点带停留天数(在办 = 在当前状态停了几天;办结 = 从上台账到办结共几天),
+// 分析中的行还没有台账,Cells 为空。rows(仍只收推进中 / 待确认,PMO 进度总览用)不受影响。
+func TestLedgerOverviewFlows(t *testing.T) {
+	e := newTestEnv(t)
+	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+	cto, _ := e.createUser(admin, "张技术", RoleCTO)
+	pmo, _ := e.createUser(admin, "周琳", RoleViewer)
+	pm, pmID := e.createUser(admin, "陈昊", RolePM)
+
+	due := time.Now().AddDate(0, 0, 30).Format("2006-01-02")
+
+	// 甲:3 天前进入推进中。「纸质签字」已办结——它的台账事件拨到 9 天前、办结的 state_at 拨到
+	//     2 天前,办结天数应算 7;「复印登记」还挂在待启动,state_at 拨到 5 天前,应算停了 5 天
+	pidA := e.readyLedger(admin, pmo, pm, pmID, "大屏墙甲")
+	baseA := "/api/projects/" + pidA
+	e.fillLedger(pm, pidA, due, "")
+	e.must(pm, "POST", baseA+"/reviews", map[string]any{"summary": "", "wantCto": false})
+	lv := e.ledgerOf(pm, pidA)
+	offKey := dig(ledgerNodeByName(t, lv, "纸质签字"), "nodeKey").(string)
+	mobKey := dig(ledgerNodeByName(t, lv, "复印登记"), "nodeKey").(string)
+	e.must(pm, "POST", baseA+"/ledger/state", map[string]any{"line": LineOffline, "key": offKey, "to": NodeStateRunning, "note": "开工"})
+	e.must(pm, "POST", baseA+"/ledger/state", map[string]any{"line": LineOffline, "key": offKey, "to": NodeStateResolved, "note": "做完了"})
+	e.must(pm, "POST", baseA+"/ledger/state", map[string]any{"line": LineOffline, "key": offKey, "to": NodeStateClosed, "note": "PM 确认关闭"})
+	if _, err := e.st.db.Exec(`UPDATE projects SET intake_passed_at = now() - interval '3 days' WHERE id = $1`, pidA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.db.Exec(`UPDATE intake_node_plans SET state_at = now() - interval '5 days' WHERE project_id = $1 AND node_key = $2`, pidA, mobKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.db.Exec(`UPDATE events SET created_at = now() - interval '9 days' WHERE project_id = $1 AND detail->>'nodeKey' = $2`, pidA, offKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.db.Exec(`UPDATE intake_node_plans SET state_at = now() - interval '2 days' WHERE project_id = $1 AND node_key = $2`, pidA, offKey); err != nil {
+		t.Fatal(err)
+	}
+
+	// 乙:刚指派 PM,停在「PM 分析中」;丙:提交评估,停在「CTO 评估中」(提交时间拨到 4 天前)
+	pidB := e.readyLedger(admin, pmo, pm, pmID, "大屏墙乙")
+	pidC := e.readyLedger(admin, pmo, pm, pmID, "大屏墙丙")
+	e.fillLedger(pm, pidC, due, "")
+	e.must(pm, "POST", "/api/projects/"+pidC+"/reviews", map[string]any{"summary": "", "wantCto": true})
+	if _, err := e.st.db.Exec(`UPDATE gate_reviews SET submitted_at = now() - interval '4 days' WHERE project_id = $1`, pidC); err != nil {
+		t.Fatal(err)
+	}
+
+	ov := e.must(admin, "GET", "/api/overview?full=1", nil)
+	flows := dig(ov, "ledger", "flows").([]any)
+	if len(flows) != 3 {
+		t.Fatalf("在途的甲乙丙都应上墙,得到 %d 条: %+v", len(flows), dig(ov, "ledger", "flows"))
+	}
+	byID := map[string]map[string]any{}
+	for _, raw := range flows {
+		f := raw.(map[string]any)
+		byID[f["projectId"].(string)] = f
+	}
+	// 甲:推进中,这一步停了 3 天;办结格 7 天完成,待启动格停 5 天
+	fa := byID[pidA]
+	got(t, fa, "step", "running")
+	got(t, fa, "stepDays", float64(3))
+	got(t, fa, "runDays", float64(3))
+	got(t, fa, "total", float64(2))
+	got(t, fa, "done", float64(1))
+	cells := fa["cells"].([]any)
+	if len(cells) != 2 {
+		t.Fatalf("甲应有两格: %+v", cells)
+	}
+	seenDone, seenState := false, false
+	for _, raw := range cells {
+		c := raw.(map[string]any)
+		switch c["state"] {
+		case NodeStateClosed:
+			seenDone = true
+			got(t, c, "daysKind", "done")
+			got(t, c, "days", float64(7))
+		case NodeStatePendingStart:
+			seenState = true
+			got(t, c, "daysKind", "state")
+			got(t, c, "days", float64(5))
+		}
+	}
+	if !seenDone || !seenState {
+		t.Fatalf("甲的两格应有已关闭与待启动: %+v", cells)
+	}
+	// rows 不受影响:仍只有推进中的甲
+	if rows := dig(ov, "ledger", "rows").([]any); len(rows) != 1 || dig(rows, "0", "projectId") != pidA {
+		t.Fatalf("ledger.rows 应仍只含甲: %+v", dig(ov, "ledger", "rows"))
+	}
+	// 乙:PM 分析中,今天进的分析(0 天),没有格子、runDays 不适用
+	fb := byID[pidB]
+	got(t, fb, "step", "advance")
+	got(t, fb, "stepDays", float64(0))
+	got(t, fb, "runDays", float64(-1))
+	if c := dig(fb, "cells").([]any); len(c) != 0 {
+		t.Fatalf("分析中的乙不应有格子: %+v", c)
+	}
+	// 丙:CTO 评估中,提交后停了 4 天
+	got(t, byID[pidC], "step", "assess")
+	got(t, byID[pidC], "stepDays", float64(4))
+
+	// 甲剩下的节点也办结 → 自动转「待 PMO 确认」:runDays 定格为「进入推进中到转待确认」的 3 天,
+	// stepDays 从转待确认起算(今天,0 天);rows 里也应换成待确认的甲
+	e.must(pm, "POST", baseA+"/ledger/state", map[string]any{"line": LineMobile, "key": mobKey, "to": NodeStateRunning, "note": "开工"})
+	e.must(pm, "POST", baseA+"/ledger/state", map[string]any{"line": LineMobile, "key": mobKey, "to": NodeStateResolved, "note": "做完了"})
+	e.must(pm, "POST", baseA+"/ledger/state", map[string]any{"line": LineMobile, "key": mobKey, "to": NodeStateClosed, "note": "PM 确认关闭"})
+	ov = e.must(admin, "GET", "/api/overview?full=1", nil)
+	sawConfirm := false
+	for _, raw := range dig(ov, "ledger", "flows").([]any) {
+		f := raw.(map[string]any)
+		if f["projectId"] == pidA {
+			sawConfirm = true
+			got(t, f, "step", "confirm")
+			got(t, f, "runDays", float64(3))
+			got(t, f, "stepDays", float64(0))
+		}
+	}
+	if !sawConfirm {
+		t.Fatalf("待确认的甲应还在墙上: %+v", dig(ov, "ledger", "flows"))
+	}
+	if rows := dig(ov, "ledger", "rows").([]any); len(rows) != 1 || dig(rows, "0", "phase") != "confirm" {
+		t.Fatalf("待确认的甲应进 rows: %+v", dig(ov, "ledger", "rows"))
+	}
+	_ = cto
+}

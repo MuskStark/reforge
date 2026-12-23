@@ -28,13 +28,49 @@ export interface LedgerNodeCardData {
   waitingOn: string; // 现在等谁(显示名或岗位名)
 }
 
-/** 矩阵墙上的一格(2026-12-17 二次重做):一个节点的状态 + 结束日分级,按流程内先后排 */
+/** 矩阵墙上的一格(2026-12-17 二次重做;2026-12-23 起带停留天数):状态 + 结束日分级 + 天数 */
 export interface LedgerCellData {
   state: string;
   grade: string;
+  /** 停留天数,含义看 daysKind;推不出为 -1(旧后端不带,undefined 兜底) */
+  days?: number;
+  /** state = 还没办结,在当前状态已停 N 天;done = 从上台账到办结共 N 天;"" / undefined = 推不出 */
+  daysKind?: string;
 }
 
-/** 大屏 / 总览里每条台账流程的进度行(GET /api/overview?full=1 的 ledger.rows[]) */
+/**
+ * 大屏矩阵墙的一行(2026-12-23 扩充):每条在途台账流程一条,六步(待初析 → 待 PMO 确认)都在内,
+ * 已完成 / 已搁置 / 已取消不上墙。分析中的流程还没有台账,cells 为空,墙上以步骤牌代替节点格。
+ */
+export interface LedgerFlowRowData {
+  projectId: string;
+  projectName: string;
+  pm: string;
+  /** triage | assign | advance | assess | running | confirm */
+  step: string;
+  stepLabel: string;
+  /** 在当前这一步已经停了几天;起点缺失为 -1(墙上不显示数字) */
+  stepDays: number;
+  /** 在「推进中」这一步总共几天:推进中 = 到现在,待确认 = 从进入到转待确认;其余 -1 */
+  runDays: number;
+  /** 问题节点数(分析中 = 诊断数;推进后 = 台账全部节点) */
+  total: number;
+  done: number;
+  overdue: number;
+  /** 逾期一级 / 二级 / 三级的节点数(排序用;旧后端不带,undefined 兜底) */
+  overdue1?: number;
+  overdue2?: number;
+  overdue3?: number;
+  dueSoon: number;
+  awaitingPm: number;
+  maxOverdueDays: number;
+  /** 最紧的在办节点还剩几天(没有计时中的为 -1) */
+  minRemainDays: number;
+  /** 全部节点的格(含已办结,带停留天数);分析中的流程为空数组 */
+  cells: LedgerCellData[];
+}
+
+/** 大屏 / 总览里每条台账流程的进度行(GET /api/overview?full=1 的 ledger.rows[];PMO 进度总览用) */
 export interface LedgerProjectRowData {
   projectId: string;
   projectName: string;
@@ -108,6 +144,8 @@ export interface LedgerOverviewData {
   nodeStates?: LedgerNodeStateCountData[];
   nodes: LedgerNodeCardData[];
   rows: LedgerProjectRowData[];
+  /** 大屏矩阵墙的行(2026-12-23):全部在途流程一条,带所在步与停留天数。旧后端不带,undefined 兜底 */
+  flows?: LedgerFlowRowData[];
   /** PM 负载(含代管人,按人头,从重到轻)。旧后端不带 */
   pmLoad?: LedgerPmRowData[];
 }

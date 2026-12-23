@@ -859,7 +859,7 @@ func (s *postgresStore) handleIntakeSupport(w http.ResponseWriter, r *http.Reque
 				return badRequest("申请 CTO 协助要写明需要协助的事项")
 			}
 			sup = CtoSupport{Status: SupportRequested, Reason: body.Note, RequestedByID: a.ID, RequestedByName: a.name(), RequestedAt: &now}
-			kind, text = "cto_support_requested", "「"+pr.Name+"」申请 CTO 协助："+body.Note
+			kind, text = "cto_support_requested", "「"+pr.Name+"」申请首席技术官协助："+body.Note
 		case "withdraw":
 			if !c.manage() {
 				return noPermission()
@@ -868,7 +868,7 @@ func (s *postgresStore) handleIntakeSupport(w http.ResponseWriter, r *http.Reque
 				return conflict("没有等待响应的 CTO 协助申请")
 			}
 			sup = CtoSupport{Status: SupportNone}
-			kind, text = "cto_support_withdrawn", "「"+pr.Name+"」撤回了 CTO 协助申请"
+			kind, text = "cto_support_withdrawn", "「"+pr.Name+"」撤回了首席技术官协助申请"
 		case "join":
 			if !c.CTO && !c.Admin {
 				return noPermission()
@@ -886,7 +886,7 @@ func (s *postgresStore) handleIntakeSupport(w http.ResponseWriter, r *http.Reque
 				return conflict("当前没有 CTO 在协助这个项目")
 			}
 			sup = CtoSupport{Status: SupportNone}
-			kind, text, user = "cto_support_released", "「"+pr.Name+"」的 CTO 协助已结束", who
+			kind, text, user = "cto_support_released", "「"+pr.Name+"」的首席技术官协助已结束", who
 		}
 		raw, _ := json.Marshal(sup)
 		if _, err := tx.ExecContext(ctx, `UPDATE projects SET cto_support = $2::jsonb WHERE id = $1`, pr.ID, string(raw)); err != nil {

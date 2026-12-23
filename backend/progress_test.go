@@ -423,13 +423,13 @@ func TestProgressDateHelpers(t *testing.T) {
 // ---- 协助 / 终审 / 评审 / 实施方式与线上化方案单元 ----
 
 func TestProgressOtherUnits(t *testing.T) {
-	// CTO 协助:已申请、没人加入 → wait,owner 置空但显示 CTO,标题带事项(截断 20 字)
+	// CTO 协助:已申请、没人加入 → wait,owner 置空但显示首席技术官,标题带事项(截断 20 字)
 	pr, in := progFixture()
 	pr.CtoSupport = json.RawMessage(`{"status":"requested","reason":"电子档案合规性与商旅平台接口能力需要预判","requestedAt":"2026-12-08T09:00:00Z"}`)
 	in.Now = time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	p := computeProgress(pr, actor{ID: "pm"}, in)
 	u := findUnit(t, p, "support")
-	if u.State != ProgWait || u.OwnerID != "" || u.OwnerName != "CTO" || u.Days != 2 {
+	if u.State != ProgWait || u.OwnerID != "" || u.OwnerName != "首席技术官" || u.Days != 2 {
 		t.Fatalf("协助单元不符: %+v", u)
 	}
 	if !strings.HasPrefix(u.Title, "协助请求：电子档案合规性与商旅平台接口能") {
@@ -447,7 +447,7 @@ func TestProgressOtherUnits(t *testing.T) {
 	in.MeID = "pmo"
 	p = computeProgress(pr, actor{ID: "pmo", JobRole: RoleViewer}, in)
 	u = findUnit(t, p, "final")
-	if u.State != ProgWait || u.OwnerName != "PMO" || u.Title != "等 PMO 终审" || !u.Mine || u.Action != "view" {
+	if u.State != ProgWait || u.OwnerName != "项目管理办公室" || u.Title != "等项目管理办公室终审" || !u.Mine || u.Action != "view" {
 		t.Fatalf("终审单元不符: %+v", u)
 	}
 

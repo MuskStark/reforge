@@ -690,3 +690,83 @@ func TestAdminManageUserAccount(t *testing.T) {
 	e.fail("", "PATCH", "/api/admin/users/"+bhID, map[string]any{"username": "再改一个"}, 401, "未登录")
 	e.fail("", "POST", "/api/admin/users/"+bhID+"/password", map[string]any{"password": "temp12345"}, 401, "未登录")
 }
+
+// TestAdminNotAHandler 2026-12-23 用户定的:管理员只保留「能改数据」的权限,不因为身份被当成任何
+// 流程节点的经办人——不收「请你评审 / 请你终审」这类以动作对象身份发给他的通知与待办,评审人缺位时
+// 也不再拿管理员兜底(要裁决仍可去项目页,表决权限在 caps 里原样保留);兼了项目成员身份的,按成员身份照常算。
+func TestAdminNotAHandler(t *testing.T) {
+	e := newTestEnv(t)
+	admin := e.must("", "POST", "/api/auth/register", map[string]any{"username": "rootadmin", "password": "pass1234"})["token"].(string)
+	e.useLegacyTemplates(admin) // 三段都走存量七阶段口径(承接 → 评审 → G2 经办会签);台账模式另见 ledger_e2e_test.go
+	pmo, _ := e.createUser(admin, "周琳", RoleViewer)
+	pm, pmID := e.createUser(admin, "李经理", RolePM)
+	// 故意不建任何 CTO 岗位的用户:评审人缺位,旧版在这里会把管理员列进评审名单
+
+	// ---- 评审人缺位:要 CTO 的提交被拦下并说清去哪配人;管理员不在名单里,也不收「请你评审」 ----
+	pid := e.readyForIntake(admin, pmo, pm, pmID, "没人评审的流程")
+	base := "/api/projects/" + pid
+	e.fillIntake(pm, pid)
+	e.fail(pm, "POST", base+"/reviews", map[string]any{"summary": "三处不互通，请逐节点分析"}, 400, "找不到可以评审的人")
+	var listed int
+	if err := e.st.db.QueryRow(`SELECT count(*) FROM gate_reviewers gr JOIN gate_reviews r ON r.id = gr.review_id WHERE r.project_id = $1`, pid).Scan(&listed); err != nil {
+		t.Fatal(err)
+	}
+	if listed != 0 {
+		t.Fatalf("评审人缺位时不应把管理员列进评审名单: %d", listed)
+	}
+	if hasKind(e.must(admin, "GET", "/api/notifications", nil)["list"], "review_submitted") {
+		t.Fatal("管理员不应收到「请你评审」")
+	}
+
+	// ---- 终审待办只发 PMO 岗位:管理员不再兜底 ----
+	pid2, _ := e.readyFor(admin, pmo, pm, pmID, "轻改的流程")
+	base2 := "/api/projects/" + pid2
+	e.fillIntake(pm, pid2)
+	if sk := e.must(pm, "POST", base2+"/reviews", map[string]any{"summary": "", "wantCto": false}); sk["skipped"] != true {
+		t.Fatalf("无不互通且全总行、选「不需要」时应跳过 CTO: %+v", sk)
+	}
+	if !hasText(e.must(pmo, "GET", "/api/notifications", nil)["list"], "intake_final_pending", "请你终审") {
+		t.Fatal("PMO 应收到终审待办")
+	}
+	if hasKind(e.must(admin, "GET", "/api/notifications", nil)["list"], "intake_final_pending") {
+		t.Fatal("管理员不应收到终审待办(代行终审的权限保留,但不再被当成经办人)")
+	}
+
+	// ---- 管理员兼项目成员:按成员身份照常被列进评审名单、收到评审待办 ----
+	cto, _ := e.createUser(admin, "张技术", RoleCTO) // G1 需要 CTO,到这里才补上
+	pid3 := e.readyForIntake(admin, pmo, pm, pmID, "管理员兼经办的流程")
+	base3 := "/api/projects/" + pid3
+	var adminID string
+	for _, raw := range e.mustArray(admin, "GET", "/api/users", nil) {
+		if u := raw.(map[string]any); u["username"] == "rootadmin" {
+			adminID = u["id"].(string)
+		}
+	}
+	if adminID == "" {
+		t.Fatal("用户目录里应能找到管理员账号")
+	}
+	e.must(admin, "PUT", base3+"/members", map[string]any{"userId": adminID, "role": RoleHandler, "action": "add"})
+	e.fillIntake(pm, pid3)
+	r1, _ := e.submit(pm, pid3, "请评估")
+	got(t, e.approveIntake(cto, pid3, r1), "status", "approved")
+	e.must(pmo, "POST", base3+"/intake/final", map[string]any{"decision": FinalPassed})
+	e.completeRequired(pm, pid3, 2)
+	r2, rv := e.submit(pm, pid3, "需求已核对")
+	sawAdmin := false
+	for _, raw := range rv["reviewers"].([]any) {
+		if dig(raw, "userId") == adminID {
+			sawAdmin = true
+		}
+	}
+	if !sawAdmin {
+		t.Fatalf("管理员兼经办成员应按成员身份被列进 G2 评审名单: %+v", rv["reviewers"])
+	}
+	if !hasText(e.must(admin, "GET", "/api/notifications", nil)["list"], "review_submitted", "请你评审") {
+		t.Fatal("管理员兼经办成员应按成员身份收到评审待办")
+	}
+	// 待我评审只列与我有关系的:管理员只看到自己兼任经办的那一轮,别人项目的评审不再因为身份全量出现
+	if _, p := e.list(admin, "/api/reviews/pending"); len(p) != 1 || dig(p[0], "projectId") != pid3 {
+		t.Fatalf("管理员的待评审列表应只含自己兼任经办的一轮: %+v", p)
+	}
+	e.must(admin, "POST", "/api/reviews/"+r2+"/decide", map[string]any{"decision": "approve"})
+}

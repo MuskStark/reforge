@@ -188,7 +188,7 @@ func allNodesSettledTx(ctx context.Context, q runner, pr *Project) (bool, int, e
 }
 
 // maybeAutoConfirmTx 全部节点处理完后,项目自动从「推进中」切到「待 PMO 确认」:不用 PM 提交,
-// 写 completion_status = pending,通知 PMO(没有 PMO 岗位时管理员兜底)。幂等:只在 running 态切换。
+// 写 completion_status = pending,通知 PMO 岗位(管理员不因为身份被当成确认的经办人)。幂等:只在 running 态切换。
 func maybeAutoConfirmTx(ctx context.Context, tx *sql.Tx, pr *Project) error {
 	if pr.Status != ProjActive || pr.CompletionStatus != "" || pr.FinalStatus != "" {
 		return nil
@@ -211,11 +211,8 @@ func maybeAutoConfirmTx(ctx context.Context, tx *sql.Tx, pr *Project) error {
 	if err != nil {
 		return err
 	}
-	admins, err := usersWithRoleTx(ctx, tx, "admin")
-	if err != nil {
-		return err
-	}
-	return notifyManyTx(ctx, tx, uniq(append(userIDs(pmos), userIDs(admins)...)), "ledger_confirm_pending", pr.ID, "", "",
+	// 最终确认的待办只发 PMO 岗位(2026-12-23 用户定的:管理员不因为身份被当成节点的经办人)
+	return notifyManyTx(ctx, tx, userIDs(pmos), "ledger_confirm_pending", pr.ID, "", "",
 		"「"+pr.Name+"」的全部节点已处理完,请你最终确认", "ledger_confirm_pending:"+pr.ID)
 }
 

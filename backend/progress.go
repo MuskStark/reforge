@@ -401,7 +401,7 @@ func intakeSupportUnit(pr *Project, in progressInput) []ProgressUnit {
 		return nil
 	}
 	u := ProgressUnit{Key: "support", Kind: "support", Group: "协助", State: ProgWait,
-		Title: "协助请求：" + trimRunesKeep(sup.Reason, 20), OwnerName: "CTO"}
+		Title: "协助请求：" + trimRunesKeep(sup.Reason, 20), OwnerName: "首席技术官"}
 	u.Days = daysSinceFull(in.Now, sup.RequestedAt)
 	return []ProgressUnit{u}
 }
@@ -411,14 +411,14 @@ func reviewUnit(pr *Project, in progressInput) []ProgressUnit {
 	if in.Review == nil || in.Review.Status != ReviewPending {
 		return nil
 	}
-	role := "CTO"
-	title := "等 CTO 回复技术评估"
+	role := "首席技术官"
+	title := "等首席技术官回复技术评估"
 	if !pr.intakeReview(in.Review.StageSeq) {
 		switch in.Review.ReviewerRole {
 		case RoleHandler:
 			role = "业务经办"
 		case RoleCTO:
-			role = "CTO"
+			role = "首席技术官"
 		default:
 			role = "评审人"
 		}
@@ -439,7 +439,7 @@ func finalUnit(pr *Project, in progressInput) []ProgressUnit {
 		return nil
 	}
 	u := ProgressUnit{Key: "final", Kind: "final", Group: "评审", State: ProgWait,
-		Title: "等 PMO 终审", OwnerName: "PMO", DueDate: in.Stage.DueDate}
+		Title: "等项目管理办公室终审", OwnerName: "项目管理办公室", DueDate: in.Stage.DueDate}
 	// 从评估通过(或直接提交)算起:有评审单用它的定论时间,跳过 CTO 的从阶段进入评审起算
 	start := in.Stage.EnteredAt
 	if in.Review != nil && in.Review.DecidedAt != nil {
@@ -534,7 +534,7 @@ func ledgerUnits(nodes []LedgerNode, in progressInput) []ProgressUnit {
 		case n.State == NodeStatePendingStart || n.State == NodeStatePendingDev:
 			// 未开始:该节点负责人(或 PM 兼管)启动;分行节点等 CTO 排期(交给 BH 接管的也一样)
 			if n.Impl == ImplBranch {
-				u.OwnerName = "CTO"
+				u.OwnerName = "首席技术官"
 			} else {
 				u.OwnerID, u.OwnerName = ledgerWaitOwner(n, in)
 				if in.leadMine() || (u.OwnerID != "" && u.OwnerID == in.MeID) {
@@ -559,7 +559,7 @@ func ledgerUnits(nodes []LedgerNode, in progressInput) []ProgressUnit {
 func ledgerWaitOwner(n LedgerNode, in progressInput) (string, string) {
 	switch {
 	case n.Impl == ImplBranch && (n.State == NodeStatePendingDev || n.State == NodeStateDeveloping):
-		return "", "CTO"
+		return "", "首席技术官"
 	case n.State == NodeStateResolved || n.State == NodeStateHandedTest:
 		return in.LeadID, in.LeadName // 等 PM 确认
 	case n.OwnerID != "":
@@ -572,7 +572,7 @@ func ledgerWaitOwner(n LedgerNode, in progressInput) (string, string) {
 // confirmUnit 台账模式等 PMO 最终确认:全部节点处理完后的唯一一条
 func confirmUnit(in progressInput) []ProgressUnit {
 	u := ProgressUnit{Key: "confirm", Kind: "confirm", Group: "评审", State: ProgWait,
-		Title: "等 PMO 最终确认", OwnerName: "PMO"}
+		Title: "等项目管理办公室最终确认", OwnerName: "项目管理办公室"}
 	if in.Caps.finalReview() {
 		u.Mine, u.Action = true, "view"
 	}

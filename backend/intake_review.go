@@ -534,19 +534,16 @@ func awaitFinalTx(ctx context.Context, tx *sql.Tx, pr *Project, st StageTemplate
 		return err
 	}
 	if err := notifyManyTx(ctx, tx, members, "review_approved", pr.ID, "", rv.ID,
-		"「"+pr.Name+"」的技术可行性评估已通过，等待 PMO 终审", "review_result:"+rv.ID); err != nil {
+		"「"+pr.Name+"」的技术可行性评估已通过，等待项目管理办公室终审", "review_result:"+rv.ID); err != nil {
 		return err
 	}
 	pmos, err := usersWithJobTx(ctx, tx, RoleViewer)
 	if err != nil {
 		return err
 	}
-	// 系统里还没有 PMO 岗位时由管理员兜底;管理员始终知会
-	admins, err := usersWithRoleTx(ctx, tx, "admin")
-	if err != nil {
-		return err
-	}
-	return notifyManyTx(ctx, tx, uniq(append(userIDs(pmos), userIDs(admins)...)), "intake_final_pending", pr.ID, "", rv.ID,
+	// 终审待办只发 PMO 岗位(2026-12-23 用户定的:管理员不因为身份被当成节点的经办人);
+	// 系统里还没有 PMO 岗位时这条不发——等终审的积压提醒(scanFinalAging)仍会知会管理员
+	return notifyManyTx(ctx, tx, userIDs(pmos), "intake_final_pending", pr.ID, "", rv.ID,
 		"「"+pr.Name+"」的技术可行性评估已通过，请你终审", "intake_final_pending:"+rv.ID)
 }
 
@@ -586,20 +583,16 @@ func awaitFinalWithoutReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, st 
 		return err
 	}
 	if err := notifyManyTx(ctx, tx, members, "intake_submitted", pr.ID, "", "",
-		"「"+pr.Name+"」已提交承接方案，等待 PMO 终审", "intake_submitted:"+pr.ID+":"+timeNowKey()); err != nil {
+		"「"+pr.Name+"」已提交承接方案，等待项目管理办公室终审", "intake_submitted:"+pr.ID+":"+timeNowKey()); err != nil {
 		return err
 	}
 	pmos, err := usersWithJobTx(ctx, tx, RoleViewer)
 	if err != nil {
 		return err
 	}
-	// 系统里还没有 PMO 岗位时由管理员兜底;管理员始终知会
-	admins, err := usersWithRoleTx(ctx, tx, "admin")
-	if err != nil {
-		return err
-	}
-	return notifyManyTx(ctx, tx, uniq(append(userIDs(pmos), userIDs(admins)...)), "intake_final_pending", pr.ID, "", "",
-		"「"+pr.Name+"」的承接方案已提交（未申请 CTO 评估），请你终审", "intake_final_pending:"+pr.ID+":"+timeNowKey())
+	// 终审待办只发 PMO 岗位(同 awaitFinalTx:管理员不因为身份被当成节点的经办人)
+	return notifyManyTx(ctx, tx, userIDs(pmos), "intake_final_pending", pr.ID, "", "",
+		"「"+pr.Name+"」的承接方案已提交（未申请首席技术官评估），请你终审", "intake_final_pending:"+pr.ID+":"+timeNowKey())
 }
 
 // ---- PMO 终审 ----
@@ -698,7 +691,7 @@ func (s *postgresStore) handleIntakeFinal(w http.ResponseWriter, r *http.Request
 				return err
 			}
 			return notifyManyTx(ctx, tx, uniq(audience), "intake_final_returned", pr.ID, "", "",
-				"「"+pr.Name+"」被 PMO 退回整改："+body.Note, "intake_final_returned:"+finalID)
+				"「"+pr.Name+"」被项目管理办公室退回整改："+body.Note, "intake_final_returned:"+finalID)
 		}
 		// 通过:承接阶段记为通过并进入下一阶段,与普通关卡通过走同一条路
 		if err := advanceAfterApprovalTx(ctx, tx, pr, stages, st.Seq, false); err != nil {
@@ -722,7 +715,7 @@ func (s *postgresStore) handleIntakeFinal(w http.ResponseWriter, r *http.Request
 		if err := addEventTx(ctx, tx, pr.ID, "intake", finalID, a, "intake_final_passed", detail); err != nil {
 			return err
 		}
-		text := "「" + pr.Name + "」通过 PMO 终审"
+		text := "「" + pr.Name + "」通过项目管理办公室终审"
 		if body.Decision == FinalPassedNotes {
 			text += "（有保留通过）"
 		}

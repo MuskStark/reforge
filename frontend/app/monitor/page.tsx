@@ -9,9 +9,11 @@
  *  - 顶栏:系统名 · 实时/刷新失败徽标 · 大号时钟(数据更新于 N 秒前)· 全屏 · 返回
  *  - KPI 条:流程总数(附任务总数)/ 逾期节点(红,最宽,附最久逾期)/ 临期 / 等 PMO 最终确认 / 已完成
  *  - 左栏(约 340px):「流程停在哪一步」七步竖排(推进中常驻展开节点状态拆分)+「PM 负载」
- *  - 主区:节点矩阵墙——每条推进中 / 待确认的流程一行,每个问题节点一格,颜色即状态,
- *    逾期红格最扎眼;按要紧程度排序,自动翻页(第一屏永远最红,右上角细页码)
- *  - 底部:图例一行(格子样式 + 文字)· 最新动态跑马灯 · 口径说明
+ *  - 主区:在途流程墙(2026-12-23 起)——每条在途流程一行(待初析 → 待 PMO 确认六步都在,
+ *    已完成 / 已搁置 / 已取消不上墙),步牌写现在停在哪一步、停了几天;推进中 / 待确认的
+ *    每个问题节点一格文案格(颜色即状态,格内写状态与天数),逾期红格最扎眼;
+ *    按要紧程度排序(逾期在前、停得久的在前),自动翻页(第一屏永远最要紧,右上角细页码)
+ *  - 底部:图例一行(步牌 + 格子样式)· 最新动态跑马灯 · 口径说明
  * 数据来自 GET /api/overview?full=1,与进度总览(/projects?view=overview)同一份口径;
  * 每 30 秒刷新,失败亮「刷新失败」并保留旧数据,不整页闪烁。
  * 需登录;无岗位的纯提交人看不了全局统计,回工作台;会话失效回登录页。
@@ -112,7 +114,7 @@ export default function MonitorPage() {
   const steps = led?.steps ?? LEDGER_STEPS;
   const stepFlows = (k: string) => steps.find((s) => s.step === k)?.flows ?? 0;
   const nodes = led?.nodes ?? [];
-  const rows = led?.rows ?? [];
+  const flows = led?.flows ?? [];
   const overdueNodes = nodes.filter((n) => n.grade !== "due_soon").length;
   const soonNodes = nodes.length - overdueNodes;
   const maxOverdueDays = nodes.reduce((m, n) => (n.grade !== "due_soon" ? Math.max(m, n.overdueDays) : m), 0);
@@ -189,7 +191,7 @@ export default function MonitorPage() {
                 </DarkPanel>
               </div>
               <DarkPanel className="min-h-0" title="" bodyClassName="min-h-0">
-                <MatrixWall rows={rows} />
+                <MatrixWall flows={flows} />
               </DarkPanel>
             </div>
 
@@ -202,7 +204,8 @@ export default function MonitorPage() {
             {/* 口径说明 */}
             <footer className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-0.5 text-[10.5px] text-[color:var(--m-ink-3)]">
               <span>
-                口径:任务 = 问题节点;进度由节点状态自动汇总,不用人报;逾期只对在办节点按结束日计,关闭 / 上线后停止;矩阵只收推进中与待确认的流程。
+                口径:任务 = 问题节点;进度由节点状态自动汇总,不用人报;逾期只对在办节点按结束日计,关闭 / 上线后停止;
+                墙上收全部在途流程(已完成 / 已搁置 / 已取消不上墙),在办节点的时间是它在当前状态停的天数,办结节点是从上台账到办结共用几天。
               </span>
               <span className="ml-auto">数据每 30 秒自动刷新</span>
             </footer>
@@ -256,29 +259,46 @@ function Kpi({
   );
 }
 
-/** 图例:矩阵格的每一义一个样式样例 + 文字;与 matrix.tsx 的 .mc-* 同一套类 */
+/** 图例:节点格的每一义一个样式样例 + 文字;与 matrix.tsx 的 .mc-* / .mstep-* 同一套类 */
 function Legend() {
-  const items: { cls: string; label: string }[] = [
+  const cells: { cls: string; label: string }[] = [
     { cls: "mc mc-idle", label: "未开始" },
     { cls: "mc mc-hq", label: "总行在办" },
     { cls: "mc mc-branch", label: "分行在办" },
     { cls: "mc mc-hq mc-wait", label: "等 TA 确认(角标)" },
-    { cls: "mc mc-settled", label: "已关闭 / 已上线" },
+    { cls: "mc mc-settled", label: "已办结 · N 天完成" },
     { cls: "mc mc-paused", label: "暂不上线" },
     { cls: "mc mc-soon", label: "临期" },
     { cls: "mc mc-od1", label: "逾期一级" },
     { cls: "mc mc-od2", label: "逾期二级" },
     { cls: "mc mc-od3", label: "逾期三级" },
   ];
+  const steps: { cls: string; label: string }[] = [
+    { cls: "mstep mstep-plain", label: "分析各步" },
+    { cls: "mstep mstep-assess", label: "评估中" },
+    { cls: "mstep mstep-run", label: "推进中" },
+    { cls: "mstep mstep-confirm", label: "待 PMO 确认" },
+  ];
   return (
     <div className="m-panel flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1.5 text-[11px] text-[color:var(--m-ink-2)]">
       <span className="font-semibold text-[color:var(--m-ink-3)]">图例</span>
-      {items.map((it) => (
+      <span className="inline-flex items-center gap-1.5" style={{ color: "var(--m-ink-3)" }}>
+        步牌 =
+        {steps.map((it) => (
+          <i key={it.label} className={it.cls} style={{ height: 16, fontSize: 10, padding: "0 6px" }}>
+            {it.label}
+          </i>
+        ))}
+      </span>
+      {cells.map((it) => (
         <span key={it.label} className="inline-flex items-center gap-1.5">
           <i className={`mc mc-sm ${it.cls.replace(/^mc /, "")}`} aria-hidden="true" />
           {it.label}
         </span>
       ))}
+      <span className="inline-flex items-center" style={{ color: "var(--m-ink-3)" }}>
+        在办格数字 = 在当前状态停的天数;办结格 = 从上台账到办结共用几天
+      </span>
     </div>
   );
 }

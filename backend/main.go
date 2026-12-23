@@ -105,9 +105,9 @@ func newMux(st *postgresStore) http.Handler {
 		}
 		// 流程一提交即自动立项,进入阶段 1。新流程进来后等谁,看模板:第一个阶段是承接阶段时等 PMO 初级分析与指派;
 		// 旧模板(没有承接阶段)仍由管理员指派 PM
-		waiting := "新流程「" + created.Name + "」已提交，等待指派 PM"
+		waiting := "新流程「" + created.Name + "」已提交，等待指派项目经理"
 		if tpl, terr := loadStageTemplates(r.Context(), st.db); terr == nil && len(tpl) > 0 && tpl[0].Key == keyIntake {
-			waiting = "新流程「" + created.Name + "」已提交，等待初级分析与指派 PM"
+			waiting = "新流程「" + created.Name + "」已提交，等待初级分析与指派项目经理"
 		}
 		// 新流程提交成功:这个账号填到一半的草稿已经是正式流程了,服务端草稿一并删掉
 		// (浏览器本机的那份由页面自己清)

@@ -146,6 +146,8 @@ func TestLegacyMigration(t *testing.T) {
 	e.fail(admin, "POST", "/api/admin/processes/proc-follow/analyze", map[string]any{"pass": true}, 404, "")
 	e.fail(admin, "POST", "/api/admin/processes/proc-follow/stage", map[string]any{"stage": 4}, 404, "")
 	// 迁入的项目照常可以继续推进:老跟进人(现为项目经理)直接提交 G4 之外的当前阶段——先补齐必交付物
+	// (2026-12-23 起评审人缺位不再回退到管理员,先建一个 CTO 岗位用户)
+	e.createUser(admin, "首席技术官甲", "cto")
 	pmToken := e.login("老跟进", userPassword)
 	e.completeRequired(pmToken, f["id"].(string), 4)
 	e.submit(pmToken, f["id"].(string), "迁入后继续推进")
