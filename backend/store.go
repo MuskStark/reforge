@@ -134,6 +134,10 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL
 		db.Close()
 		return nil, fmt.Errorf("设置表初始化失败: %w", err)
 	}
+	if _, err := db.ExecContext(ctx, branchSchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("分支判断与流程优化动议表初始化失败: %w", err)
+	}
 	if _, err := db.ExecContext(ctx, draftSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("收集表草稿表初始化失败: %w", err)
@@ -184,6 +188,11 @@ WHERE pr.process_id = p.id AND pr.created_by = ''
 	if err := s.backfillChartConfirmed(context.Background()); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("存量项目流程图确认补记失败: %w", err)
+	}
+	// 存量项目切换新流程(幂等):还停在「PM 核实」段的台账项目写切换标记,之后按新流程走(见 branch.go)
+	if err := s.backfillBranchFlow(context.Background()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("存量项目新流程切换失败: %w", err)
 	}
 	if err := s.SeedSystemsFromProcesses(); err != nil {
 		db.Close()

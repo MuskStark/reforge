@@ -545,6 +545,7 @@ func TestIntakeLegacyPlanData(t *testing.T) {
 	pmo, _ := e.createUser(admin, "周琳", RoleViewer)
 	pm, pmID := e.createUser(admin, "陈昊", RolePM)
 	pid := e.readyForIntake(admin, pmo, pm, pmID, "升级前就推进的项目")
+	e.makeOldFlow(pid) // 升级前的台账项目:没有核实判断这一步,旧数据口径照旧
 	base := "/api/projects/" + pid
 	sol := base + "/intake/solution"
 
@@ -583,6 +584,7 @@ func TestIntakeLeadAndReassignment(t *testing.T) {
 	_, pm2ID := e.createUser(admin, "林悦", RolePM)
 	_, pm3ID := e.createUser(admin, "吴经理", RolePM)
 	pid := e.readyForIntake(admin, pmo, pm1, pm1ID, "费用报销流程")
+	e.makeOldFlow(pid) // 老流程:PM 更替与方案写入不经过核实判断
 	members := func(body map[string]any) map[string]any {
 		return e.must(pmo, "PUT", "/api/projects/"+pid+"/members", body)
 	}

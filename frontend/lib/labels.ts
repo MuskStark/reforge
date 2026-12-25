@@ -6,6 +6,7 @@ import type {
   ItemStatus,
   ItemType,
   JobRole,
+  MotionStatus,
   PlanStatus,
   Priority,
   ProgressState,
@@ -336,16 +337,26 @@ export const DIAGNOSIS_LABEL: Record<IntakeLineKey, string> = {
   mobile: "无法实现移动端节点", // 紧凑处(工作台、列表行)用简称「无法移动端」
 };
 
-/** 承接环节的名字;短名用在生命周期轨上。running / confirm 是台账模式的两个环节 */
+/** 承接环节的名字;短名用在生命周期轨上。running / confirm 是台账模式的两个环节;
+ *  verify / motion 是新流程的两个环节(2026-12-25 起) */
 export const INTAKE_PHASE: Record<IntakePhase, { label: string; short: string }> = {
   triage: { label: "待 PMO 初级分析", short: "PMO 初级分析" },
   assign: { label: "待指派 PM", short: "指派 PM 承接" },
+  verify: { label: "PM 核实流程", short: "PM 核实中" },
   advance: { label: "PM 推进中", short: "PM 按优先级推进" },
   assess: { label: "技术可行性评估中", short: "技术可行性评估" },
   final: { label: "待 PMO 终审", short: "PMO 终审" },
   done: { label: "承接完成", short: "PMO 终审" },
   running: { label: "推进中", short: "推进中" },
   confirm: { label: "待 PMO 确认", short: "PMO 最终确认" },
+  motion: { label: "流程优化", short: "流程优化中" },
+};
+
+/** 动议进度三种状态的中文名(接口另带 statusLabel,这里做前端兜底) */
+export const MOTION_STATUS_LABEL: Record<MotionStatus, string> = {
+  submitted: "已提交",
+  in_progress: "优化中",
+  done: "已完成",
 };
 
 export const PLAN_STATUS_LABEL: Record<PlanStatus, string> = {

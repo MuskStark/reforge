@@ -29,6 +29,22 @@ func chartConfirmedTx(ctx context.Context, q runner, pr *Project) (bool, error) 
 	return ok, err
 }
 
+// chartLockedTx 流程图是否已锁定(对任何人的步骤修改都要拒)。新流程(2026-12-25)的锁点是「提交分支判断」:
+// 判断之前流程图还能改——存量项目升级时补记的 chart_confirmed 不再作为锁;老流程项目确认之后锁,与原来一致。
+func chartLockedTx(ctx context.Context, q runner, pr *Project) (bool, error) {
+	if !pr.ledger() {
+		return false, nil
+	}
+	exists, val, err := branchStateTx(ctx, q, pr)
+	if err != nil {
+		return false, err
+	}
+	if exists {
+		return val != "", nil // 新流程:判断之后锁定
+	}
+	return chartConfirmedTx(ctx, q, pr) // 老流程:确认之后锁定
+}
+
 // chartConfirmedOf 一批项目里哪些已确认过流程图(列表与大屏用;批量读)
 func chartConfirmedOf(ctx context.Context, q runner, projectIDs []string) (map[string]bool, error) {
 	out := map[string]bool{}
@@ -50,8 +66,22 @@ func chartConfirmedOf(ctx context.Context, q runner, projectIDs []string) (map[s
 	return out, rows.Err()
 }
 
-// requireChartConfirmed 承接写入的前置检查:台账项目还没确认流程图就不让写原因 / 方案 / 提交评估
+// requireChartConfirmed 承接写入的前置检查:台账项目还没确认流程图就不让写原因 / 方案 / 提交评估。
+// 新流程的同一道门换成「核实 + 提交判断」:判断之前写不了原因 / 方案(判断取代确认成为锁点)。
 func requireChartConfirmed(ctx context.Context, q runner, pr *Project) error {
+	if !pr.ledger() {
+		return nil
+	}
+	exists, val, err := branchStateTx(ctx, q, pr)
+	if err != nil {
+		return err
+	}
+	if exists {
+		if val == "" {
+			return conflict("请先核实流程图：标出分行自定义节点并提交判断后，才能开始分析")
+		}
+		return nil
+	}
 	ok, err := chartConfirmedTx(ctx, q, pr)
 	if err != nil {
 		return err
@@ -74,6 +104,12 @@ func (s *postgresStore) handleConfirmChart(w http.ResponseWriter, r *http.Reques
 		}
 		if !pr.ledger() {
 			return badRequest("这个项目不走节点台账，不需要确认流程图")
+		}
+		// 新流程没有单独的「确认流程图」:核实后在提交判断里一并确认并锁定(见 branch.go)
+		if exists, _, err := branchStateTx(ctx, tx, pr); err != nil {
+			return err
+		} else if exists {
+			return badRequest("新流程不再单独确认流程图：核实后在「提交判断」里一并确认并锁定")
 		}
 		if pr.Status != ProjActive {
 			return conflict("项目不在进行中，流程图不能再确认")

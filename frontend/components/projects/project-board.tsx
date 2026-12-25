@@ -422,11 +422,12 @@ function ProjectBoardBody({ me }: { me: SessionUser }) {
               ) : (
                 /* 卡片区高度有上限(lane-scroll):项目多了在泳道里滚动,不把整页越撑越长 */
                 <div className="lane-scroll space-y-2.5">
-                  {items.map((p) => (
+                  {items.map((p, i) => (
                     <ProjectCard
                       key={p.id}
                       p={p}
                       dense
+                      riseIndex={i}
                       footer={
                         canAssign(p) ? (
                           // 需求承接的项目:初级分析与指派都在「承接」标签里;其余项目在成员管理里指派

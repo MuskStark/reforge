@@ -115,6 +115,18 @@ export default function MonitorPage() {
   const stepFlows = (k: string) => steps.find((s) => s.step === k)?.flows ?? 0;
   const nodes = led?.nodes ?? [];
   const flows = led?.flows ?? [];
+  // 「等 PMO 最终确认」里既有节点台账线也有动议线(动议上报完成后走同一个完成机制),
+  // 副标题随构成说:全是动议线就说「动议已完成」,混合的两样都点(动议线行没有节点,total 为 0)
+  const confirmFlows = stepFlows("confirm");
+  const motionConfirmFlows = (led?.rows ?? []).filter((r) => r.phase === "confirm" && r.total === 0).length;
+  const confirmSub =
+    confirmFlows <= 0
+      ? "暂时没有"
+      : motionConfirmFlows >= confirmFlows
+        ? "动议已完成"
+        : motionConfirmFlows > 0
+          ? "节点已处理完 / 动议已完成"
+          : "全部节点已处理完";
   const overdueNodes = nodes.filter((n) => n.grade !== "due_soon").length;
   const soonNodes = nodes.length - overdueNodes;
   const maxOverdueDays = nodes.reduce((m, n) => (n.grade !== "due_soon" ? Math.max(m, n.overdueDays) : m), 0);
@@ -176,7 +188,7 @@ export default function MonitorPage() {
                 sub={overdueNodes > 0 ? <>最久的一个已逾期 <b>{maxOverdueDays}</b> 天</> : "没有逾期,都在正常往前走"}
               />
               <Kpi label="临期节点" value={soonNodes} tone="amber" sub="结束日在 7 天内的在办节点" />
-              <Kpi label="等 PMO 最终确认" value={stepFlows("confirm")} tone="blue" sub={stepFlows("confirm") > 0 ? "全部节点已处理完" : "暂时没有"} />
+              <Kpi label="等 PMO 最终确认" value={confirmFlows} tone="blue" sub={confirmSub} />
               <Kpi label="已完成" value={data.done} tone="green" sub={<>本月完成 <b>{data.monthlyDone}</b> 条</>} />
             </div>
 

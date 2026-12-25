@@ -316,8 +316,11 @@ type ProjectView struct {
 	// 需求承接的摘要(所处环节与三类节点数);项目的第一个阶段不是承接阶段时为 nil
 	Intake *IntakeSummary  `json:"intake"`
 	Can    map[string]bool `json:"can"`
-	// ChartConfirmed 流程图是否已确认(台账项目:PM 确认过,或存量项目已写过原因;非台账项目恒为 true)
+	// ChartConfirmed 流程图是否已确认(台账老流程:PM 确认过,或存量项目已写过原因;非台账项目恒为 true;
+	// 新流程项目判断之前恒为 false——判断取代确认成为锁点,见 branch.go)
 	ChartConfirmed bool `json:"chartConfirmed"`
+	// NewFlow 新流程项目(台账模式且写过 branch_decided 事件):有「PM 核实」「流程优化」环节
+	NewFlow bool `json:"newFlow"`
 	// 推进监控的摘要(列表接口填;详情接口在响应顶层给完整版 progress)
 	Progress *ProgressBrief `json:"progress,omitempty"`
 }

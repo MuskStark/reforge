@@ -1,4 +1,4 @@
-import type { AnalysisKind, CtoSupport, Diagnosis, ImplMode, IntakeAssessment, IntakeLine, IntakeLineKey, IntakeNode, IntakePoint, IntakeView, NodeRef, ProjectView, StageStatus, Verdict } from "@/lib/types";
+import type { AnalysisKind, CtoSupport, Diagnosis, FlowStep, ImplMode, IntakeAssessment, IntakeBranchValue, IntakeLine, IntakeLineKey, IntakeNode, IntakePoint, IntakeView, MotionStatus, MotionView, NodeRef, ProjectView, StageStatus, Verdict } from "@/lib/types";
 import { INTAKE_LINES, STAGE_STATUS_LABEL } from "@/lib/labels";
 
 /**
@@ -197,6 +197,137 @@ export function dueMissing(v: Pick<IntakeView, "asIs" | "lines">): string[] {
     .map((x) => `「${x.node.name}」的结束日`);
 }
 
+/* ---- 新流程(2026-12-25 起):PM 核实流程、标分行自定义节点 ----
+   键的算法与服务端同一份(backend/intake.go 的 stepKey / subKey / branchKey,
+   全量映射见 backend/branch.go 的 nodeKeyNames),改一处要同步另一处。 */
+
+/**
+ * 主步骤(普通步骤与判断节点本身)的稳定键:优先用步骤 ID,写成「m:<ID 长度>:<ID>」;
+ * ID 为空或与前面某一步重复时退回按位置「m:#<序号>」。井号不是数字,两种写法不可能相同。
+ */
+export function flowStepKey(steps: FlowStep[], i: number): string {
+  const id = (steps[i]?.id ?? "").trim();
+  if (!id) return `m:#${i + 1}`;
+  for (let j = 0; j < i; j++) {
+    if ((steps[j]?.id ?? "").trim() === id) return `m:#${i + 1}`;
+  }
+  return `m:${id.length}:${id}`;
+}
+
+/**
+ * 会签子步骤的稳定键:每个会签方各自把自己「有名字」(trim 后非空)的子步骤挑成一个列表,
+ * 第 k 个写成「c:<主干序号>:<ID 长度>:<ID>」;ID 为空或与**本会签方**前面某个重复时
+ * 退回按位置「c:<主干序号>:#<k+1>」。会签主干本身不是节点。与 backend/intake.go 的 subKey 一致。
+ */
+function subKeyOf(step: number, named: FlowStep["parties"][number]["subSteps"], k: number): string {
+  const id = (named[k]?.id ?? "").trim();
+  if (!id) return `c:${step}:#${k + 1}`;
+  for (let j = 0; j < k; j++) {
+    if ((named[j]?.id ?? "").trim() === id) return `c:${step}:#${k + 1}`;
+  }
+  return `c:${step}:${id.length}:${id}`;
+}
+
+/**
+ * 判断分支内步骤的稳定键:「b:」+ 判断节点自己的 m: 键 + 分支内标识。
+ * ID 为空或与同一判断节点里**其他情况的**分支步骤重复(seen 跨情况查重)时,
+ * 退回按位置「b:<dkey>:#<k+1>」——k 是该步骤在自己情况里的下标(与后端 branchKey 的传参一致)。
+ */
+function branchKeyOf(dkey: string, seen: Set<string>, step: { id?: string }, k: number): string {
+  const id = (step.id ?? "").trim();
+  if (!id || seen.has(id)) return `b:${dkey}:#${k + 1}`;
+  seen.add(id);
+  return `b:${dkey}:${id.length}:${id}`;
+}
+
+/** 流程图上(或下方案单里)可标核实的一个节点 */
+export interface VerifyNode {
+  key: string;
+  /** 所属主步骤序号(1 起);分支步骤 = 所属判断节点的序号 */
+  step: number;
+  name: string;
+  /** 判断节点本身 */
+  decision: boolean;
+  /** 会签子步骤 */
+  countersign: boolean;
+  /** 判断分支里的步骤 */
+  branch: boolean;
+  /** 所属位置:会签方名 / 判断的情况名(图下清单的「第 N 步 · ××」) */
+  path?: string;
+  /** true = 流程图上点不到(c:/b: 键),只能在图下方的清单里勾选 */
+  sub: boolean;
+}
+
+/**
+ * 全部可标核实的节点,按流程先后排。三类,键与 backend/branch.go 的 nodeKeyNames 同一套:
+ *  - 普通步骤与判断节点本身(m: 键)——在流程图上点选;
+ *  - 会签子步骤(c: 键,各方各自的有名字子步骤逐个算,会签主干不算)——图下清单勾选;
+ *  - 判断分支里的步骤(b: 键,每个判断节点一个 seen 集合跨情况查重)——图下清单勾选。
+ */
+export function verifyNodes(steps: FlowStep[]): VerifyNode[] {
+  const out: VerifyNode[] = [];
+  steps.forEach((s, i) => {
+    if (s.kind === "decision") {
+      const dkey = flowStepKey(steps, i);
+      out.push({ key: dkey, step: i + 1, name: s.name || "(未命名)", decision: true, countersign: false, branch: false, sub: false });
+      const seen = new Set<string>();
+      (s.options ?? []).forEach((opt) => {
+        const label = (opt.label ?? "").trim() || "未命名情况";
+        (opt.steps ?? []).forEach((b, k) => {
+          out.push({
+            key: branchKeyOf(dkey, seen, b, k),
+            step: i + 1,
+            name: b.name || "(未命名)",
+            decision: false,
+            countersign: false,
+            branch: true,
+            path: label,
+            sub: true,
+          });
+        });
+      });
+      return;
+    }
+    if (s.countersign) {
+      (s.parties ?? []).forEach((pt) => {
+        const named = (pt.subSteps ?? []).filter((x) => (x.name ?? "").trim() !== "");
+        named.forEach((sub, k) => {
+          out.push({
+            key: subKeyOf(i + 1, named, k),
+            step: i + 1,
+            name: sub.name || "(未命名)",
+            decision: false,
+            countersign: true,
+            branch: false,
+            path: (pt.department ?? "").trim() || "会签",
+            sub: true,
+          });
+        });
+      });
+      return;
+    }
+    out.push({ key: flowStepKey(steps, i), step: i + 1, name: s.name || "(未命名)", decision: false, countersign: false, branch: false, sub: false });
+  });
+  return out;
+}
+
+/** 用键找回节点(已标节点回显用;键对不上时返回 undefined,由调用方按后端给的 name 兜底) */
+export function verifyNodeOf(steps: FlowStep[], key: string): VerifyNode | undefined {
+  return verifyNodes(steps).find((n) => n.key === key);
+}
+
+/** 已标节点的显示名:图上/清单里找得到用「序号. 名字(所属位置)」;找不到用后端带来的 name;
+ *  两个都没有说明这个节点已不在当前流程图上,如实说明,不报错 */
+export function verifyNodeLabel(steps: FlowStep[], key: string, fallbackName?: string): string {
+  const n = verifyNodeOf(steps, key);
+  if (n) {
+    const pos = n.path ? `（${n.path}）` : n.countersign ? "（会签）" : "";
+    return `${n.step}. ${n.name}${pos}`;
+  }
+  const name = (fallbackName ?? "").trim();
+  return name || "（流程图上已不存在的节点）";
+}
+
 /* ---- 台账模式的分析两步(2026-12-16 起):先原因分析(全部问题节点,含系统不互通),原因写齐才解锁实施方案。
    与服务端同一份规则(backend/intake_store.go 的 intakeMissing:不互通节点也给「的原因」),改一处要同步另一处。 ---- */
 
@@ -310,16 +441,22 @@ export function stageStatusText(p: ProjectView, status: StageStatus): string {
 }
 
 /** 现在轮到我进「承接」里做什么:页头的主按钮与概览的引导共用。没有就是空串。
- *  次序按流程先后:初析指派 → PM 推进 → CTO 评估 → PMO 终审。 */
+ *  次序按流程先后:初析指派 → PM 核实(新流程)→ PM 推进 → 流程优化(新流程)→ CTO 评估 → PMO 终审。 */
 export function myIntakeAction(p: ProjectView): string {
   if (p.status !== "active" || !p.intake) return "";
   if (!p.hasPm) return p.can.assign ? (p.intake.triageDone || !p.can.triage ? "指派 PM" : "初级分析与指派") : "";
   if (!inIntakeStage(p)) return "";
   const cur = p.stages[p.currentStage - 1];
+  // 新流程:核实流程(标分行自定义节点、定线)与流程优化(登记动议 / 上报进度)都由 PM 一方动手;
+  // 动议上报完成后等 PMO 最终确认,那段不算 PM 的待办
+  if (p.intake.phase === "verify" && p.can.manage) return "核实流程";
+  if (p.intake.phase === "motion" && p.completionStatus !== "pending" && p.can.manage) return "流程优化";
   if (cur?.status === "in_progress" && p.intake.phase === "advance" && p.can.manage) return "提交承接方案";
-  // 等终审时阶段仍是「评审中」,但关卡已经通过,评审人没有可表决的东西
+  // 等终审时阶段仍是「评审中」,但关卡已经通过,评审人没有可表决的东西。
+  // 评审人判定:cto / handler 关卡按岗位;reviewerRole 为空(台账与新流程模板的承接关卡没有配评审人,
+  // 服务端固定 CTO 或签)按 CTO——不能回落到「能管理项目」,否则 PM 提交后会看到给自己的「去评估」
   if (cur?.status === "in_review" && !awaitingFinal(p)) {
-    const reviewer = cur.reviewerRole === "cto" ? p.can.reviewCTO : cur.reviewerRole === "handler" ? p.can.reviewHandler : p.can.manage;
+    const reviewer = cur.reviewerRole === "handler" ? p.can.reviewHandler : p.can.reviewCTO;
     if (reviewer) return "评估承接方案";
   }
   if (p.intake.finalPending && p.can.final) return "终审";

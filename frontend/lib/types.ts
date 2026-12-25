@@ -603,8 +603,9 @@ export interface LedgerView {
    收集完成 → PMO 初级分析 → 指派 PM → PM 按优先级推进 → CTO 技术可行性评估 → PMO 终审
    ============================================================ */
 
-/** 承接所处环节;running / confirm 是台账模式特有(分析提交后进入推进中,全部节点处理完待 PMO 确认) */
-export type IntakePhase = "triage" | "assign" | "advance" | "assess" | "final" | "done" | "running" | "confirm";
+/** 承接所处环节;running / confirm 是台账模式特有(分析提交后进入推进中,全部节点处理完待 PMO 确认);
+ *  verify / motion 是新流程特有(2026-12-25 起:PM 核实流程 → 分线,优化线停在 motion) */
+export type IntakePhase = "triage" | "assign" | "verify" | "advance" | "assess" | "final" | "done" | "running" | "confirm" | "motion";
 
 /** 三条推进线;数组顺序即解决顺序 */
 export type IntakeLineKey = "offline" | "interop" | "mobile";
@@ -809,6 +810,64 @@ export interface IntakeView {
   reasonsComplete?: boolean;
   /** 还没写原因的节点数 */
   reasonsLeft?: number;
+  /** ---- 新流程(2026-12-25 起):PM 核实流程并分线;老项目(含老台账模式)没有这些字段,界面照旧 ---- */
+  /** 新流程项目:PM 接手后先核实流程、标分行自定义节点,再定走科技经办还是流程优化 */
+  newFlow?: boolean;
+  /** PM 核实的结论与已标节点(还没判断时 decided = false,chartConfirmed 也是 false) */
+  branch?: IntakeBranch;
+}
+
+/* ---- 新流程:PM 核实 → 分线 →(custom)科技经办线 / (motion)流程优化线 ---- */
+
+/** 分线的两条线:custom = 含分行自定义节点,整条按分行实施、移交科技经办;motion = 流程优化,去另一个系统提动议 */
+export type IntakeBranchValue = "custom" | "motion";
+
+/** PM 核实的结论(GET /api/projects/{id}/intake 的 branch) */
+export interface IntakeBranch {
+  /** 是否已经定线 */
+  decided: boolean;
+  /** 定在哪条线;还没判断为 null */
+  value: IntakeBranchValue | null;
+  /** 还能不能(改)线:分析提交之前 PM 与 PMO 都可以 */
+  canDecide: boolean;
+  /** 已标的分行自定义节点与原因(custom);改走 motion 时必须为空。
+   *  库里只存键;name 是后端读取时按流程图填的(键在当前图上找不到就为空,前端显示兜底) */
+  customNodes: { key: string; reason: string; name?: string; byName?: string; at?: string }[];
+}
+
+/** 动议进度的三种状态:已提交 → 优化中 → 已完成 */
+export type MotionStatus = "submitted" | "in_progress" | "done";
+
+/** 动议进度的一条上报记录 */
+export interface MotionUpdate {
+  id: string;
+  status: MotionStatus;
+  statusLabel: string;
+  /** 上报时附的一句说明 */
+  note: string;
+  at: string;
+  by: string;
+}
+
+/** 流程优化动议(GET /api/projects/{id}/motion;非优化线项目 404) */
+export interface MotionView {
+  /** 还没登记动议时为 null */
+  motion: null | {
+    name: string;
+    submitter: string;
+    submittedAt: string;
+    status: MotionStatus;
+    statusLabel: string;
+    updatedAt: string;
+    /** 全部上报记录 */
+    updates: MotionUpdate[];
+    /** 距最近一次上报过了几天 */
+    daysSinceUpdate: number;
+    /** 超过 7 天没新进度 */
+    stale: boolean;
+  };
+  /** 登记 / 上报的权限(PM 一方;PMO 与其他角色只读) */
+  can: { edit: boolean; report: boolean };
 }
 
 /* ============================================================

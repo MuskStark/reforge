@@ -28,6 +28,9 @@ const (
 	// 台账模式(2026-12-16)在承接环节之后没有 PMO 终审,换成这两段:
 	PhaseRunning = "running" // 推进中:分析已定责,按节点台账推进
 	PhaseConfirm = "confirm" // 待 PMO 确认:全部节点处理完,等 PMO 最终确认
+	// 台账新流程(2026-12-25 PM 接手改造)在「PM 分析」之前多两段,老流程项目不产生:
+	PhaseVerify = "verify" // PM 核实中:看流程图、标分行自定义节点,还没提交分支判断
+	PhaseMotion = "motion" // 流程优化中:已判断走优化线,登记动议并追加进度(不经过 CTO)
 )
 
 // 三条推进线;切片顺序即解决顺序
@@ -430,6 +433,18 @@ type IntakeSummary struct {
 	Mobile  int `json:"mobile"`
 	// 承接阶段已经过去,却没有走完过承接:需求承接上线前就立项并通过的项目,或这个阶段被直接跳过
 	Legacy bool `json:"legacy"`
+	// 新流程项目(台账模式且写过 branch_decided 事件):工作台据此区分「待我核实流程」等新环节
+	NewFlow bool `json:"newFlow"`
+}
+
+// branchInfo 新流程的分支判断现状(GET /intake 的 branch 字段)。
+// decided 按「已写出 custom / motion」算——立项切换标记(branch 为空)不算判断;
+// value 未判断时为 null。canDecide = 还没判断且当前登录人有权限、项目停在进行中。
+type branchInfo struct {
+	Decided     bool               `json:"decided"`
+	Value       *string            `json:"value"` // "custom" | "motion" | null
+	CanDecide   bool               `json:"canDecide"`
+	CustomNodes []branchCustomNode `json:"customNodes"`
 }
 
 // IntakeView 承接的完整视图
@@ -473,8 +488,12 @@ type IntakeView struct {
 	ReasonsComplete bool   `json:"reasonsComplete"` // 全部问题节点(含不互通)的原因是否写齐
 	ReasonsLeft     int    `json:"reasonsLeft"`     // 还差几个节点的原因
 	// 当前登录人是哪几条推进线的负责人(能改自己那一条的原因、方案与节点状态)
-	OwnLines []string        `json:"ownLines"`
-	Can      map[string]bool `json:"can"`
+	OwnLines []string `json:"ownLines"`
+	// 新流程(2026-12-25):老流程项目恒为 false(前端不出现核实步骤);新流程未判断时 chartConfirmed
+	// 对前端表现为 false(写不了原因),判断之后为 true——判断取代确认成为流程图的锁点
+	NewFlow bool       `json:"newFlow"`
+	Branch  branchInfo `json:"branch"`
+	Can     map[string]bool `json:"can"`
 }
 
 // ---- 环节与规则的纯函数 ----
@@ -511,7 +530,10 @@ func intakeLegacy(pr *Project, phase string) bool {
 
 // intakePhase 承接所处环节。st 是承接阶段(project_stages 里序号 1 的那一行)的现状。
 // 台账模式没有 PMO 终审:阶段通过即「推进中」,全部节点处理完自动「待 PMO 确认」,核准通过即完成。
-func intakePhase(pr *Project, st ProjectStage, hasPM bool) string {
+// 新流程项目(ledger 且已写 branch_decided 事件)在 PM 到岗后细分:没判断是「PM 核实中」,
+// 判断走优化线是「流程优化中」(动议完成后系统自动置待确认,回到上一格的 PhaseConfirm),
+// 判断走 CTO 线照旧是「PM 分析中」。newFlow / branch 由调用方按库里的事件给出,老流程两值皆空。
+func intakePhase(pr *Project, st ProjectStage, hasPM bool, newFlow bool, branch string) string {
 	if pr.ledger() {
 		if pr.Status == ProjDone {
 			return PhaseDone
@@ -529,6 +551,14 @@ func intakePhase(pr *Project, st ProjectStage, hasPM bool) string {
 		case st.Status == StageInReview:
 			return PhaseAssess
 		case hasPM:
+			if newFlow {
+				switch branch {
+				case BranchMotion:
+					return PhaseMotion
+				case "": // 还没判断:PM 核实流程图
+					return PhaseVerify
+				}
+			}
 			return PhaseAdvance
 		case pr.TriageDoneAt != nil:
 			return PhaseAssign
@@ -605,6 +635,19 @@ func branchNodeKeys(d Diagnosis, plans map[string]NodePlan) []string {
 		}
 	}
 	return out
+}
+
+// branchNodeKeysFor 走「分行可行性结论」的节点清单。老流程按实施方式选( branchNodeKeys);
+// 新流程判断包含分行自定义节点(custom)后整条按分行实施,全部问题节点都要 CTO 给可行性结论。
+func branchNodeKeysFor(branch string, d Diagnosis, plans map[string]NodePlan) []string {
+	if branch != BranchCustom {
+		return branchNodeKeys(d, plans)
+	}
+	keys := []string{}
+	for _, ref := range problemNodeRefs(d) {
+		keys = append(keys, ref.Key)
+	}
+	return keys
 }
 
 // problemNodeRefs 全部问题节点(三类诊断里出现过的节点,按 node_key 去重,双计入只保留第一次),

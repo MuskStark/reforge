@@ -298,28 +298,95 @@ func TestMigrateLegacyProjectsToLedger(t *testing.T) {
 		t.Fatalf("迁移事件应只有一条,得到 %d", eventCount)
 	}
 
-	// 迁过去的项目迁移前已写过原因:按「写过原因的视为已确认」补记流程图确认,流程图随之锁定
+	// 迁过去的项目迁移前已写过原因:按「写过原因的视为已确认」补记流程图确认(老流程的口径);
+	// 随后切换新流程(2026-12-25):还停在核实与分析段的(甲乙丙 + 挂评论的)写 branch_decided 切换标记,
+	// 已完成 / 已搁置 / 评审中的(己庚丁)不切。切换后判断之前流程图照样能改,判断才是锁点
 	if err := e.st.backfillChartConfirmed(ctx); err != nil {
 		t.Fatal(err)
 	}
-	got(t, e.project(pm, pidAdvanced), "chartConfirmed", true)
-	pathAdv := "/api/admin/processes/" + dig(e.project(pm, pidAdvanced), "processId").(string)
+	if err := e.st.backfillBranchFlow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, pid := range []string{pidPending, pidTriaged, pidAdvanced, pidConflict} {
+		if !hasKindIn(pid, "branch_decided") {
+			t.Fatalf("%s 应有新流程切换标记", pid)
+		}
+		got(t, e.intake(admin, pid), "newFlow", true) // 甲乙没有 PM,用管理员看
+	}
+	for _, pid := range []string{pidReviewing, pidDone, pidHeld} {
+		if hasKindIn(pid, "branch_decided") {
+			t.Fatalf("%s 不应被切到新流程(不在核实与分析段)", pid)
+		}
+	}
+	// 幂等:再跑一遍不重复写标记
+	if err := e.st.backfillBranchFlow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var markCount int
+	if err := e.st.db.QueryRow(`SELECT count(*) FROM events WHERE project_id = $1 AND kind = 'branch_decided'`, pidAdvanced).Scan(&markCount); err != nil {
+		t.Fatal(err)
+	}
+	if markCount != 1 {
+		t.Fatalf("切换标记应只有一条,得到 %d", markCount)
+	}
+
+	// 丙(新流程待核实):补记的 chart_confirmed 不再作为锁——对前端表现为未确认,流程图还能改;
+	// 但已写过的原因与交由原样保留,判断之前写不了新的原因
+	proj = e.project(pm, pidAdvanced)
+	got(t, proj, "chartConfirmed", false)
+	got(t, proj, "newFlow", true)
+	got(t, e.intake(pm, pidAdvanced), "branch", "decided", false)
+	pathAdv := "/api/admin/processes/" + dig(proj, "processId").(string)
 	cur := e.must(admin, "GET", pathAdv, nil)
+	cur["steps"].([]any)[0].(map[string]any)["name"] = "判断前还能改的步骤"
+	e.must(pm, "PUT", pathAdv+"?via=chart", cur)
+	v = e.intake(pm, pidAdvanced)
+	offKey = dig(v, "lines", "0", "nodes", "0", "key").(string)
+	mobKey = dig(v, "lines", "2", "nodes", "0", "key").(string)
+	got(t, v, "lines", "0", "nodes", "0", "reason", "存量项目里已写好的原因")
+	e.fail(pm, "PUT", base3+"/intake/solution", map[string]any{"nodes": []map[string]any{
+		{"key": mobKey, "line": LineMobile, "reason": "判断之前写不了"},
+	}}, 409, "请先核实流程图")
+
+	// 提交判断(补标分行自定义节点)→ 流程图自此锁定,原因 / 交由还在
+	e.must(pm, "PUT", base3+"/branch", map[string]any{"branch": BranchCustom, "nodes": []map[string]any{
+		{"key": offKey, "reason": "各分行有自己的归档要求"},
+		{"key": mobKey, "reason": "分行加的复印登记环节"},
+	}})
+	proj = e.project(pm, pidAdvanced)
+	got(t, proj, "chartConfirmed", true)
+	got(t, proj, "newFlow", true)
+	got(t, e.intake(pm, pidAdvanced), "branch", "decided", true)
+	got(t, e.intake(pm, pidAdvanced), "branch", "value", string(BranchCustom))
+	if n := len(dig(e.intake(pm, pidAdvanced), "branch", "customNodes").([]any)); n != 2 {
+		t.Fatalf("应有 2 个分行自定义节点标记,得到 %d", n)
+	}
+	cur = e.must(admin, "GET", pathAdv, nil)
 	cur["steps"].([]any)[0].(map[string]any)["name"] = "锁定后想改步骤"
 	e.fail(pm, "PUT", pathAdv+"?via=chart", cur, 409, "流程图已确认并锁定")
 
-	// 迁过去的项目继续走台账流程:原因(不互通也要)→ 实施方案 → 提交起 CTO 评估(它不是关卡)→ 通过 → 推进中
+	// 迁过去的项目继续走新流程:原因(不互通也要)→ 实施方案(实施方式强制分行)→ CTO 评估(必走)→ 通过 → 推进中
 	e.fillLedgerTravel(pm, pidAdvanced, time.Now().AddDate(0, 0, 30).Format("2006-01-02"), map[string]string{bhID: bhToken})
 	v = e.intake(pm, pidAdvanced)
 	got(t, v, "analysisStep", "plan")
 	got(t, v, "reasonsLeft", float64(0))
 	rv := e.must(pm, "POST", base3+"/reviews", map[string]any{"summary": "迁移后按台账提交", "wantCto": false})
 	if rv["skipped"] == true || rv["id"] == "" {
-		t.Fatalf("有不互通节点的流程应起 CTO 评估: %+v", rv)
+		t.Fatalf("custom 分支必走 CTO 评估: %+v", rv)
 	}
 	got(t, e.must(cto, "POST", "/api/reviews/"+rv["id"].(string)+"/decide", map[string]any{
 		"decision": DecisionApprove, "comment": "可行", "nodeAnalyses": e.nodeConclusions(cto, pidAdvanced),
 	}), "status", ReviewApproved)
 	got(t, e.project(pm, pidAdvanced), "intake", "phase", PhaseRunning)
 	got(t, e.ledgerOf(pm, pidAdvanced), "phase", "running")
+	// custom 分支整条按分行实施:台账节点全部在分行组(待开发),不再是总行 / 分行两组
+	lv := e.ledgerOf(pm, pidAdvanced)
+	for _, raw := range dig(lv, "nodes").([]any) {
+		if impl := dig(raw, "impl").(string); impl != ImplBranch {
+			t.Fatalf("custom 分支的台账节点应全部按分行实施,得到 %s: %+v", impl, raw)
+		}
+		if st := dig(raw, "state").(string); st != NodeStatePendingDev {
+			t.Fatalf("custom 分支建档应全是待开发,得到 %s", st)
+		}
+	}
 }

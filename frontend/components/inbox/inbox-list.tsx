@@ -47,6 +47,22 @@ export function describe(n: NotificationItem): { Icon: typeof BellOff; tone: str
   if (n.kind.startsWith("cto_support")) {
     return { Icon: LifeBuoy, tone: n.kind === "cto_support_joined" ? "bg-[color:var(--green-soft)] text-[color:var(--green-deep)]" : "bg-[color:var(--amber-soft)] text-[color:var(--amber-deep)]", target: inProject("intake") };
   }
+  // 新流程(2026-12-25 起):定线 / 改线与流程优化动议,都落到「承接」标签(动议卡在那里)
+  if (n.kind === "branch_decided" || n.kind.startsWith("motion_")) {
+    switch (n.kind) {
+      case "branch_decided":
+        // 走优化线时标题就是「请到流程优化系统提交动议」的提醒,用琥珀;定线 / 改线本身也算个分岔
+        return { Icon: GitBranch, tone: "bg-[color:var(--amber-soft)] text-[color:var(--amber-deep)]", target: inProject("intake") };
+      case "motion_stale":
+        // 7 天没新进度:琥珀提醒,不当错误
+        return { Icon: AlertTriangle, tone: "bg-[color:var(--amber-soft)] text-[color:var(--amber-deep)]", target: inProject("intake") };
+      case "motion_progress":
+        return { Icon: CalendarClock, tone: "bg-[color:var(--indigo-soft)] text-[color:var(--indigo-deep)]", target: inProject("intake") };
+      default:
+        // motion_registered:登记 / 更新动议
+        return { Icon: ClipboardCheck, tone: "bg-[color:var(--green-soft)] text-[color:var(--green-deep)]", target: inProject("intake") };
+    }
+  }
   // 节点台账(2026-12-16):进入推进、待最终确认、节点逾期与节点的状态 / 结束日 / 负责人变化,都落到「台账」标签
   if (n.kind.startsWith("ledger_") || n.kind.startsWith("node_")) {
     switch (n.kind) {

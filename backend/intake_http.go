@@ -378,9 +378,24 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 		if _, err := intakeContextTx(pr); err != nil {
 			return err
 		}
-		// 还没确认流程图:原因与方案都先不收(见 chart_confirm.go)
+		// 还没确认流程图:原因与方案都先不收(见 chart_confirm.go);新流程还没提交判断同样不收
 		if err := requireChartConfirmed(ctx, tx, pr); err != nil {
 			return err
+		}
+		// 分支判断之后的行为:优化线(motion)三类节点只读展示,原因 / 方案 / 结束日都不收——
+		// PM 在本系统只登记流程优化动议(见 /motion);custom 整条按分行实施,实施方式字段一律按分行算
+		_, branchVal, err := branchStateTx(ctx, tx, pr)
+		if err != nil {
+			return err
+		}
+		if branchVal == BranchMotion {
+			return badRequest("流程优化线不填原因与实施方案：三类节点只做只读展示，请在「流程优化动议」里登记与上报")
+		}
+		if branchVal == BranchCustom {
+			for i := range body.Nodes {
+				branchImpl := ImplBranch
+				body.Nodes[i].Impl = &branchImpl // 强制分行:忽略请求里的总行 / 分行选择
+			}
 		}
 		// 权限:整体字段与方案要能管理项目;逐节点的数据,管理者或被交由的经办(只能改自己节点的原因)。
 		// 权限校验先于状态校验——与项目里其他接口一致
@@ -450,11 +465,13 @@ func (s *postgresStore) handleIntakeSolution(w http.ResponseWriter, r *http.Requ
 		// 台账模式:原因分析先行——还有任何问题节点(含系统不互通)没写原因时,实施方案字段
 		// (怎么线上化 / 实施方式 / 结束日 / 负责人)一律不能写;只写原因与交由的请求不受影响。
 		// 整笔拒绝,一个字段都不落库。原因从全齐变回不齐时已写的实施方案保留,只是不能再改。
+		// custom 分支的实施方式是系统强制写分行,不算用户改了实施方案(否则只写原因的请求也被拦)
 		if pr.ledger() && ledgerReasonsLeft(diag, merged) > 0 {
 			for _, n := range body.Nodes {
 				cur := merged[n.Key]
+				implChanged := n.Impl != nil && *n.Impl != cur.Impl && branchVal != BranchCustom
 				if (n.Plan != nil && *n.Plan != cur.Plan) ||
-					(n.Impl != nil && *n.Impl != cur.Impl) ||
+					implChanged ||
 					(n.DueDate != nil && *n.DueDate != cur.DueDate) ||
 					(n.OwnerID != nil && *n.OwnerID != cur.OwnerID) {
 					return badRequest("先完成原因分析，才能录入实施方案")
@@ -839,6 +856,12 @@ func (s *postgresStore) handleIntakeSupport(w http.ResponseWriter, r *http.Reque
 		}
 		if _, err := intakeContextTx(pr); err != nil {
 			return err
+		}
+		// 新流程的优化线不经过首席技术官:不申请、不协助
+		if _, branchVal, err := branchStateTx(ctx, tx, pr); err != nil {
+			return err
+		} else if branchVal == BranchMotion {
+			return badRequest("流程优化线不经过首席技术官，不能申请协助")
 		}
 		sup := parseSupport(pr.CtoSupport)
 		who := sup.JoinedByName // 结束协助时,事件里要记下是谁

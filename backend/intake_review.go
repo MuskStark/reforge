@@ -341,7 +341,8 @@ func saveNodeAnalysesTx(ctx context.Context, tx *sql.Tx, pr *Project, rv *GateRe
 	if a.ID == "" {
 		return badRequest("由服务器环境变量管理的管理员不能做评估，请用系统里的管理员账号")
 	}
-	// 结论只能写在该写的节点上:衔接结论对应不互通节点,可行性结论对应选了分行实施的节点
+	// 结论只能写在该写的节点上:衔接结论对应不互通节点,可行性结论对应分行实施的节点
+	// (新流程判断 custom 后整条按分行实施,全部问题节点都在范围内,见 branchNodeKeysFor)
 	asIs, _, err := asIsStepsTx(ctx, tx, pr.ID)
 	if err != nil {
 		return err
@@ -351,12 +352,16 @@ func saveNodeAnalysesTx(ctx context.Context, tx *sql.Tx, pr *Project, rv *GateRe
 	if err != nil {
 		return err
 	}
+	prBranch, err := projectBranchTx(ctx, tx, pr)
+	if err != nil {
+		return err
+	}
 	interop := map[string]bool{}
 	for _, ref := range diag.Interop {
 		interop[ref.Key] = true
 	}
 	branch := map[string]bool{}
-	for _, key := range branchNodeKeys(diag, merged) {
+	for _, key := range branchNodeKeysFor(prBranch, diag, merged) {
 		branch[key] = true
 	}
 	for _, x := range in {
@@ -397,7 +402,11 @@ func nodeAnalysisProblemTx(ctx context.Context, q runner, pr *Project, reviewID,
 	if err != nil {
 		return "", err
 	}
-	names := nodeNames(diag, append(branchNodeKeys(diag, merged), interopKeys(diag)...))
+	prBranch, err := projectBranchTx(ctx, q, pr)
+	if err != nil {
+		return "", err
+	}
+	names := nodeNames(diag, append(branchNodeKeysFor(prBranch, diag, merged), interopKeys(diag)...))
 	check := func(kind, key, what string) (string, error) {
 		var conclusion string
 		err := q.QueryRowContext(ctx, `SELECT conclusion FROM intake_node_analyses
@@ -418,7 +427,7 @@ func nodeAnalysisProblemTx(ctx context.Context, q runner, pr *Project, reviewID,
 			return p, err
 		}
 	}
-	for _, key := range branchNodeKeys(diag, merged) {
+	for _, key := range branchNodeKeysFor(prBranch, diag, merged) {
 		if p, err := check(AnalysisBranch, key, "可行性结论"); p != "" || err != nil {
 			return p, err
 		}
@@ -773,6 +782,10 @@ func verdictLabel(verdict string) string {
 // phaseLabel 承接环节的中文名
 func phaseLabel(phase string) string {
 	switch phase {
+	case PhaseVerify:
+		return "PM 核实中"
+	case PhaseMotion:
+		return "流程优化中"
 	case PhaseTriage:
 		return "待 PMO 初级分析"
 	case PhaseAssign:

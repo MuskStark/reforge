@@ -253,6 +253,15 @@ func submitReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []Proje
 			return nil, err
 		}
 		diag := Diagnose(asIs)
+		// 新流程的分支(2026-12-25):优化线不提交分析(动议完成后系统自动进待确认);
+		// custom 整条按分行实施,CTO 评估必走——不再看有没有不互通 / 分行实施节点
+		prBranch, err := projectBranchTx(ctx, tx, pr)
+		if err != nil {
+			return nil, err
+		}
+		if prBranch == BranchMotion {
+			return nil, badRequest("流程优化线不需要提交分析：动议上报完成后系统自动进入待项目管理办公室确认")
+		}
 		problems, err := intakeMissingTx(ctx, tx, pr, asIs)
 		if err != nil {
 			return nil, err
@@ -265,6 +274,9 @@ func submitReviewTx(ctx context.Context, tx *sql.Tx, pr *Project, stages []Proje
 			return nil, err
 		}
 		ctoLocked = len(diag.Interop) > 0 || len(branchNodeKeys(diag, merged)) > 0
+		if prBranch == BranchCustom {
+			ctoLocked = true
+		}
 		if !ctoLocked && !wantCto {
 			// 不需要 CTO:台账模式直接进入「推进中」;存量模式进入等 PMO 终审
 			if ledger {

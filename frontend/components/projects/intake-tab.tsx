@@ -18,6 +18,8 @@ import { IntakeAssessment } from "@/components/projects/intake-assessment";
 import { IntakeFinal } from "@/components/projects/intake-final";
 import { SupportDialog, SupportPanel } from "@/components/projects/intake-support";
 import { SummaryItems } from "@/components/projects/intake-summary-items";
+import { BranchCard, MotionCard } from "@/components/projects/intake-newflow";
+import { LedgerLifeRail } from "@/components/projects/ledger-bits";
 import { TONE_DOT, eventLine } from "@/components/projects/activity-tab";
 import { MemberRow } from "@/components/projects/stage-rail";
 import { canAssignMembers } from "@/components/projects/members-dialog";
@@ -58,6 +60,10 @@ const INTAKE_EVENTS = new Set([
   "project_taken_back",
   // 台账模式:分析提交并进入推进中(节点台账接管之后的事在「节点台账」与「动态」里)
   "ledger_running",
+  // 新流程(2026-12-25 起):核实后的定线 / 改线与流程优化动议(动议卡就在本标签)
+  "branch_decided",
+  "motion_registered",
+  "motion_progress",
 ]);
 
 /** 细碎的改动:同一个人连续做这些时并成一条 */
@@ -111,8 +117,14 @@ export function IntakeTab({ ctx, ledgerMode }: { ctx: DetailCtx; ledgerMode?: bo
   const phase = v.phase;
   const ended = project.status === "done" || project.status === "cancelled";
   const early = phase === "triage" || phase === "assign";
-  // 台账模式:分析已定责(进入推进中之后),承接面板只读——推进都在「节点台账」里
-  const ledgerAfter = ledgerMode && (phase === "running" || phase === "confirm" || phase === "done");
+  // 新流程(2026-12-25 起):PM 核实流程 → 分线(转科技经办 / 流程优化);承接阶段用后端的 newFlow 字段判断
+  // (台账模式的 ledgerOf 只有进入推进中后才有值,判断不了分析中的项目)
+  const newFlow = v.newFlow === true;
+  const branchValue = v.branch?.value ?? null;
+  // 优化线:动议上报完成后 phase 由 motion 变 confirm(没有 progress.ledger,靠 branch.value 识别)
+  const motionLine = newFlow && branchValue === "motion";
+  // 台账模式:分析已定责(进入推进中之后),承接面板只读——推进都在「节点台账」里(优化线没有台账,不在这里)
+  const ledgerAfter = ledgerMode && (phase === "running" || phase === "confirm" || phase === "done") && !motionLine;
   // 指派面板:PMO 与管理员在整个承接阶段都能增补 PM(终审通过后走「成员」管理)
   const assigning = !ended && v.can.assign && phase !== "done";
   const pms = project.members.filter((m) => m.role === "pm");
@@ -136,13 +148,19 @@ export function IntakeTab({ ctx, ledgerMode }: { ctx: DetailCtx; ledgerMode?: bo
             <span className={cn("badge !h-[20px] text-[11px]", phase === "done" || ledgerAfter ? "badge-ok" : "badge-blue")}>{INTAKE_PHASE[phase].label}</span>
           </h2>
           <p className="mt-1.5 text-xs leading-relaxed text-[color:var(--ink-2)]">
-            {ledgerMode
-              ? "收集完成后先由 PMO 初级分析并指派 PM；PM 逐节点分析并给出整体线上化方案；有不互通或分行实施的节点时移交 CTO 逐节点分析，通过即进入推进中。"
-              : "收集完成后先由 PMO 初级分析并指派 PM；PM 逐节点分析并给出整体线上化方案；有不互通或分行实施的节点时移交 CTO 逐节点分析，否则直接终审。"}
+            {newFlow
+              ? "指派 PM 后先核实流程:把分行自定义的节点标出来并各写一句原因,再定线——转给科技经办(整条按分行实施),或走流程优化(去另一个系统提动议)。"
+              : ledgerMode
+                ? "收集完成后先由 PMO 初级分析并指派 PM；PM 逐节点分析并给出整体线上化方案；有不互通或分行实施的节点时移交 CTO 逐节点分析，通过即进入推进中。"
+                : "收集完成后先由 PMO 初级分析并指派 PM；PM 逐节点分析并给出整体线上化方案；有不互通或分行实施的节点时移交 CTO 逐节点分析，否则直接终审。"}
           </p>
           {/* w-0 + min-w-full:可横滑的宽内容不把卡片撑宽 */}
           <div className="w-0 min-w-full overflow-x-auto pb-1 pt-3">
-            <IntakeRail v={v} createdAt={project.createdAt} pmCount={pms.length} ledgerMode={ledgerMode} />
+            {newFlow ? (
+              <LedgerLifeRail project={project} phase={phase} newFlow branchValue={branchValue} />
+            ) : (
+              <IntakeRail v={v} createdAt={project.createdAt} pmCount={pms.length} ledgerMode={ledgerMode} />
+            )}
           </div>
         </section>
 
@@ -170,8 +188,36 @@ export function IntakeTab({ ctx, ledgerMode }: { ctx: DetailCtx; ledgerMode?: bo
         {/* 当前环节的操作面板 */}
         {early && <IntakeTriage v={v} project={project} me={me} onSaved={ctx.refresh} />}
         {assigning && early && <IntakeAssign v={v} project={project} users={users} me={me} onSaved={ctx.refresh} />}
+        {/* 新流程 · PM 核实流程:标分行自定义节点、定线 */}
+        {newFlow && phase === "verify" && (
+          <BranchCard v={v} project={project} process={ctx.process} onSaved={ctx.refresh} mode="verify" />
+        )}
         {phase === "advance" && (
-          <IntakeSolution v={v} project={project} me={me} process={ctx.process} onSaved={ctx.refresh} focusNode={ctx.focusNode} onFocused={() => ctx.setFocusNode(null)} ledgerMode={ledgerMode} onAddMembers={() => ctx.setMembersOpen(true)} onGoFlow={() => ctx.goTab("flow")} />
+          <>
+            <IntakeSolution
+              v={v}
+              project={project}
+              me={me}
+              process={ctx.process}
+              onSaved={ctx.refresh}
+              focusNode={ctx.focusNode}
+              onFocused={() => ctx.setFocusNode(null)}
+              ledgerMode={ledgerMode}
+              newFlow={newFlow}
+              onAddMembers={() => ctx.setMembersOpen(true)}
+              onGoFlow={() => ctx.goTab("flow")}
+            />
+            {/* 新流程 · 科技经办线:已定线的结论与「改线」入口(分析提交前 PM 与 PMO 都可改) */}
+            {newFlow && v.branch?.decided && <BranchCard v={v} project={project} process={ctx.process} onSaved={ctx.refresh} mode="strip" />}
+          </>
+        )}
+        {/* 新流程 · 流程优化线:动议登记与进度上报(动议在另一个系统提交);上报完成后 phase 变 confirm,
+            PMO 的最终确认仍在这张卡里。改线入口在结论条里,由组件按环节与身份判断 */}
+        {motionLine && (phase === "motion" || phase === "confirm") && (
+          <>
+            <MotionCard project={project} me={me} onSaved={ctx.refresh} />
+            {v.branch?.decided && phase === "motion" && <BranchCard v={v} project={project} process={ctx.process} onSaved={ctx.refresh} mode="strip" />}
+          </>
         )}
         {phase === "assess" && <IntakeAssessment key={v.reviewId} v={v} project={project} me={me} onSaved={ctx.refresh} ledgerMode={ledgerMode} />}
         {/* 台账模式没有 PMO 终审:分析定责完成后在「节点台账」推进,这里只给只读回看 */}
@@ -248,7 +294,16 @@ export function IntakeTab({ ctx, ledgerMode }: { ctx: DetailCtx; ledgerMode?: bo
 
         <section className="glass-card p-5 text-xs leading-relaxed text-[color:var(--ink-2)]">
           <b className="text-[13px] text-neutral-900">这一段怎么走</b>
-          {ledgerMode ? (
+          {newFlow ? (
+            <ol className="mt-1.5 grid list-decimal gap-1 pl-4">
+              <li>PMO 看自动诊断，做初级分析，再指派一名或多名 PM</li>
+              <li>PM 核实流程:在流程图上标出分行自定义的节点,每个写一句「为什么会有这个自定义节点」</li>
+              <li>二选一定线:有 → 转科技经办(整条按分行实施);没有 → 去另一个系统提交流程优化动议,回来登记</li>
+              <li>科技经办线:写初步分析(原因 → 怎么线上化 + 结束日),提交后必走 CTO 评估,再进节点台账(全在「分行」一组)</li>
+              <li>流程优化线:持续上报动议进度(已提交 / 优化中 / 已完成),报「已完成」后等 PMO 最终确认</li>
+              <li>两条线最后都由 PMO 最终确认收尾</li>
+            </ol>
+          ) : ledgerMode ? (
             <ol className="mt-1.5 grid list-decimal gap-1 pl-4">
               <li>PMO 看自动诊断，做初级分析，再指派一名或多名 PM（确定推进）</li>
               <li>第一步 原因分析：全部问题节点(含系统不互通)写「之前是什么原因造成的」,可交由 BH;确认流程是否完整</li>

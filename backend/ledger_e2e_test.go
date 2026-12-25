@@ -14,7 +14,19 @@ import (
 // 「待 PMO 确认」→ PMO 最终确认(通过完成 / 退回并点名节点回退)。存量七阶段项目完全不受影响
 // (见 intake_loop_e2e_test.go、projects_e2e_test.go——它们先把模板切回旧七阶段再立项)。
 
-// readyLedger 提交流程 → PMO 初析 → 指派 PM,返回项目 ID(台账模式,停在「PM 分析中」)。
+// makeOldFlow 把一个台账项目变回「老流程」:删掉立项时写入的 branch_decided 切换标记(见 branch.go),
+// 模拟升级前立项、还没走到判断点的存量台账项目——老流程可选 CTO 评估、逐节点选总行 / 分行、
+// 台账分两组、确认流程图那一步照旧。新流程的用例不调它,走「PM 核实 → 提交判断」。
+func (e *env) makeOldFlow(pid string) {
+	e.t.Helper()
+	if _, err := e.st.db.Exec(`DELETE FROM events WHERE project_id = $1 AND kind = 'branch_decided'`, pid); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// readyLedger 提交流程 → PMO 初析 → 指派 PM,返回项目 ID。
+// 本文件与 chart_confirm 系列用例覆盖的是老流程台账项目(2026-12-25 改造前的行为),
+// 所以顺手删掉新流程的切换标记;新流程(核实判断 / 动议)的用例见 branch_e2e_test.go。
 func (e *env) readyLedger(admin, pmo, pm, pmID, name string) string {
 	e.t.Helper()
 	if code, _ := e.req(admin, "POST", "/api/processes", simplePayload(name)); code != 201 {
@@ -27,6 +39,7 @@ func (e *env) readyLedger(admin, pmo, pm, pmID, name string) string {
 		"completeness": Complete, "done": true,
 	})
 	e.must(pmo, "PUT", base+"/members", map[string]any{"userId": pmID, "role": RolePM, "action": "add"})
+	e.makeOldFlow(pid)
 	return pid
 }
 
@@ -381,11 +394,12 @@ func TestLedgerCTOPath(t *testing.T) {
 	pm, pmID := e.createUser(admin, "陈昊", RolePM)
 
 	due := time.Now().AddDate(0, 0, 20).Format("2006-01-02")
-	// 差旅流程有不互通节点 → 提交必然移交 CTO
+	// 差旅流程有不互通节点 → 提交必然移交 CTO(老流程:可选的评估口径在这里核)
 	if code, _ := e.req(admin, "POST", "/api/processes", travelPayload("台账移交评估流程")); code != 201 {
 		t.Fatalf("提交流程期望 201")
 	}
 	pid := e.projectByName(admin, "台账移交评估流程")
+	e.makeOldFlow(pid)
 	base := "/api/projects/" + pid
 	e.must(pmo, "PUT", base+"/intake/triage", map[string]any{
 		"value": "高", "complexity": "中", "priority": "high", "conclusion": "三处不互通",
@@ -516,6 +530,7 @@ func TestLedgerCTOPath(t *testing.T) {
 		t.Fatalf("提交流程期望 201")
 	}
 	pid2 := e.projectByName(admin, "台账退回重提流程")
+	e.makeOldFlow(pid2)
 	base2 := "/api/projects/" + pid2
 	e.must(pmo, "PUT", base2+"/intake/triage", map[string]any{
 		"value": "中", "complexity": "低", "priority": "medium", "conclusion": "x",

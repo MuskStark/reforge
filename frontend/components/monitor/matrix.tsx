@@ -77,7 +77,7 @@ function cellTimeParts(c: LedgerCellData): { head?: string; num: string; tail?: 
   return d > 0 ? { head: "停", num: `${d} 天` } : { num: "今天起" };
 }
 
-/** 步骤牌的类:推进中青、待确认琥珀、评估靛蓝,其余中性灰 */
+/** 步骤牌的类:推进中青、待确认琥珀、评估靛蓝、流程优化蓝,其余中性灰 */
 function stepClass(step: string): string {
   switch (step) {
     case "running":
@@ -86,6 +86,8 @@ function stepClass(step: string): string {
       return "mstep mstep-confirm";
     case "assess":
       return "mstep mstep-assess";
+    case "motion":
+      return "mstep mstep-motion";
     default:
       return "mstep mstep-plain";
   }
@@ -202,8 +204,16 @@ export function MatrixWall({ flows }: { flows: LedgerFlowRowData[] }) {
                   })}
                 </span>
               ) : (
-                <span className="truncate text-[11px]" style={{ color: "var(--m-ink-3)" }} title="还在分析,诊断出问题节点后建立台账">
-                  {r.total > 0 ? `分析中 · 已诊断 ${r.total} 个问题节点` : "分析中 · 还没诊断出问题节点"}
+                <span className="truncate text-[11px]" style={{ color: "var(--m-ink-3)" }} title={r.step === "verify" ? "等 PM 核实流程" : r.step === "motion" ? "流程优化在另一个系统办理,这里只跟踪动议" : "还在分析,诊断出问题节点后建立台账"}>
+                  {r.step === "verify"
+                    ? r.total > 0
+                      ? `等 PM 核实 · ${r.total} 个问题节点`
+                      : "等 PM 核实流程"
+                    : r.step === "motion"
+                      ? "流程优化中 · 只跟踪动议"
+                      : r.total > 0
+                        ? `分析中 · 已诊断 ${r.total} 个问题节点`
+                        : "分析中 · 还没诊断出问题节点"}
                 </span>
               )}
               {/* 右列计数 */}

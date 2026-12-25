@@ -47,6 +47,9 @@ var (
 		"intake_assessed": "评估技术点", "intake_final_passed": "PMO 终审通过", "intake_final_returned": "PMO 终审退回",
 		"completion_requested": "申请标记完成", "completion_approved": "PMO 核准完成", "completion_rejected": "PMO 退回完成申请",
 		"project_migrated_to_ledger": "迁到节点台账", "chart_confirmed": "确认流程图",
+		"branch_decided":   "提交流程线判断",
+		"motion_registered": "登记流程优化动议",
+		"motion_progress":   "动议进度上报",
 		"ledger_running": "进入推进中", "ledger_confirm_pending": "全部节点处理完,待 PMO 确认",
 		"node_ledger_created": "节点建档", "node_state_changed": "节点状态变更", "node_due_changed": "节点结束日变更",
 		"node_owner_changed":    "节点负责人变更",
@@ -149,6 +152,8 @@ func (s *postgresStore) handleExportProjectsCSV(w http.ResponseWriter, r *http.R
 		"承接环节", "线下节点", "系统不互通节点", "无法实现移动端节点",
 		// 节点台账(2026-12-16):台账模式项目的完成数与逾期数;存量项目这两列为空
 		"节点完成", "节点逾期",
+		// 分支判断与流程优化动议(2026-12-25):新流程项目的分行自定义节点数与动议状态;其余项目为空
+		"分行自定义节点数", "动议状态",
 	})
 	for _, pr := range projects {
 		v := bundle.view(pr, nil, caps{})
@@ -180,6 +185,20 @@ func (s *postgresStore) handleExportProjectsCSV(w http.ResponseWriter, r *http.R
 			nodeDone = itoa(sum.Done) + "/" + itoa(sum.Total)
 			nodeOverdue = itoa(sum.Overdue1 + sum.Overdue2 + sum.Overdue3)
 		}
+		// 分支判断与动议两列:新流程项目给分行自定义节点数与动议状态;老流程 / 未判断的留空
+		customCount, motionStatus := "", ""
+		if pr.ledger() {
+			if exists, val, err := branchStateTx(r.Context(), s.db, pr); err == nil && exists {
+				if ns, err := loadCustomNodesTx(r.Context(), s.db, pr.ID); err == nil {
+					customCount = itoa(len(ns))
+				}
+				if val == BranchMotion {
+					if m, has, err := loadMotionTx(r.Context(), s.db, pr.ID); err == nil && has {
+						motionStatus = motionStatusLabel(m.Status)
+					}
+				}
+			}
+		}
 		_ = cw.Write([]string{
 			csvCell(pr.Name), csvCell(submitterOrApplicant(v)), label(projStatusLabel, pr.Status), csvCell(stage), label(pendingOnLabel, v.PendingOn),
 			label(priorityLabel, pr.Priority), pr.Value, pr.Complexity, label(healthLabel, pr.Health), csvCell(strings.Join(pms, "、")), pr.DueDate,
@@ -189,6 +208,7 @@ func (s *postgresStore) handleExportProjectsCSV(w http.ResponseWriter, r *http.R
 			pr.CreatedAt.Local().Format("2006-01-02 15:04"), completed,
 			phase, offline, interop, mobile,
 			nodeDone, nodeOverdue,
+			customCount, csvCell(motionStatus),
 		})
 	}
 	cw.Flush()
@@ -236,6 +256,29 @@ type projectExport struct {
 	IntakeNodeAnalyses []intakeNodeAnalysisExport `json:"intakeNodeAnalyses"`
 	// 节点台账(2026-12-16):台账模式项目的逐节点状态、负责人、结束日与分级;存量项目为 null
 	Ledger *LedgerView `json:"ledger,omitempty"`
+	// 分支判断与流程优化动议(2026-12-25):新流程项目带出 branch 与 motion;老流程项目为 null
+	Branch *branchExport  `json:"branch,omitempty"`
+	Motion *motionExport  `json:"motion,omitempty"`
+}
+
+// branchExport JSON 导出里的分支判断:是否新流程、已判断的分支与分行自定义节点标记
+type branchExport struct {
+	NewFlow     bool               `json:"newFlow"`
+	Decided     bool               `json:"decided"`
+	Value       string             `json:"value,omitempty"`
+	CustomNodes []branchCustomNode `json:"customNodes"`
+}
+
+// motionExport JSON 导出里的流程优化动议(含全部进度记录)
+type motionExport struct {
+	Name        string         `json:"name"`
+	Submitter   string         `json:"submitter"`
+	SubmittedAt string         `json:"submittedAt"`
+	Status      string         `json:"status"`
+	StatusLabel string         `json:"statusLabel"`
+	CreatedAt   time.Time      `json:"createdAt"`
+	UpdatedAt   time.Time      `json:"updatedAt"`
+	Updates     []motionUpdate `json:"updates"`
 }
 
 func (s *postgresStore) handleExportProject(w http.ResponseWriter, r *http.Request) {
@@ -366,7 +409,7 @@ func (s *postgresStore) collectExport(r *http.Request, id string, pr *Project) (
 			return nil, err
 		}
 	}
-	// 节点台账:台账模式的项目才有(存量项目为空)
+	// 节点台账:台账模式的项目才有(存量项目为空);新流程再带分支判断与动议
 	if pr.ledger() {
 		names := map[string]string{}
 		if users, err := s.ListUsers(); err == nil {
@@ -377,6 +420,39 @@ func (s *postgresStore) collectExport(r *http.Request, id string, pr *Project) (
 		}
 		if ex.Ledger.Nodes, err = ledgerExportHistory(ctx, s.db, id, ex.Ledger.Nodes); err != nil {
 			return nil, err
+		}
+		exists, val, err := branchStateTx(ctx, s.db, pr)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			customs, err := loadCustomNodesTx(ctx, s.db, id)
+			if err != nil {
+				return nil, err
+			}
+			if customs == nil {
+				customs = []branchCustomNode{}
+			}
+			// 节点名按当前流程定义翻(判断时另存的 As-Is 基线与它一致)
+			if p, err := s.Get(pr.ProcessID); err == nil && p != nil {
+				fillCustomNodeNames(customs, p.Steps)
+			}
+			ex.Branch = &branchExport{NewFlow: true, Decided: val != "", Value: val, CustomNodes: customs}
+			if val == BranchMotion {
+				if m, has, err := loadMotionTx(ctx, s.db, id); err != nil {
+					return nil, err
+				} else if has {
+					updates, err := loadMotionUpdatesTx(ctx, s.db, id)
+					if err != nil {
+						return nil, err
+					}
+					ex.Motion = &motionExport{
+						Name: m.Name, Submitter: m.Submitter, SubmittedAt: m.SubmittedAt,
+						Status: m.Status, StatusLabel: motionStatusLabel(m.Status),
+						CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt, Updates: updates,
+					}
+				}
+			}
 		}
 	}
 	return ex, nil
@@ -501,9 +577,12 @@ func renderProjectMarkdown(ex *projectExport) string {
 	}))
 	b.WriteString("\n")
 
-	// 阶段与关卡(台账模式的项目换成「节点台账」:没有阶段与关卡,推进以节点为单位)
+	// 阶段与关卡(台账模式的项目换成「节点台账」:没有阶段与关卡,推进以节点为单位;
+	// 新流程项目另附「分行自定义节点」「流程优化动议」两小节)
 	if ex.Ledger != nil {
 		b.WriteString(ledgerSectionMarkdown(ex))
+		b.WriteString(branchSectionMarkdown(ex))
+		b.WriteString(motionSectionMarkdown(ex))
 	} else {
 		b.WriteString("## 阶段与关卡\n\n")
 		stageRows := [][]string{}
@@ -821,6 +900,63 @@ func ledgerSectionMarkdown(ex *projectExport) string {
 	return b.String()
 }
 
+// branchSectionMarkdown 「分行自定义节点」一节:PM 核实时标出的节点与各自的标记原因。
+// 没标记(未判断 / 优化线)时整节省略
+func branchSectionMarkdown(ex *projectExport) string {
+	if ex.Branch == nil || len(ex.Branch.CustomNodes) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("### 分行自定义节点\n\n")
+	b.WriteString("PM 核实流程图时标出：这些节点是分行自己加出来的，与总行的标准流程不一样。\n\n")
+	rows := [][]string{}
+	for _, n := range ex.Branch.CustomNodes {
+		by := n.ByName
+		if by == "" {
+			by = "项目经理"
+		}
+		rows = append(rows, []string{mdCell(orDash(n.Name)), mdCell(n.Reason), mdCell(by), n.At.Local().Format("2006-01-02 15:04")})
+	}
+	b.WriteString(mdTable([]string{"节点", "为什么会有这个自定义节点", "标记人", "标记时间"}, rows))
+	b.WriteString("\n")
+	return b.String()
+}
+
+// motionSectionMarkdown 「流程优化动议」一节:动议基本信息与逐条进度记录。没登记动议时整节省略
+func motionSectionMarkdown(ex *projectExport) string {
+	if ex.Motion == nil {
+		return ""
+	}
+	m := ex.Motion
+	var b strings.Builder
+	b.WriteString("### 流程优化动议\n\n")
+	b.WriteString("这条流程判断走「流程优化」：不在本系统写原因与方案，动议在流程优化系统提交，这里只登记与记录进度。\n\n")
+	b.WriteString(mdTable([]string{"项目", "内容"}, [][]string{
+		{"动议名称", mdCell(m.Name)},
+		{"提交人", orDash(m.Submitter)},
+		{"提交日期", orDash(m.SubmittedAt)},
+		{"当前状态", m.StatusLabel},
+		{"登记 / 最近更新", m.CreatedAt.Local().Format("2006-01-02 15:04") + " / " + m.UpdatedAt.Local().Format("2006-01-02 15:04")},
+	}))
+	b.WriteString("\n")
+	if len(m.Updates) == 0 {
+		b.WriteString("（还没有进度记录）\n\n")
+	} else {
+		b.WriteString("进度记录（新到旧）：\n\n")
+		rows := [][]string{}
+		for _, u := range m.Updates {
+			by := u.By
+			if by == "" {
+				by = "系统"
+			}
+			rows = append(rows, []string{u.At.Local().Format("2006-01-02 15:04"), u.statusLabel(), mdCell(u.Note), mdCell(by)})
+		}
+		b.WriteString(mdTable([]string{"时间", "状态", "说明", "上报人"}, rows))
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
 // describeEvent 事件的时间线说明:按类型挑出有信息量的字段
 func describeEvent(ex *projectExport, e Event) string {
 	var d map[string]any
@@ -909,6 +1045,37 @@ func describeEvent(ex *projectExport, e Event) string {
 			return x
 		}
 		return "全部节点已处理完，等待 PMO 最终确认"
+	case "branch_decided":
+		// 立项 / 存量补齐写的切换标记 branch 为空:只是「进入新流程」,还不是判断
+		if str("branch") == "" {
+			if _, ok := d["backfill"]; ok {
+				return str("note")
+			}
+			return "新流程项目：待 PM 核实流程图并提交分支判断"
+		}
+		s := "判断流程线：" + branchLabel(str("branch"))
+		if _, ok := d["changed"]; ok {
+			s = "改线：" + branchLabel(str("branch"))
+		}
+		if x := str("note"); x != "" {
+			s += "：" + x
+		}
+		return s
+	case "motion_registered":
+		s := "登记流程优化动议「" + str("name") + "」（提交人 " + orDash(str("submitter"))
+		if x := str("submittedAt"); x != "" {
+			s += "，提交日 " + x
+		}
+		if _, ok := d["updated"]; ok {
+			s = "修改" + strings.TrimPrefix(s, "登记")
+		}
+		return s + "）"
+	case "motion_progress":
+		s := "动议进度：" + motionStatusLabel(str("status"))
+		if x := str("note"); x != "" {
+			s += "：" + x
+		}
+		return s
 	case "node_ledger_created":
 		s := "节点建档：" + nodeStateLabel(str("state"))
 		if x := str("due"); x != "" {

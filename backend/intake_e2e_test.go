@@ -89,10 +89,15 @@ func (e *env) nodeConclusions(token, pid string) []map[string]any {
 	for _, raw := range dig(v, "asIs", "interop").([]any) {
 		out = append(out, map[string]any{"kind": AnalysisInterop, "nodeKey": dig(raw, "key"), "conclusion": "可以衔接：接口自动同步"})
 	}
+	// 新流程判断 custom:整条按分行实施,全部问题节点都要可行性结论(不只选了分行实施的)
+	allBranch := false
+	if val, ok := dig(v, "branch", "value").(string); ok && dig(v, "branch", "decided") == true && val == BranchCustom {
+		allBranch = true
+	}
 	seen := map[string]bool{}
 	for _, raw := range dig(v, "lines").([]any) {
 		for _, nd := range dig(raw, "nodes").([]any) {
-			if dig(nd, "impl").(string) != ImplBranch {
+			if dig(nd, "impl").(string) != ImplBranch && !allBranch {
 				continue
 			}
 			key := dig(nd, "key").(string)

@@ -13,8 +13,10 @@ import { needsMyFinal, needsMyTriage } from "@/lib/intake";
  *
  *   待我评审      我是当前关卡的评审人,且有等我决定的评审(含 CTO 的技术可行性评估;管理员不再因为身份看到全部评审)
  *   待我初析指派  PMO 岗位:新流程还没有 PM,等初级分析与指派(管理员不再被当成这里的经办人,2026-12-23)
+ *   待我核实流程  PM 一方:新流程停在「PM 核实流程」,等标分行自定义节点并定线(2026-12-25 起)
+ *   流程优化      PM 一方:优化线项目——没登记动议的催登记,登记了的催上报进度(已交 PMO 确认的不算)
  *   待我终审      PMO 岗位:技术可行性评估已通过,等终审(台账模式没有终审,不出现)
- *   待我最终确认  PMO 岗位:台账项目全部节点处理完,等最终确认(通过 / 退回)
+ *   待我最终确认  PMO 岗位:台账项目全部节点处理完,或优化线动议上报完成,等最终确认(通过 / 退回)
  *   今天要做的    仅 PM:我负责的项目里已超期 / 还没做(等我动手)/ 没动静 / 在等别人的,按状态分组(推进摘要)
  *   我的任务      所有人:分配给我的未完成任务
  *   台账的流程行  PM / BH / CTO:「等我确认的流程」「等我推进的流程」由工作台页面按 ledgerTodoRows 从各项目的
@@ -39,6 +41,10 @@ export interface WorkbenchModel {
   review: PendingReview[];
   assign: ProjectView[];
   final: ProjectView[];
+  /** 待我核实流程:新流程停在「PM 核实流程」环节(PM 一方;2026-12-25 起) */
+  verify: ProjectView[];
+  /** 流程优化:优化线项目在 PM 手上——没登记动议的催登记,登记了的催上报进度(已交 PMO 确认的不算) */
+  motion: ProjectView[];
   /** 待我最终确认:台账项目全部节点处理完,系统自动提交,等 PMO 通过 / 退回 */
   ledgerConfirm: ProjectView[];
   /** 待我核准完成:PM 发起了完成申请,等 PMO 通过/退回(存量项目) */
@@ -99,11 +105,35 @@ export function computeWorkbench(me: { id: string; role: string; jobRole: string
   const assign = isPMO ? active.filter((p) => p.can.assign && needsMyTriage(p, me)) : [];
   // 待我终审只属于存量项目:台账项目没有终审(全部节点处理完走「待我最终确认」)
   const final = isPMO ? active.filter((p) => !ledgerOf(p) && needsMyFinal(p, me)) : [];
-  // 待我最终确认:台账项目全部节点处理完,系统自动提交,等 PMO 通过 / 退回
-  const ledgerConfirm = isPMO ? active.filter((p) => !!ledgerOf(p) && ledgerConfirming(p) && p.can.assign) : [];
-  // 完成核准(存量项目):PM 申请标记完成后,到这里通过/退回;台账项目的完成走最终确认,不在这里
-  const completeReq = isPMO ? active.filter((p) => !ledgerOf(p) && p.completionStatus === "pending" && p.can.assign)
-    .sort((a, b) => (a.completionRequestedAt ?? "").localeCompare(b.completionRequestedAt ?? "")) : [];
+  // 待我最终确认:台账项目全部节点处理完,系统自动提交,等 PMO 通过 / 退回;
+  // 优化线动议上报完成后走同一个完成机制——上报完成那一刻 phase 还是 motion,
+  // 系统自动确认后变成 confirm(progress.ledger 始终没有,靠 intake 摘要识别),同样在这里
+  const ledgerConfirm = isPMO
+    ? active.filter((p) => {
+        if (!ledgerConfirming(p) || !p.can.assign) return false;
+        if (ledgerOf(p)) return true;
+        const ph = p.intake?.phase;
+        return ph === "motion" || ph === "confirm";
+      })
+    : [];
+  // 新流程的两组 PM 待办(2026-12-25 起):判据只用列表摘要里的 phase——
+  // verify / motion 两个环节只有新流程项目会出现,不需要逐项目拉承接详情;代管项目的 BH 按 PM 口径算
+  const pmSide = me.jobRole === "pm" || active.some((p) => p.can.isManager);
+  const verify = pmSide ? active.filter((p) => p.intake?.phase === "verify" && iAmPM(myId, p)) : [];
+  const motion = pmSide
+    ? active.filter((p) => p.intake?.phase === "motion" && p.completionStatus !== "pending" && iAmPM(myId, p))
+    : [];
+  // 完成核准(存量七阶段项目):PM 申请标记完成后,到这里通过/退回。
+  // 台账项目(已进推进中,progress.ledger 存在)与动议线(phase motion / 动议确认后的 confirm,
+  // 都没有 progress.ledger)的完成都走「待我最终确认」,不在这里重复出现
+  const completeReq = isPMO
+    ? active.filter((p) => {
+        if (ledgerOf(p) || !ledgerConfirming(p) || !p.can.assign) return false;
+        const ph = p.intake?.phase;
+        return ph !== "motion" && ph !== "confirm";
+      })
+      .sort((a, b) => (a.completionRequestedAt ?? "").localeCompare(b.completionRequestedAt ?? ""))
+    : [];
 
   // 今天要做的(PM):按推进摘要的状态分组;接口默认排序已是「要紧的在前」,这里只分组、不再重排。
   // 卡住了的并进「已超期」组,行内点出;都顺利的收起来,不占地方。
@@ -111,20 +141,28 @@ export function computeWorkbench(me: { id: string; role: string; jobRole: string
   const manages = active.some((p) => p.can.isManager);
   const pmActive = me.jobRole === "pm" || manages ? active.filter((p) => iAmPM(myId, p)) : [];
   const stateOf = (p: ProjectView) => p.progress?.state ?? "ok";
+  // 新流程的两个环节不进「今天要做的」:核实的在「待我核实流程」,动议的在「流程优化」——
+  // 重复出现还会把人引到还写不了的原因上(核实之前原因写不了)。等 PMO 最终确认的在等别人,照旧
+  const inNewFlowPhase = (p: ProjectView) => {
+    const ph = p.intake?.phase;
+    return ph === "verify" || (ph === "motion" && !ledgerConfirming(p));
+  };
   // 「还没做」:项目级状态还是顺利,但摘要有等我动手的事。刚被指派时就是这样——不算进来的话,
   // 项目会被收进「都顺利,不用管」,PM 就漏掉了。台账项目的推进单元是节点,另由节点行负责
-  const todo = (p: ProjectView) => !ledgerOf(p) && stateOf(p) === "ok" && (p.progress?.mine ?? 0) > 0;
+  const todo = (p: ProjectView) => !ledgerOf(p) && !inNewFlowPhase(p) && stateOf(p) === "ok" && (p.progress?.mine ?? 0) > 0;
   const today: TodayModel = {
-    stall: pmActive.filter((p) => stateOf(p) === "stall"),
-    late: pmActive.filter((p) => stateOf(p) === "late" || stateOf(p) === "block"),
+    stall: pmActive.filter((p) => stateOf(p) === "stall" && !inNewFlowPhase(p)),
+    late: pmActive.filter((p) => (stateOf(p) === "late" || stateOf(p) === "block") && !inNewFlowPhase(p)),
     todo: pmActive.filter(todo),
-    wait: pmActive.filter((p) => stateOf(p) === "wait"),
-    blocked: pmActive.filter((p) => stateOf(p) === "block").length,
+    wait: pmActive.filter((p) => stateOf(p) === "wait" && !inNewFlowPhase(p)),
+    blocked: pmActive.filter((p) => stateOf(p) === "block" && !inNewFlowPhase(p)).length,
     total: 0,
   };
   today.total = today.stall.length + today.late.length + today.todo.length + today.wait.length;
-  // 都顺利(包括暂时没有摘要的):默认收起
-  const smooth = pmActive.filter((p) => !today.stall.includes(p) && !today.late.includes(p) && !today.todo.includes(p) && !today.wait.includes(p));
+  // 都顺利(包括暂时没有摘要的):默认收起;新流程两个环节有自己的分组,不在这里
+  const smooth = pmActive.filter(
+    (p) => !inNewFlowPhase(p) && !today.stall.includes(p) && !today.late.includes(p) && !today.todo.includes(p) && !today.wait.includes(p),
+  );
 
   // 每组都把最该先做的排在最前:清单默认只露前三条,排在前面的必须是最要紧的
   // 任务:逾期 → 阻塞 → 快到期 → 没有截止日 → 还早;同档按截止日
@@ -172,6 +210,8 @@ export function computeWorkbench(me: { id: string; role: string; jobRole: string
     review: orderedReviews,
     assign: orderedAssign,
     final: orderedFinal,
+    verify,
+    motion,
     ledgerConfirm,
     completeReq,
     today,
@@ -182,7 +222,16 @@ export function computeWorkbench(me: { id: string; role: string; jobRole: string
     submitted,
     oversee,
     manages,
-    total: orderedReviews.length + orderedAssign.length + orderedFinal.length + ledgerConfirm.length + today.total + openTasks.length + completeReq.length,
+    total:
+      orderedReviews.length +
+      orderedAssign.length +
+      orderedFinal.length +
+      verify.length +
+      motion.length +
+      ledgerConfirm.length +
+      today.total +
+      openTasks.length +
+      completeReq.length,
     urgent,
   };
 }

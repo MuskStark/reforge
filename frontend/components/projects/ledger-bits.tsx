@@ -6,8 +6,11 @@
  * 视觉照 design/liquid-glass/node-ledger.html 的屏 A / 屏 B:三类节点配色固定(线下=绿、不互通=靛、无法移动端=琥珀)。
  */
 
+import { useId } from "react";
+import { motion } from "motion/react";
 import type { LedgerGrade, LedgerNode, LedgerNodeState, ProjectView } from "@/lib/types";
 import { LEDGER_STATE_LABEL, fmtDate } from "@/lib/labels";
+import { DUR, EASE_OUT } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 
 /* ---- 三类节点的固定配色:线下 = 绿、系统不互通 = 靛、无法实现移动端 = 琥珀 ---- */
@@ -169,16 +172,50 @@ export function nodeWaitsOnMe(n: LedgerNode, me: { id: string; jobRole: string }
 
 /**
  * 台账项目的状态轨:PMO 初析 → 指派 PM → PM 分析定责 → CTO 评估(需要时) → 推进中 → PMO 最终确认。
- * phase:分析阶段传 project.intake.phase(triage / assign / advance / assess),之后传 running / confirm / done。
+ * 新流程(2026-12-25 起,newFlow)变成七格:PMO 初析 → 指派 PM → PM 核实 → (流程优化 | CTO 评估) → 推进中 → PMO 最终确认,
+ * 「流程优化」与「CTO 评估」是同一位置的两种走法(分线后只亮其中一种,优化线不经过推进中,该格记「未涉及」);
+ * 老流程项目(newFlow 不传或 false)仍显示原来的六格。
+ * phase:分析阶段传 project.intake.phase(triage / assign / verify / advance / assess / motion),之后传 running / confirm / done。
  */
-export function LedgerLifeRail({ project, phase, className }: { project: ProjectView; phase: string; className?: string }) {
+export function LedgerLifeRail({
+  project,
+  phase,
+  className,
+  newFlow,
+  branchValue,
+}: {
+  project: ProjectView;
+  phase: string;
+  className?: string;
+  /** 新流程:七格(含 PM 核实与流程优化 / CTO 评估的分叉) */
+  newFlow?: boolean;
+  /** 分线结果:未判断为 null;custom = CTO 评估线,motion = 流程优化线 */
+  branchValue?: "custom" | "motion" | null;
+}) {
   const stage = project.stages[0];
   const review = project.review;
   const assessInvolved = !!review; // 台账模式没有别的关卡:有评审单就是走过 CTO 评估
   // 六格里走到第几格(1 起);done 时全部完成
   const now =
-    phase === "done" ? 7 : phase === "confirm" ? 6 : phase === "running" ? 5 : phase === "assess" ? 4 : phase === "advance" ? 3 : phase === "assign" ? 2 : 1;
+    phase === "done"
+      ? 7
+      : phase === "confirm" || (phase === "motion" && project.completionStatus === "pending")
+        ? 6
+        : phase === "running"
+          ? 5
+          : phase === "assess"
+            ? 4
+            : phase === "motion"
+              ? 4
+              : phase === "advance"
+                ? 4
+                : phase === "verify"
+                  ? 3
+                  : phase === "assign"
+                    ? 2
+                    : 1;
   const ctoSkipped = now > 4 && !assessInvolved; // 直接提交、没经过 CTO 评估:这一格记「未涉及」
+  const motionLine = newFlow && branchValue === "motion";
   const runningDays = (() => {
     const since = stage?.exitedAt ?? project.startedAt;
     if (!since || now < 5) return 0;
@@ -196,30 +233,75 @@ export function LedgerLifeRail({ project, phase, className }: { project: Project
       sub: project.startedAt ? fmtDate(project.startedAt) : now === 2 ? "进行中" : "",
       kind: now > 2 ? "done" : now === 2 ? "now" : "todo",
     },
-    {
-      label: "PM 分析定责",
-      // 分析分两步:先原因分析(全部问题节点,含不互通),写齐后才录实施方案;悬停有完整说法
-      sub: now > 3 ? (review?.submittedAt ? `${fmtDate(review.submittedAt)} 提交` : fmtDate(stage?.exitedAt ?? "")) : now === 3 ? "原因分析 → 实施方案" : "",
-      hint: now === 3 ? "两步:① 原因分析(全部问题节点,含系统不互通)→ ② 实施方案(怎么线上化、总行 / 分行、结束日与负责人)" : undefined,
-      kind: now > 3 ? "done" : now === 3 ? "now" : "todo",
-    },
-    {
-      label: "CTO 评估",
-      sub: ctoSkipped ? "未涉及" : review?.status === "approved" ? `${fmtDate(review.decidedAt)} 通过` : now === 4 ? "评估中" : "",
-      kind: ctoSkipped ? "skip" : now > 4 ? "done" : now === 4 ? "now" : "todo",
-    },
+    newFlow
+      ? {
+          label: "PM 核实",
+          sub:
+            now > 3
+              ? branchValue === "custom"
+                ? "含分行自定义节点"
+                : branchValue === "motion"
+                  ? "转流程优化"
+                  : "已定线"
+              : now === 3
+                ? "标分行自定义节点"
+                : "",
+          hint: now === 3 ? "看流程图,把分行自定义的节点标出来并写一句原因;然后定走科技经办还是流程优化" : undefined,
+          kind: now > 3 ? "done" : now === 3 ? "now" : "todo",
+        }
+      : {
+          label: "PM 分析定责",
+          // 分析分两步:先原因分析(全部问题节点,含不互通),写齐后才录实施方案;悬停有完整说法
+          sub: now > 3 ? (review?.submittedAt ? `${fmtDate(review.submittedAt)} 提交` : fmtDate(stage?.exitedAt ?? "")) : now === 3 ? "原因分析 → 实施方案" : "",
+          hint: now === 3 ? "两步:① 原因分析(全部问题节点,含系统不互通)→ ② 实施方案(怎么线上化、总行 / 分行、结束日与负责人)" : undefined,
+          kind: now > 3 ? "done" : now === 3 ? "now" : "todo",
+        },
+    // 第四格:两条线的分叉——custom 走 CTO 评估,motion 停在流程优化;还没定线时两样都写、灰着
+    motionLine
+      ? {
+          label: "流程优化",
+          sub: phase === "done" ? "已完成" : now > 4 ? "已上报完成,等 PMO 最终确认" : "动议在另一个系统提交后在这里上报进度",
+          hint: "在另一个系统提交流程优化动议,回来登记并持续上报进度:已提交 / 优化中 / 已完成",
+          kind: phase === "done" || now > 4 ? "done" : "now",
+        }
+      : newFlow
+        ? {
+            label: branchValue === "custom" ? "CTO 评估" : "流程优化 / CTO 评估",
+            sub:
+              branchValue === "custom"
+                ? now > 4
+                  ? review?.status === "approved"
+                    ? `${fmtDate(review.decidedAt)} 通过`
+                    : "已通过"
+                  : now === 4
+                    ? phase === "advance"
+                      ? "PM 分析中,随后移交 CTO"
+                      : "评估中"
+                    : ""
+                : "",
+            kind: now > 4 ? "done" : now === 4 ? "now" : "todo",
+          }
+        : {
+            label: "CTO 评估",
+            sub: ctoSkipped ? "未涉及" : review?.status === "approved" ? `${fmtDate(review.decidedAt)} 通过` : now === 4 ? "评估中" : "",
+            kind: ctoSkipped ? "skip" : now > 4 ? "done" : now === 4 ? "now" : "todo",
+          },
     {
       label: "推进中",
-      sub: now > 5 ? "已完成" : now === 5 ? (runningDays > 0 ? `已 ${runningDays} 天` : "刚开始") : "等全部节点完成",
-      kind: now > 5 ? "done" : now === 5 ? "now" : "todo",
+      // 优化线没有节点台账:这一格记「未涉及」
+      sub: motionLine ? "未涉及" : now > 5 ? "已完成" : now === 5 ? (runningDays > 0 ? `已 ${runningDays} 天` : "刚开始") : "等全部节点完成",
+      kind: motionLine ? "skip" : now > 5 ? "done" : now === 5 ? "now" : "todo",
     },
     {
       label: "PMO 最终确认",
-      sub: phase === "confirm" ? "待确认" : phase === "done" ? (project.completedAt ? `${fmtDate(project.completedAt)} 通过` : "已确认") : "等全部节点完成",
-      kind: phase === "done" ? "done" : phase === "confirm" ? "now" : "todo",
+      sub: phase === "confirm" || (phase === "motion" && project.completionStatus === "pending") ? "待确认" : phase === "done" ? (project.completedAt ? `${fmtDate(project.completedAt)} 通过` : "已确认") : "等全部节点完成",
+      kind: phase === "done" ? "done" : phase === "confirm" || (phase === "motion" && project.completionStatus === "pending") ? "now" : "todo",
     },
   ];
 
+  // 「当前步」指示点的平滑移动:layoutId 在格与格之间做一次 morph(240ms)。
+  // id 按实例生成——同一页面可能同时挂两条轨(项目页顶部 + 承接页),共享 id 会互相抢动画
+  const nowId = `${useId()}-rail-now`;
   return (
     <ol
       className={cn("flex min-w-[620px] items-start rounded-[20px] px-4 py-4", className)}
@@ -232,10 +314,19 @@ export function LedgerLifeRail({ project, phase, className }: { project: Project
       {cells.map((c, i) => (
         <li key={c.label} className="flex min-w-0 flex-1 flex-col items-center text-center">
           <div className="flex w-full items-center">
-            <span
-              className={cn("h-[2.5px] flex-1 rounded", i > 0 && c.kind !== "todo" ? "bg-[rgba(52,199,89,0.5)]" : "bg-[rgba(120,120,128,0.16)]", i === 0 && "bg-transparent")}
-            />
-            <span
+            {/* 左连线:灰底 + 绿色填充层,走过的用 scaleX 从 0→1 过渡(transform,240ms) */}
+            <span className={cn("relative h-[2.5px] flex-1 overflow-hidden rounded", i === 0 ? "bg-transparent" : "bg-[rgba(120,120,128,0.16)]")}>
+              {i > 0 && (
+                <motion.span
+                  className="absolute inset-0 origin-left rounded bg-[rgba(52,199,89,0.5)]"
+                  initial={false}
+                  animate={{ scaleX: c.kind !== "todo" ? 1 : 0 }}
+                  transition={{ duration: DUR.base, ease: EASE_OUT }}
+                />
+              )}
+            </span>
+            <motion.span
+              {...(c.kind === "now" ? { layoutId: nowId, transition: { layout: { duration: DUR.base, ease: EASE_OUT } } } : {})}
               className={cn(
                 "grid size-8 shrink-0 place-items-center rounded-full text-[13px] font-bold",
                 c.kind === "done" && "bg-[color:var(--green-soft)] text-[color:var(--green-deep)]",
@@ -247,8 +338,18 @@ export function LedgerLifeRail({ project, phase, className }: { project: Project
               aria-label={`${c.label}:${c.kind === "done" ? "已完成" : c.kind === "now" ? "进行中" : c.kind === "skip" ? "未涉及" : "未开始"}`}
             >
               {c.kind === "done" ? "✓" : c.kind === "skip" ? "–" : i + 1}
+            </motion.span>
+            {/* 右连线:这一格已办结才点亮,同样走 scaleX */}
+            <span className={cn("relative h-[2.5px] flex-1 overflow-hidden rounded", i === cells.length - 1 ? "bg-transparent" : "bg-[rgba(120,120,128,0.16)]")}>
+              {i < cells.length - 1 && (
+                <motion.span
+                  className="absolute inset-0 origin-left rounded bg-[rgba(52,199,89,0.5)]"
+                  initial={false}
+                  animate={{ scaleX: c.kind === "done" ? 1 : 0 }}
+                  transition={{ duration: DUR.base, ease: EASE_OUT }}
+                />
+              )}
             </span>
-            <span className={cn("h-[2.5px] flex-1 rounded", c.kind === "done" ? "bg-[rgba(52,199,89,0.5)]" : "bg-[rgba(120,120,128,0.16)]", i === cells.length - 1 && "bg-transparent")} />
           </div>
           <span
             className={cn("mt-1.5 block px-1 text-[13px] font-semibold leading-tight", c.kind === "now" ? "text-[color:var(--tint-deep)]" : c.kind === "todo" ? "text-[color:var(--ink-3)]" : "text-[color:var(--ink-2)]")}
@@ -263,12 +364,15 @@ export function LedgerLifeRail({ project, phase, className }: { project: Project
   );
 }
 
-/** 台账项目当前的一句话状态(项目页元信息行与页头徽章用) */
-export function ledgerPhaseBadge(phase: string, status: string): { label: string; cls: string } {
+/** 台账项目当前的一句话状态(项目页元信息行与页头徽章用)。
+ *  pending:优化线动议上报完成、正在等 PMO 最终确认(custom 线与老项目走 completionStatus 的同一机制,由调用方传) */
+export function ledgerPhaseBadge(phase: string, status: string, pending = false): { label: string; cls: string } {
   if (status === "done") return { label: "已完成", cls: "badge badge-ok" };
   if (status === "cancelled") return { label: "已取消", cls: "badge badge-warn" };
   if (status === "on_hold") return { label: "已搁置", cls: "badge badge-plain" };
-  if (phase === "confirm") return { label: "待 PMO 确认", cls: "badge badge-indigo" };
+  if (phase === "confirm" || (phase === "motion" && pending)) return { label: "待 PMO 确认", cls: "badge badge-indigo" };
+  if (phase === "motion") return { label: "流程优化中", cls: "badge badge-blue" };
+  if (phase === "verify") return { label: "待 PM 核实", cls: "badge badge-amber" };
   if (phase === "running") return { label: "推进中", cls: "badge badge-blue" };
   if (phase === "assess") return { label: "CTO 评估中", cls: "badge badge-indigo" };
   if (phase === "advance") return { label: "PM 分析中", cls: "badge badge-blue" };

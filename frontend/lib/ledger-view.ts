@@ -46,7 +46,7 @@ export interface LedgerFlowRowData {
   projectId: string;
   projectName: string;
   pm: string;
-  /** triage | assign | advance | assess | running | confirm */
+  /** triage | assign | verify | motion | advance | assess | running | confirm */
   step: string;
   stepLabel: string;
   /** 在当前这一步已经停了几天;起点缺失为 -1(墙上不显示数字) */
@@ -75,7 +75,7 @@ export interface LedgerProjectRowData {
   projectId: string;
   projectName: string;
   pm: string;
-  phase: "running" | "confirm"; // 只收已进入推进中与待确认的;还在分析中的台账项目不在 rows 里
+  phase: "running" | "confirm" | "motion"; // 只收已进入推进中与待确认的(优化线动议完成也在确认里);还在分析中的台账项目不在 rows 里
   total: number;
   done: number;
   overdue: number;
@@ -95,17 +95,23 @@ export interface LedgerProjectRowData {
 
 /** 大屏状态轨上的一步(2026-12-17 大屏重做):「N 条流程 · M 个任务」 */
 export interface LedgerStepCountData {
-  step: "triage" | "assign" | "advance" | "assess" | "running" | "confirm" | "done" | string;
+  step: "triage" | "assign" | "verify" | "motion" | "advance" | "assess" | "running" | "confirm" | "done" | string;
   label: string;
   flows: number;
   /** 任务按问题节点算:分析中的按诊断数计,推进中的按全部节点计,待确认与已完成的按已处理完计 */
   tasks: number;
 }
 
-/** 七步状态轨的固定顺序与中文名(后端 ledger.steps 缺这份字段时,大屏按全 0 兜底) */
+/**
+ * 状态轨的固定顺序与中文名(后端 ledger.steps 缺这份字段时,大屏按全 0 兜底)。
+ * 2026-12-25 起新流程加两步:「PM 核实中」排在待指派之后;「流程优化中」是优化线
+ * 停的那一步(与 PM 分析 / CTO 评估是同一位置的另一种走法,排在它前面贴着核实)。
+ */
 export const LEDGER_STEPS: LedgerStepCountData[] = [
   { step: "triage", label: "待初析", flows: 0, tasks: 0 },
   { step: "assign", label: "待指派", flows: 0, tasks: 0 },
+  { step: "verify", label: "PM 核实中", flows: 0, tasks: 0 },
+  { step: "motion", label: "流程优化中", flows: 0, tasks: 0 },
   { step: "advance", label: "PM 分析中", flows: 0, tasks: 0 },
   { step: "assess", label: "CTO 评估中", flows: 0, tasks: 0 },
   { step: "running", label: "推进中", flows: 0, tasks: 0 },

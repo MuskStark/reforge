@@ -9,11 +9,13 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
+import { motion } from "motion/react";
 import { ArrowRightLeft, CalendarClock, X } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch } from "@/lib/auth";
 import type { LedgerNode, LedgerView, ProjectView } from "@/lib/types";
 import { LEDGER_GRADE_HINT, LEDGER_STATE_LABEL, fmtDateTime, ledgerStateClass } from "@/lib/labels";
+import { useSlideIn } from "@/lib/motion";
 import { LedgerGradePill, LedgerIdxBead, LedgerStateSteps, transitionMeta } from "@/components/projects/ledger-bits";
 import { Dialog, DialogActions, DialogHeader, Field } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
@@ -42,9 +44,14 @@ export function LedgerDrawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  // 抽屉的来与去:遮罩只做透明度,面板从右滑入(240ms);退出更快(ease-in,180ms)。
+  // 由父组件的 AnimatePresence 挂载/卸载——关闭时真的从 DOM 拿掉。减弱动态时位移归零,只剩透明度
+  const { panel, overlay } = useSlideIn("right", 56);
+
   if (!n) return null;
   return (
-    <div
+    <motion.div
+      {...overlay}
       className="fixed inset-0 z-[70] flex justify-end bg-[rgba(18,26,48,0.22)] backdrop-blur-[3px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -53,7 +60,8 @@ export function LedgerDrawer({
       aria-modal="true"
       aria-label={`节点详情:${n.name}`}
     >
-      <aside
+      <motion.aside
+        {...panel}
         className="flex w-full max-w-[480px] flex-col overflow-y-auto px-6 py-[22px]"
         style={{
           borderRadius: "30px 0 0 30px",
@@ -63,8 +71,8 @@ export function LedgerDrawer({
         }}
       >
         <DrawerBody n={n} ledger={ledger} project={project} onClose={onClose} onChanged={onChanged} />
-      </aside>
-    </div>
+      </motion.aside>
+    </motion.div>
   );
 }
 

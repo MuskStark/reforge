@@ -5,8 +5,11 @@
  * 只做展示,不发请求;各环节的面板(intake-triage / -solution / -assessment / -final)由它们拼装。
  */
 
+import { useId } from "react";
+import { motion } from "motion/react";
 import type { IntakeLine, IntakeLineKey, IntakePhase, IntakeView, NodeRef, PlanStatus } from "@/lib/types";
 import { DIAGNOSIS_LABEL, INTAKE_LINES, PLAN_STATUS_LABEL, fmtDate, stageTone } from "@/lib/labels";
+import { DUR, EASE_OUT } from "@/lib/motion";
 import { nodeLabel, nodeMeta, planProgress } from "@/lib/intake";
 import { cn } from "@/lib/utils";
 
@@ -162,6 +165,8 @@ export function IntakeRail({ v, createdAt, pmCount, ledgerMode }: { v: IntakeVie
   const latest = v.finals[0];
   // 这个项目有没有走过技术可行性评估:跳过 CTO 的路径不起评审(没有轮次,也没有评审单)
   const assessInvolved = v.round > 0 || !!v.reviewId;
+  // 「当前环节」蓝珠的平滑移动:layoutId 在格与格之间 morph 一次;id 按实例生成,免得同页两条轨互相抢动画
+  const nowId = `${useId()}-rail-now`;
   return (
     <ol className="flex min-w-[640px] items-start" aria-label="需求承接进度">
       {RAIL.map((r, i) => {
@@ -173,6 +178,9 @@ export function IntakeRail({ v, createdAt, pmCount, ledgerMode }: { v: IntakeVie
         const assessSkipped = r.key === "assess" && passed && !assessInvolved;
         const skipped = triageSkipped || assessSkipped;
         const reviewing = r.key === "assess" && v.reviewStatus === "pending";
+        // 连线的点亮条件沿用原来的口径:左线跟着上一环,右线跟着本环;跳过的环节不点亮
+        const leftLit = i > 0 && (passed || current) && !(r.key === "final" && !assessInvolved);
+        const rightLit = passed && !assessSkipped;
 
         let sub = "";
         switch (r.key) {
@@ -203,23 +211,26 @@ export function IntakeRail({ v, createdAt, pmCount, ledgerMode }: { v: IntakeVie
         return (
           <li key={r.key} className="flex min-w-0 flex-1 flex-col items-center text-center">
             <div className="flex w-full items-center">
-              {/* 两侧的连线跟着它连接的环节走:左边跟着上一环(当前环节的上一环一定已过),右边跟着这一环。
+              {/* 两侧的连线:灰底 + 绿色填充层,点亮条件到了就从 scaleX 0→1 过渡(transform,240ms)。
                   跳过 CTO 时,「技术可行性评估」两侧的连线与到「PMO 终审」的连线都不点亮 */}
-              <span
-                className={cn(
-                  "h-[2.5px] flex-1 rounded",
-                  i > 0 && (passed || current) && !(r.key === "final" && !assessInvolved) ? "bg-[rgba(52,199,89,0.5)]" : "bg-[rgba(120,120,128,0.18)]",
-                  i === 0 && "bg-transparent",
+              <span className={cn("relative h-[2.5px] flex-1 overflow-hidden rounded", i === 0 ? "bg-transparent" : "bg-[rgba(120,120,128,0.18)]")}>
+                {i > 0 && (
+                  <motion.span className="absolute inset-0 origin-left rounded bg-[rgba(52,199,89,0.5)]" initial={false} animate={{ scaleX: leftLit ? 1 : 0 }} transition={{ duration: DUR.base, ease: EASE_OUT }} />
                 )}
-              />
-              <span
+              </span>
+              <motion.span
+                {...(current ? { layoutId: nowId, transition: { layout: { duration: DUR.base, ease: EASE_OUT } } } : {})}
                 className={stageTone(skipped ? "skipped" : passed ? "approved" : current ? "in_progress" : "pending")}
                 role="img"
                 aria-label={`${label}:${assessSkipped ? "未涉及" : skipped ? "跳过" : passed ? "已完成" : current ? "进行中" : "未开始"}`}
               >
                 {passed ? (skipped ? "–" : "✓") : current && reviewing ? "…" : i + 1}
+              </motion.span>
+              <span className={cn("relative h-[2.5px] flex-1 overflow-hidden rounded", i === RAIL.length - 1 ? "bg-transparent" : "bg-[rgba(120,120,128,0.18)]")}>
+                {i < RAIL.length - 1 && (
+                  <motion.span className="absolute inset-0 origin-left rounded bg-[rgba(52,199,89,0.5)]" initial={false} animate={{ scaleX: rightLit ? 1 : 0 }} transition={{ duration: DUR.base, ease: EASE_OUT }} />
+                )}
               </span>
-              <span className={cn("h-[2.5px] flex-1 rounded", passed && !assessSkipped ? "bg-[rgba(52,199,89,0.5)]" : "bg-[rgba(120,120,128,0.18)]")} />
             </div>
             <span className={cn("mt-1.5 block px-1 text-xs font-semibold leading-tight", current ? "text-neutral-900" : passed ? "text-[color:var(--ink-2)]" : "text-[color:var(--ink-3)]")}>
               {label}

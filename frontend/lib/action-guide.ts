@@ -32,6 +32,8 @@ export function guideFor(
   me: SessionUser,
   project: ProjectView,
   missingRequired: WorkItem[],
+  /** 新流程(2026-12-25 起):调用方从承接详情接口拿到 newFlow 后传入,文案随线调整 */
+  opts?: { newFlow?: boolean },
 ): ActionGuideItem | null {
   if (project.status !== "active") return null;
   const cur = project.stages[project.currentStage - 1];
@@ -53,23 +55,32 @@ export function guideFor(
     };
   }
 
-  // ---- 需求承接:初析 / 指派 / PM 推进提交 / CTO 评估 / PMO 终审(判定与页头主按钮同口径) ----
+  // ---- 需求承接:初析 / 指派 / PM 核实(新流程) / PM 推进提交 / 流程优化(新流程) / CTO 评估 / PMO 终审 ----
+  const newFlow = !!opts?.newFlow;
   const intakeAction = myIntakeAction(project);
   if (intakeAction) {
     // 台账模式:模板快照只有一个无关卡的承接阶段;提交后没有 PMO 终审,CTO 通过即进入推进中
     const ledger = project.stages.length === 1 && !!project.stages[0] && project.stages[0].key === "intake" && !project.stages[0].gate;
     const detail =
-      intakeAction === "提交承接方案"
-        ? ledger
-          ? "逐个节点写原因、定实施方式 / 负责人与结束日；还缺什么，承接页的提交卡会一次列明"
-          : "逐个节点写原因、选总行 / 分行实施并给出整体方案；还缺什么，承接页的提交卡会一次列明"
-        : intakeAction === "评估承接方案"
-          ? ledger
-            ? "不互通的节点逐处给衔接结论，选了分行实施的节点给可行性结论；你通过后项目即进入推进中"
-            : "不互通的节点逐处给衔接结论，选了分行实施的节点给可行性结论；业务取舍由 PM 负责，最终由 PMO 终审"
-          : intakeAction === "终审"
-            ? "承接方案已就绪，整体流程与方案交你终审；通过后进入下一阶段"
-            : "先完成初级分析（价值 / 复杂度 / 流程完整性），再指派一名或多名 PM；PM 到岗后项目正式启动";
+      intakeAction === "核实流程"
+        ? "看流程图,把分行自定义的节点标出来并各写一句「为什么会有这个自定义节点」;然后定线——转给科技经办,或走流程优化(去另一个系统提动议)。"
+        : intakeAction === "流程优化"
+          ? "动议在另一个系统提交后,回来登记一条并持续上报进度(已提交 / 优化中 / 已完成);超过 7 天没上报会提醒。"
+          : intakeAction === "提交承接方案"
+            ? newFlow
+              ? "逐个节点写原因、怎么线上化与结束日(整条流程由分行实施,不用选);提交后必走 CTO 评估。还缺什么,承接页会一次列明"
+              : ledger
+                ? "逐个节点写原因、定实施方式 / 负责人与结束日；还缺什么，承接页的提交卡会一次列明"
+                : "逐个节点写原因、选总行 / 分行实施并给出整体方案；还缺什么，承接页的提交卡会一次列明"
+            : intakeAction === "评估承接方案"
+              ? newFlow
+                ? "不互通的节点逐处给衔接结论,分行实施的节点逐个给可行性结论;通过即进入推进中(节点台账,全在「分行」一组)"
+                : ledger
+                  ? "不互通的节点逐处给衔接结论，选了分行实施的节点给可行性结论；你通过后项目即进入推进中"
+                  : "不互通的节点逐处给衔接结论，选了分行实施的节点给可行性结论；业务取舍由 PM 负责，最终由 PMO 终审"
+              : intakeAction === "终审"
+                ? "承接方案已就绪，整体流程与方案交你终审；通过后进入下一阶段"
+                : "先完成初级分析（价值 / 复杂度 / 流程完整性），再指派一名或多名 PM；PM 到岗后项目正式启动";
     return {
       tone: intakeAction === "终审" ? "green" : "blue",
       icon: intakeAction === "提交承接方案" ? "send" : "check",
@@ -78,6 +89,31 @@ export function guideFor(
       tab: "intake",
       cta: intakeAction === "提交承接方案" ? "去提交" : intakeAction === "评估承接方案" ? "去评估" : "去处理",
     };
+  }
+
+  // ---- CTO 评估阶段,轮不到我表决:PM 一方提交后给一条状态卡,不再出现「去评估」----
+  // (台账/新流程的承接关卡没有配模板评审人,服务端固定 CTO 或签;PM 在这里只等结论)
+  {
+    const ledgerMode = project.stages.length === 1 && !!project.stages[0] && project.stages[0].key === "intake" && !project.stages[0].gate;
+    const curInReview = cur?.status === "in_review" && !awaitingFinal(project);
+    const iAmSubmitter = project.can.manage || iAmPM(me.id, project);
+    if (curInReview && project.intake?.phase === "assess" && iAmSubmitter) {
+      const reviewer = cur.reviewerRole === "handler" ? project.can.reviewHandler : project.can.reviewCTO;
+      if (!reviewer) {
+        return {
+          tone: "plain",
+          icon: "check",
+          title: newFlow ? "已提交初步分析，等 CTO 评估" : ledgerMode ? "已提交分析定责，等 CTO 评估" : "已提交承接方案，等 CTO 评估",
+          detail: newFlow
+            ? "CTO 正逐节点给衔接 / 可行性结论;评估通过即进入推进中(节点台账,全在「分行」一组)。"
+            : ledgerMode
+              ? "CTO 正逐节点给衔接 / 可行性结论;评估通过即进入推进中。"
+              : "整体流程与方案已提交:CTO 正逐节点给结论,评估通过后交 PMO 终审。",
+          tab: "intake",
+          cta: "去看看",
+        };
+      }
+    }
   }
 
   // ---- 普通关卡表决(承接期上面的"评估技术可行性"已覆盖) ----

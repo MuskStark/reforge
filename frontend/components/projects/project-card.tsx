@@ -9,15 +9,19 @@
  */
 
 import Link from "next/link";
+import { motion, useReducedMotion } from "motion/react";
 import type { ProjectView } from "@/lib/types";
 import { PROGRESS_LABEL, PRIORITY_LABEL, STATUS_LABEL, progressChipClass, progressDotColor, statusClass } from "@/lib/labels";
 import { ledgerConfirming, ledgerOf, ledgerSummaryLine, worstOverdueGrade } from "@/lib/ledger-view";
 import { inIntakeStage } from "@/lib/intake";
+import { DUR, EASE_OUT, staggerDelay } from "@/lib/motion";
 import { LedgerGradeChip, ReasonText, ledgerGradeColor } from "@/components/projects/progress-bits";
 import { PendingOnBadge } from "@/components/projects/stage-rail";
 import { cn } from "@/lib/utils";
 
-export function ProjectCard({ p, dense, footer }: { p: ProjectView; dense?: boolean; footer?: React.ReactNode }) {
+export function ProjectCard({ p, dense, footer, riseIndex }: { p: ProjectView; dense?: boolean; footer?: React.ReactNode; /** 卡片网格里的错峰序号(50ms 一项,最多 8 项);不传就 0 延迟入场 */ riseIndex?: number }) {
+  // 减弱动态:错峰与位移一并取消,内容立即到位
+  const reduced = useReducedMotion();
   const stage = p.stages[p.currentStage - 1];
   const active = p.status === "active";
   const prog = active ? p.progress : undefined;
@@ -28,12 +32,38 @@ export function ProjectCard({ p, dense, footer }: { p: ProjectView; dense?: bool
   // 台账模式:进度由系统按节点状态自动汇总;存量项目没有 progress.ledger,完全照旧
   const led = active ? ledgerOf(p) : undefined;
   const confirming = led ? ledgerConfirming(p) : false;
+  // 新流程的两个环节(2026-12-25 起):列表摘要的 phase 判得出来;动议上报完成后 phase 由 motion 变 confirm
+  const nfPhase = active ? p.intake?.phase : undefined;
+  const isMotionLine = nfPhase === "motion" || (nfPhase === "confirm" && !led);
+  const motionConfirming = isMotionLine && ledgerConfirming(p);
   const worst = led && !confirming ? worstOverdueGrade(led) : "";
   // 左侧色条:台账项目按最严重的逾期分级(待 PMO 确认用蓝,都在正常推进用绿)
-  const barColor = led ? (confirming ? "var(--indigo)" : worst ? ledgerGradeColor(worst) : "var(--green)") : st ? progressDotColor(st) : undefined;
+  const barColor = led
+    ? confirming
+      ? "var(--indigo)"
+      : worst
+        ? ledgerGradeColor(worst)
+        : "var(--green)"
+    : isMotionLine || nfPhase === "verify"
+      ? motionConfirming
+        ? "var(--indigo)"
+        : "var(--amber)"
+      : st
+        ? progressDotColor(st)
+        : undefined;
 
   return (
-    <div className="glass-card overflow-hidden transition">
+    <motion.div
+      // 首屏小错峰入场:透明度 + 14px 上移一次(240ms);筛选切换时新结果进入、旧结果直接消失(无退出动画)
+      initial={{ opacity: 0, y: reduced ? 0 : 14 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{
+        duration: reduced ? DUR.fast : DUR.base,
+        ease: EASE_OUT,
+        delay: reduced ? 0 : staggerDelay(riseIndex ?? 0),
+      }}
+      className="glass-card overflow-hidden transition"
+    >
       {/* 左侧色条 = 推进状态(台账项目 = 最严重的逾期分级) */}
       {barColor && (
         <span aria-hidden="true" className="absolute left-0 top-[18px] bottom-[18px] w-1 rounded-r-full" style={{ background: barColor }} />
@@ -56,6 +86,23 @@ export function ProjectCard({ p, dense, footer }: { p: ProjectView; dense?: bool
                 推进中
               </span>
             )
+          ) : isMotionLine ? (
+            motionConfirming ? (
+              <span className="badge badge-indigo shrink-0 !h-[22px] !px-2.5 text-[11.5px]">
+                <i className="dot" aria-hidden="true" />
+                待 PMO 确认
+              </span>
+            ) : (
+              <span className="badge badge-blue shrink-0 !h-[22px] !px-2.5 text-[11.5px]">
+                <i className="dot" aria-hidden="true" />
+                流程优化中
+              </span>
+            )
+          ) : nfPhase === "verify" ? (
+            <span className="badge badge-amber shrink-0 !h-[22px] !px-2.5 text-[11.5px]">
+              <i className="dot" aria-hidden="true" />
+              待 PM 核实
+            </span>
           ) : (
             st && (
               <span className={cn(progressChipClass(st), "shrink-0 !h-[22px] !px-2.5 text-[11.5px]")}>
@@ -69,7 +116,19 @@ export function ProjectCard({ p, dense, footer }: { p: ProjectView; dense?: bool
         <div className="mt-1.5 truncate text-[11.5px] text-[color:var(--ink-3)]">
           {who ? `${who} · ` : ""}
           {p.managerName && `由 ${p.managerName} 代管 · `}
-          {led ? (confirming ? "全部节点已处理完，等 PMO 最终确认" : "节点台账推进中") : active ? `第 ${p.currentStage} 步 ${stage?.name ?? ""}` : STATUS_LABEL[p.status]}
+          {led
+            ? confirming
+              ? "全部节点已处理完，等 PMO 最终确认"
+              : "节点台账推进中"
+            : nfPhase === "verify"
+              ? "等 PM 核实流程"
+              : isMotionLine
+                ? motionConfirming
+                  ? "动议已完成，等 PMO 最终确认"
+                  : "流程优化中"
+                : active
+                  ? `第 ${p.currentStage} 步 ${stage?.name ?? ""}`
+                  : STATUS_LABEL[p.status]}
         </div>
 
         {led ? (
@@ -104,7 +163,7 @@ export function ProjectCard({ p, dense, footer }: { p: ProjectView; dense?: bool
         )}
       </Link>
       {footer && <div className="border-t border-[color:var(--sep)] px-3.5 py-2.5">{footer}</div>}
-    </div>
+    </motion.div>
   );
 }
 

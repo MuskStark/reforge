@@ -10,6 +10,7 @@ import "@fontsource/jetbrains-mono/600.css";
 import { AppToaster } from "@/components/app-toaster";
 import { ClientLogger } from "@/components/client-logger";
 import { ReleaseNotesPopover } from "@/components/release-notes-popover";
+import { MotionProvider } from "@/lib/motion";
 import "./globals.css";
 
 /**
@@ -50,12 +51,15 @@ export default function RootLayout({
   return (
     <html lang="zh-CN">
       <body className="font-sans">
-        {children}
-        {/* 登录后有没看过的更新说明就弹一次;挂在根布局这一层,Dialog 原地渲染才不会被困进页面的卡片里 */}
-        <ReleaseNotesPopover />
-        <AppToaster />
-        {/* 浏览器端的报错与失败的接口调用,自动上报到后端日志 */}
-        <ClientLogger />
+        {/* 全站动效的统一开关:跟随系统「减弱动态效果」;只包 Context、不改变渲染结果,首帧一致不水合不匹配 */}
+        <MotionProvider>
+          {children}
+          {/* 登录后有没看过的更新说明就弹一次;挂在根布局这一层,Dialog 原地渲染才不会被困进页面的卡片里 */}
+          <ReleaseNotesPopover />
+          <AppToaster />
+          {/* 浏览器端的报错与失败的接口调用,自动上报到后端日志 */}
+          <ClientLogger />
+        </MotionProvider>
       </body>
     </html>
   );

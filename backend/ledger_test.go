@@ -264,13 +264,13 @@ func TestLedgerDueRules(t *testing.T) {
 	d := Diagnose([]Step{{ID: "n1", Name: "纸质归档", Mode: "offline"}})
 	row := intakeRow{Completeness: Complete}
 	plans := map[string]NodePlan{mkey("n1"): {Reason: "制度要求", Plan: "影像化归档"}}
-	wantStrings(t, intakeMissing(d, row, plans, true, true, true), []string{"「纸质归档」的结束日"}, "缺结束日")
+	wantStrings(t, intakeMissing(d, row, plans, true, true, true, ""), []string{"「纸质归档」的结束日"}, "缺结束日")
 	plans[mkey("n1")] = NodePlan{Reason: "制度要求", Plan: "影像化归档", DueDate: "2026-12-31"}
-	if got := intakeMissing(d, row, plans, true, true, true); len(got) != 0 {
+	if got := intakeMissing(d, row, plans, true, true, true, ""); len(got) != 0 {
 		t.Fatalf("结束日齐备后不应有缺项: %v", got)
 	}
 	// 存量模式不要求结束日
-	if got := intakeMissing(d, row, map[string]NodePlan{}, true, true, false); len(got) != 2 {
+	if got := intakeMissing(d, row, map[string]NodePlan{}, true, true, false, ""); len(got) != 2 {
 		t.Fatalf("存量模式不查结束日: %v", got)
 	}
 
@@ -349,23 +349,23 @@ func TestLedgerSummary(t *testing.T) {
 func TestLedgerPhaseAndWaiting(t *testing.T) {
 	tpl := defaultStageTemplates()
 	running := &Project{Status: ProjActive, tpl: tpl, CurrentStage: 1}
-	if ph := intakePhase(running, ProjectStage{Status: StageApproved}, true); ph != PhaseRunning {
+	if ph := intakePhase(running, ProjectStage{Status: StageApproved}, true, false, ""); ph != PhaseRunning {
 		t.Fatalf("阶段已通过应为推进中: %s", ph)
 	}
 	confirm := &Project{Status: ProjActive, tpl: tpl, CurrentStage: 1, CompletionStatus: CompletionPending}
-	if ph := intakePhase(confirm, ProjectStage{Status: StageApproved}, true); ph != PhaseConfirm {
+	if ph := intakePhase(confirm, ProjectStage{Status: StageApproved}, true, false, ""); ph != PhaseConfirm {
 		t.Fatalf("待核准应为待 PMO 确认: %s", ph)
 	}
 	done := &Project{Status: ProjDone, tpl: tpl, CurrentStage: 1, CompletionStatus: CompletionApproved}
-	if ph := intakePhase(done, ProjectStage{Status: StageApproved}, true); ph != PhaseDone {
+	if ph := intakePhase(done, ProjectStage{Status: StageApproved}, true, false, ""); ph != PhaseDone {
 		t.Fatalf("已完成: %s", ph)
 	}
 	// 分析阶段与存量一致:评估中 → assess
 	adv := &Project{Status: ProjActive, tpl: tpl, CurrentStage: 1}
-	if ph := intakePhase(adv, ProjectStage{Status: StageInProgress}, true); ph != PhaseAdvance {
+	if ph := intakePhase(adv, ProjectStage{Status: StageInProgress}, true, false, ""); ph != PhaseAdvance {
 		t.Fatalf("PM 分析中: %s", ph)
 	}
-	if ph := intakePhase(adv, ProjectStage{Status: StageInReview}, true); ph != PhaseAssess {
+	if ph := intakePhase(adv, ProjectStage{Status: StageInReview}, true, false, ""); ph != PhaseAssess {
 		t.Fatalf("CTO 评估中: %s", ph)
 	}
 	// 「待谁处理」:推进中 → PM;待确认 → PMO;评估中 → CTO
@@ -526,7 +526,7 @@ func TestLedgerIntakeMissingInteropReason(t *testing.T) {
 	})
 	complete := intakeRow{Completeness: Complete}
 	// 台账模式:缺项里有不互通节点的原因(与线下同一句式),原因 → 方案 → 结束日按节点顺序列出
-	wantStrings(t, intakeMissing(d, complete, nil, true, true, true), []string{
+	wantStrings(t, intakeMissing(d, complete, nil, true, true, true, ""), []string{
 		"「纸质签字」的原因", "「付款回写」的原因",
 		"「纸质签字」怎么线上化", "「纸质签字」的结束日",
 		"「付款回写」怎么线上化", "「付款回写」的结束日",
@@ -535,12 +535,12 @@ func TestLedgerIntakeMissingInteropReason(t *testing.T) {
 	wantStrings(t, intakeMissing(d, complete, map[string]NodePlan{
 		mkey("a"): {Reason: "x", Plan: "y"},
 		mkey("b"): {Plan: "接口回写"},
-	}, true, true, false), []string{}, "存量模式不互通不写原因")
+	}, true, true, false, ""), []string{}, "存量模式不互通不写原因")
 	// 台账模式原因写齐后不再有原因缺项
 	if got := intakeMissing(d, complete, map[string]NodePlan{
 		mkey("a"): {Reason: "x", Plan: "y", DueDate: "2026-12-31"},
 		mkey("b"): {Reason: "接口数据靠人工回写", Plan: "接口回写", DueDate: "2026-12-31"},
-	}, true, true, true); len(got) != 0 {
+	}, true, true, true, ""); len(got) != 0 {
 		t.Fatalf("原因与实施方案齐备后不应有缺项: %v", got)
 	}
 	// 原因缺口计数(analysisStep / reasonsLeft 的依据):全类别、按 node_key 去重

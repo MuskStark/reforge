@@ -9,12 +9,14 @@
  * 「待 PMO 确认」时顶部换成最终确认面板:汇总(含暂不上线的节点与原因)、通过、退回(点名节点 + 原因);非 PMO 只读。
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { ListChecks } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch, type SessionUser } from "@/lib/auth";
 import type { LedgerNode, LedgerView, ProjectView } from "@/lib/types";
 import { LEDGER_GRADE_LABEL, fmtDate, ledgerStateClass } from "@/lib/labels";
+import { useValueFade } from "@/lib/motion";
 import { Avatar } from "@/components/projects/stage-rail";
 import { LedgerGradePill, LedgerIdxBead, ledgerDueLines, ledgerLineDot, nodeWaitsOnMe, transitionMeta } from "@/components/projects/ledger-bits";
 import { LedgerDrawer, StateNoteDialog } from "@/components/projects/ledger-drawer";
@@ -54,6 +56,30 @@ export function LedgerTab({
   const [filter, setFilter] = useState<Filter>("all");
   const [openNode, setOpenNode] = useState<string | null>(null);
   const [askTo, setAskTo] = useState<{ key: string; to: string } | null>(null);
+  // 改状态 / 改结束日 / 改负责人后的确认反馈:被改的行做一次绿色薄纱淡出(900ms),不闪烁
+  const [flashKeys, setFlashKeys] = useState<Set<string>>(new Set());
+  const flashTimer = useRef<number | null>(null);
+
+  /** 包一层 onLedger:对比新旧台账视图,找出这次真的变了的节点,给它们的行放一次高亮 */
+  const handleLedger = (v: LedgerView) => {
+    const changed = new Set<string>();
+    for (const n of v.nodes) {
+      const prev = ledger.nodes.find((x) => x.nodeKey === n.nodeKey);
+      if (prev && (prev.state !== n.state || prev.dueDate !== n.dueDate || prev.ownerId !== n.ownerId)) changed.add(n.nodeKey);
+    }
+    onLedger(v);
+    if (changed.size === 0) return;
+    setFlashKeys(changed);
+    if (flashTimer.current) window.clearTimeout(flashTimer.current);
+    flashTimer.current = window.setTimeout(() => setFlashKeys(new Set()), 950);
+  };
+
+  // 卸载时清掉定时器(长会话不留悬挂句柄)
+  useEffect(() => {
+    return () => {
+      if (flashTimer.current) window.clearTimeout(flashTimer.current);
+    };
+  }, []);
 
   // 直达:?tab=ledger&node=<nodeKey>;抽屉弹一次就把参数清掉,免得切回来又跳
   useEffect(() => {
@@ -66,6 +92,8 @@ export function LedgerTab({
   }, [focusNode]);
   const s = ledger.summary;
   const overdueAll = s.overdue1 + s.overdue2 + s.overdue3;
+  // 汇总条里变化的数字:值变化时 240ms 的透明度过渡(key=值,变了才重放)
+  const valueFade = useValueFade();
 
   const counts = useMemo(() => {
     const mine = ledger.nodes.filter((n) => nodeWaitsOnMe(n, me, project)).length;
@@ -101,7 +129,9 @@ export function LedgerTab({
       <div className="grid items-stretch gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
         <section className="flex flex-col justify-center rounded-[20px] p-5" style={{ background: "linear-gradient(180deg, rgba(255,255,255,0.66), rgba(255,255,255,0.48))", boxShadow: "inset 0 1px 0 rgba(255,255,255,0.9), inset 0 0 0 0.5px rgba(255,255,255,0.6), 0 10px 28px -22px rgba(23,42,80,0.3)" }}>
           <div className="flex items-baseline gap-2">
-            <b className="text-[44px] font-bold leading-none tracking-[-0.03em] tabular-nums text-neutral-900">{s.done}</b>
+            <motion.b key={s.done} {...valueFade} className="text-[44px] font-bold leading-none tracking-[-0.03em] tabular-nums text-neutral-900">
+              {s.done}
+            </motion.b>
             <span className="text-[18px] font-medium text-[color:var(--ink-2)]">/ {s.total}</span>
             <span className="text-[15px] text-[color:var(--ink-2)]">个问题节点已关闭或上线</span>
           </div>
@@ -161,22 +191,24 @@ export function LedgerTab({
           </p>
         ) : (
           <>
-            <NodeGroup title="分行解决" hint="待开发、开发中由 CTO 更新;移交测试后由负责人推进、PM 确认" nodes={branch} onOpen={setOpenNode} onAsk={setAskTo} me={me} project={project} />
-            <NodeGroup title="总行解决" hint="负责人 BH 推进(没指定则 PM 兼管),PM 确认后关闭" nodes={hq} onOpen={setOpenNode} onAsk={setAskTo} me={me} project={project} />
+            <NodeGroup title="分行解决" hint="待开发、开发中由 CTO 更新;移交测试后由负责人推进、PM 确认" nodes={branch} flash={flashKeys} onOpen={setOpenNode} onAsk={setAskTo} me={me} project={project} />
+            <NodeGroup title="总行解决" hint="负责人 BH 推进(没指定则 PM 兼管),PM 确认后关闭" nodes={hq} flash={flashKeys} onOpen={setOpenNode} onAsk={setAskTo} me={me} project={project} />
           </>
         )}
       </section>
 
-      {/* 节点详情抽屉 */}
-      {openNode && (
-        <LedgerDrawer
-          ledger={ledger}
-          nodeKey={openNode}
-          project={project}
-          onClose={() => setOpenNode(null)}
-          onChanged={onLedger}
-        />
-      )}
+      {/* 节点详情抽屉:AnimatePresence 让它有来有去——关闭时真的卸载,退出比进入快 */}
+      <AnimatePresence>
+        {openNode && (
+          <LedgerDrawer
+            ledger={ledger}
+            nodeKey={openNode}
+            project={project}
+            onClose={() => setOpenNode(null)}
+            onChanged={handleLedger}
+          />
+        )}
+      </AnimatePresence>
 
       {/* 行内确认 / 推进的「写说明」弹层 */}
       {askNode && askTo && (
@@ -187,7 +219,7 @@ export function LedgerTab({
           onClose={() => setAskTo(null)}
           onDone={(v, auto) => {
             setAskTo(null);
-            onLedger(v);
+            handleLedger(v);
             if (auto) toast.success("全部节点都处理完了", { description: "项目已交给 PMO 做最终确认" });
           }}
         />
@@ -199,11 +231,15 @@ export function LedgerTab({
 /* ---- 总览条的小卡 ---- */
 
 function TrackCard({ k, v, unit, note, warn }: { k: string; v: number; unit: string; note?: string; warn?: boolean }) {
+  // 变化的数字:240ms 透明度过渡(key=值)
+  const valueFade = useValueFade();
   return (
     <div className="rounded-[16px] px-4 py-3" style={{ background: "rgba(255,255,255,0.5)", boxShadow: "inset 0 0 0 0.5px rgba(255,255,255,0.7), inset 0 0 0 0.5px rgba(0,0,0,0.04)" }}>
       <div className="text-xs font-semibold text-[color:var(--ink-2)]">{k}</div>
       <div className="mt-1.5 flex items-baseline gap-1">
-        <b className="text-[22px] font-bold leading-none tabular-nums text-neutral-900">{v}</b>
+        <motion.b key={v} {...valueFade} className="text-[22px] font-bold leading-none tabular-nums text-neutral-900">
+          {v}
+        </motion.b>
         <small className="text-[13px] font-normal text-[color:var(--ink-2)]">{unit}</small>
       </div>
       {note && <div className={cn("mt-1 text-[11.5px]", warn ? "text-[color:var(--red-deep)]" : "text-[color:var(--ink-3)]")}>{note}</div>}
@@ -230,6 +266,7 @@ function NodeGroup({
   title,
   hint,
   nodes,
+  flash,
   onOpen,
   onAsk,
   me,
@@ -238,6 +275,8 @@ function NodeGroup({
   title: string;
   hint: string;
   nodes: LedgerNode[];
+  /** 刚被改过的节点(行上放一次确认高亮淡出) */
+  flash: Set<string>;
   onOpen: (key: string) => void;
   onAsk: (v: { key: string; to: string }) => void;
   me: SessionUser;
@@ -260,7 +299,7 @@ function NodeGroup({
         )}
       </div>
       {nodes.map((n) => (
-        <NodeRow key={n.nodeKey} n={n} onOpen={onOpen} onAsk={onAsk} me={me} project={project} />
+        <NodeRow key={n.nodeKey} n={n} flash={flash.has(n.nodeKey)} onOpen={onOpen} onAsk={onAsk} me={me} project={project} />
       ))}
     </div>
   );
@@ -270,12 +309,15 @@ function NodeGroup({
 
 function NodeRow({
   n,
+  flash,
   onOpen,
   onAsk,
   me,
   project,
 }: {
   n: LedgerNode;
+  /** 这次改动刚落在这一行:放一次绿色薄纱淡出(确认反馈,900ms 内结束,不闪烁) */
+  flash: boolean;
   onOpen: (key: string) => void;
   onAsk: (v: { key: string; to: string }) => void;
   me: SessionUser;
@@ -294,12 +336,14 @@ function NodeRow({
   return (
     <div
       className={cn(
-        "grid min-h-[60px] items-center gap-x-3 gap-y-1.5 px-4 py-2.5",
+        "relative grid min-h-[60px] items-center gap-x-3 gap-y-1.5 px-4 py-2.5",
         "grid-cols-[34px_minmax(0,1fr)] md:grid-cols-[34px_minmax(0,1.7fr)_110px_118px_88px_118px_150px]",
         top && "bg-[rgba(168,32,26,0.07)] shadow-[inset_3px_0_0_#a8201a]",
         late && !top && "bg-[rgba(255,59,48,0.045)]",
       )}
     >
+      {/* 确认反馈:整层薄纱做透明度淡出(globals.css 的 .row-flash),动画走完由父组件摘掉 */}
+      {flash && <span className="row-flash" aria-hidden="true" />}
       <LedgerIdxBead node={n} />
       <div className="min-w-0">
         <b className="block truncate text-[15px] font-semibold leading-snug text-neutral-900">{n.name}</b>

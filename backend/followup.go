@@ -117,14 +117,14 @@ func registerDefinitionRoutes(mux *http.ServeMux, st *postgresStore) {
 			return
 		}
 		// 流程图确认后锁定(见 chart_confirm.go):分析的节点清单取自确认那一刻的流程图,再改图两边就对不上。
-		// 只改名称 / 申报人不动步骤的,不算改流程图,照旧可以
+		// 只改名称 / 申报人不动步骤的,不算改流程图,照旧可以;新流程的锁点是提交分支判断(判断前能改)
 		if projectID != "" && !stepsEqual(body.Steps, p.Steps) {
 			pr, err := getProject(r.Context(), st.db, projectID, false)
 			if err != nil {
 				writeErr(w, r, err)
 				return
 			}
-			locked, err := chartConfirmedTx(r.Context(), st.db, pr)
+			locked, err := chartLockedTx(r.Context(), st.db, pr)
 			if err != nil {
 				writeErr(w, r, err)
 				return

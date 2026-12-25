@@ -39,6 +39,7 @@ export function IntakeSolution({
   focusNode,
   onFocused,
   ledgerMode,
+  newFlow,
   onAddMembers,
   onGoFlow,
 }: {
@@ -54,6 +55,8 @@ export function IntakeSolution({
   onFocused?: () => void;
   /** 台账模式:先原因分析(全部问题节点,含不互通),原因写齐才解锁实施方案;提交后没有 PMO 终审 */
   ledgerMode?: boolean;
+  /** 新流程(2026-12-25 起):核实后走了科技经办线——整条按分行实施,不选总行 / 分行,提交后必走 CTO 评估 */
+  newFlow?: boolean;
   /** 打开「成员」弹层:项目里还没有 BH 时,「交由 / 负责人」旁边给一个添加 BH 的直达入口 */
   onAddMembers?: () => void;
   /** 去「流程」标签看流程图(确认流程图那一步用) */
@@ -118,7 +121,7 @@ export function IntakeSolution({
           <span className="text-[color:var(--ink-2)]">　按意见调整后重新提交（要不要 CTO 可以重新选）。</span>
         </p>
       )}
-      {ledgerMode && !project.chartConfirmed ? (
+      {ledgerMode && !newFlow && !project.chartConfirmed ? (
         <section className="glass-card space-y-3 p-5">
           <div className="flex items-start gap-3">
             <span className="badge badge-plain mt-0.5 shrink-0 !h-7"><Workflow className="h-4 w-4" /></span>
@@ -142,12 +145,13 @@ export function IntakeSolution({
         ledgerMode ? (
           <>
             {/* 步骤条:一眼看出现在在哪一步 */}
-            <LedgerAnalysisSteps step={step} reasonsLeft={reasonsLeft} complete={reasonsComplete} />
+            <LedgerAnalysisSteps step={step} reasonsLeft={reasonsLeft} complete={reasonsComplete} newFlow={newFlow} />
             {/* ① 原因分析:全部问题节点(含不互通)写「之前是什么原因造成的」,可交由 BH;流程完整性也在这张卡 */}
             <ReasonsStepCard v={v} project={project} me={me} onSaved={onSaved} onEdit={() => setEditOpen(true)} complete={reasonsComplete} reasonsLeft={reasonsLeft} step={step} />
-            {/* ② 实施方案:原因写齐才解锁;没写齐时整卡锁定,只发原因字段的请求(服务端会拒收实施方案字段) */}
-            <SolutionCard v={v} projectId={project.id} onSaved={onSaved} ledgerMode handlers={handlers} locked={step === "reason"} reasonsLeft={reasonsLeft} firstMissingNode={firstMissing} me={me} />
-            <SupportCard v={v} demand={demand} ledgerMode />
+            {/* ② 实施方案:原因写齐才解锁;没写齐时整卡锁定,只发原因字段的请求(服务端会拒收实施方案字段)。
+                新流程(科技经办线):整条按分行实施,不选总行 / 分行,也不选负责人 */}
+            <SolutionCard v={v} projectId={project.id} onSaved={onSaved} ledgerMode newFlow={newFlow} handlers={handlers} locked={step === "reason"} reasonsLeft={reasonsLeft} firstMissingNode={firstMissing} me={me} />
+            <SupportCard v={v} demand={demand} ledgerMode={ledgerMode} newFlow={newFlow} />
           </>
         ) : (
           <>
@@ -158,7 +162,7 @@ export function IntakeSolution({
           </>
         )
       ) : (
-        <IntakeReadonly v={v} project={project} me={me} demand={demand} projectId={project.id} onSaved={onSaved} ledgerMode={ledgerMode} locked={step === "reason"} />
+        <IntakeReadonly v={v} project={project} me={me} demand={demand} projectId={project.id} onSaved={onSaved} ledgerMode={ledgerMode} newFlow={newFlow} locked={step === "reason"} />
       )}
 
       {/* 提交 */}
@@ -168,7 +172,7 @@ export function IntakeSolution({
             提交承接方案
             <span className={cn("badge ml-auto !h-[20px] text-[11px]", v.missing.length > 0 ? "badge-amber" : "badge-ok")}>
               {v.missing.length === 0
-                ? demand.locked
+                ? newFlow || demand.locked
                   ? "方案已齐备 · 提交后进入 CTO 评估"
                   : "方案已齐备"
                 : ledgerMode
@@ -223,13 +227,15 @@ export function IntakeSolution({
             )
           ) : (
             <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--ink-2)]">
-              {demand.locked
-                ? ledgerMode
-                  ? "流程完整性、逐节点的原因、方案与结束日都已就绪；提交后移交 CTO 逐节点分析,通过即进入推进中。"
-                  : "流程完整性、逐节点的原因与每个节点的线上化方案都已就绪；提交后移交 CTO 逐节点分析，结论交回并由 PMO 终审通过后才进入下一阶段。"
-                : ledgerMode
-                  ? "流程完整性、逐节点的原因、方案与结束日都已就绪；不需要技术支持时,提交后直接进入推进中,按节点台账推进。"
-                  : "流程完整性、逐节点的原因与每个节点的线上化方案都已就绪；不需要技术支持时提交后直接等 PMO 终审。"}
+              {newFlow
+                ? "原因、怎么线上化与结束日都已就绪；提交后必走 CTO 逐节点评估,通过即进入推进中(节点台账,全部在「分行」一组)。"
+                : demand.locked
+                  ? ledgerMode
+                    ? "流程完整性、逐节点的原因、方案与结束日都已就绪；提交后移交 CTO 逐节点分析,通过即进入推进中。"
+                    : "流程完整性、逐节点的原因与每个节点的线上化方案都已就绪；提交后移交 CTO 逐节点分析，结论交回并由 PMO 终审通过后才进入下一阶段。"
+                  : ledgerMode
+                    ? "流程完整性、逐节点的原因、方案与结束日都已就绪；不需要技术支持时,提交后直接进入推进中,按节点台账推进。"
+                    : "流程完整性、逐节点的原因与每个节点的线上化方案都已就绪；不需要技术支持时提交后直接等 PMO 终审。"}
             </p>
           )}
           <div className="mt-3.5 flex flex-wrap items-center gap-2.5">
@@ -239,7 +245,7 @@ export function IntakeSolution({
               </span>
             )}
             <button type="button" disabled={v.missing.length > 0} onClick={() => setSubmitOpen(true)} className="btn btn-primary ml-auto !h-10 disabled:opacity-50">
-              <FileSignature className="h-4 w-4" aria-hidden="true" /> {ledgerMode ? "提交分析定责" : "提交承接方案"}
+              <FileSignature className="h-4 w-4" aria-hidden="true" /> {newFlow ? "提交初步分析" : ledgerMode ? "提交分析定责" : "提交承接方案"}
             </button>
           </div>
         </section>
@@ -258,7 +264,7 @@ export function IntakeSolution({
           }}
         />
       )}
-      {submitOpen && <SubmitDialog v={v} demand={demand} projectId={project.id} ledgerMode={ledgerMode} onClose={() => setSubmitOpen(false)} onSaved={onSaved} />}
+      {submitOpen && <SubmitDialog v={v} demand={demand} projectId={project.id} ledgerMode={ledgerMode} newFlow={newFlow} onClose={() => setSubmitOpen(false)} onSaved={onSaved} />}
     </div>
     </AddMembersCtx.Provider>
   );
@@ -286,14 +292,14 @@ function NoBhHint({ what }: { what: "交由" | "指定负责人" }) {
 }
 
 /** 台账分析的步骤条:① 原因分析 → ② 实施方案;当前步高亮,一眼看出现在在哪一步 */
-function LedgerAnalysisSteps({ step, reasonsLeft, complete }: { step: "reason" | "plan"; reasonsLeft: number; complete: boolean }) {
+function LedgerAnalysisSteps({ step, reasonsLeft, complete, newFlow }: { step: "reason" | "plan"; reasonsLeft: number; complete: boolean; newFlow?: boolean }) {
   const items: { key: "reason" | "plan"; n: string; label: string; sub: string }[] = [
     { key: "reason", n: "①", label: "原因分析", sub: complete ? "已写齐" : `还差 ${reasonsLeft} 个节点的原因` },
     { key: "plan", n: "②", label: "实施方案", sub: complete ? "可录入" : "写完原因后解锁" },
   ];
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-[20px] px-4 py-3" style={{ background: "linear-gradient(180deg, rgba(255,255,255,0.62), rgba(255,255,255,0.44))", boxShadow: "inset 0 1px 0 rgba(255,255,255,0.9), inset 0 0 0 0.5px rgba(255,255,255,0.6), 0 10px 28px -22px rgba(23,42,80,0.3)" }} aria-label="分析进度">
-      <span className="text-[13px] font-semibold text-neutral-900">PM 分析定责</span>
+      <span className="text-[13px] font-semibold text-neutral-900">{newFlow ? "PM 初步分析" : "PM 分析定责"}</span>
       {items.map((it, i) => (
         <span key={it.key} className="flex items-center gap-2">
           {i > 0 && <span className="h-[2px] w-6 rounded bg-[rgba(120,120,128,0.3)]" aria-hidden="true" />}
@@ -308,7 +314,7 @@ function LedgerAnalysisSteps({ step, reasonsLeft, complete }: { step: "reason" |
           </span>
         </span>
       ))}
-      <span className="ml-auto text-[11.5px] text-[color:var(--ink-3)]">先写齐原因,再录实施方案</span>
+      <span className="ml-auto text-[11.5px] text-[color:var(--ink-3)]">{newFlow ? "整条流程由分行实施;提交后移交 CTO 评估" : "先写齐原因,再录实施方案"}</span>
     </div>
   );
 }
@@ -668,6 +674,7 @@ function SolutionCard({
   projectId,
   onSaved,
   ledgerMode,
+  newFlow,
   handlers,
   locked,
   reasonsLeft,
@@ -678,6 +685,8 @@ function SolutionCard({
   projectId: string;
   onSaved: () => Promise<void>;
   ledgerMode?: boolean;
+  /** 新流程(科技经办线):整条按分行实施——不选总行 / 分行,不选负责人 */
+  newFlow?: boolean;
   handlers: ProjectView["members"];
   me: SessionUser;
   /** 台账模式:原因没写齐时整卡锁定(服务端会拒收实施方案字段,这里不渲染可编辑控件) */
@@ -696,7 +705,12 @@ function SolutionCard({
         <span className="grid size-[22px] place-items-center rounded-full bg-[color:var(--tint-soft)] text-[13px] font-bold text-[color:var(--tint-deep)]">{isLedger ? "②" : "③"}</span>
         {isLedger ? "实施方案" : "线上化方案"}
         {isLedger ? (
-          <span className={cn("badge !h-[20px] text-[11px]", locked ? "badge-plain" : "badge-blue")}>{locked ? "原因没写齐,先锁定" : "可录入"}</span>
+          <>
+            <span className={cn("badge !h-[20px] text-[11px]", locked ? "badge-plain" : "badge-blue")}>{locked ? "原因没写齐,先锁定" : "可录入"}</span>
+            {newFlow && (
+              <span className="badge !h-[20px] text-[11px]" style={{ background: "var(--amber-soft)", color: "var(--amber-deep)" }}>整条流程由分行实施</span>
+            )}
+          </>
         ) : (
           <span className="badge badge-plain !h-[20px] text-[11px]">实施方式 ＋ 怎么线上化</span>
         )}
@@ -726,38 +740,53 @@ function SolutionCard({
           逐个节点写怎么线上化
           <span className="text-[11px] font-normal text-[color:var(--red-deep)]">*</span>
           <span className="text-[11px] font-normal text-[color:var(--ink-3)]">
-            {isLedger ? "每个节点选一处落地（总行 / 分行）、写一句它怎么线上化,并定好结束日" : "每个节点选一处落地（总行 / 分行），并写一句它怎么线上化"}
+            {newFlow
+              ? "每个节点写一句它怎么线上化,并定好结束日;整条流程由分行实施,不用再选总行 / 分行"
+              : isLedger
+                ? "每个节点选一处落地（总行 / 分行）、写一句它怎么线上化,并定好结束日"
+                : "每个节点选一处落地（总行 / 分行），并写一句它怎么线上化"}
           </span>
         </p>
         <div className={cn("mt-1.5 grid gap-1.5", locked && "pointer-events-none select-none")}>
           {rows.map((r) => (
-            <PlanRow key={r.node.key} v={v} projectId={projectId} row={r} canWrite={canWrite} locked={locked} onSaved={onSaved} ledgerMode={ledgerMode} handlers={handlers} me={me} />
+            <PlanRow key={r.node.key} v={v} projectId={projectId} row={r} canWrite={canWrite} locked={locked} onSaved={onSaved} ledgerMode={ledgerMode} newFlow={newFlow} handlers={handlers} me={me} />
           ))}
         </div>
         <p className="mt-2 flex items-start gap-2 rounded-2xl bg-white/55 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[color:var(--ink-2)] shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.65),inset_0_0_0_0.5px_rgba(0,0,0,0.04)]">
           <span className="shrink-0 text-[color:var(--amber)]">ⓘ</span>
           <span>
-            选「分行实施」的节点,流程将<b className="text-[color:var(--amber-deep)]">必须移交 CTO</b> 逐节点分析。
-            {isLedger && (
+            {newFlow ? (
               <>
-                ，评估后由 CTO 排期开发。
+                整条流程由<b className="text-[color:var(--amber-deep)]">分行实施</b>,提交后<b className="text-[color:var(--amber-deep)]">必走 CTO 评估</b>,通过即进入节点台账(全部节点在「分行」一组);
+                核实时标的分行自定义节点只做标记,不进台账。
                 <br />
-                原因分析里<b className="text-[color:var(--amber-deep)]">交给 BH 接管</b>的节点,怎么线上化、总行 / 分行、结束日都由那位 BH 填,推进阶段也由 TA 负责,你只看不动;要改先在原因分析里收回。
-                没接管的总行节点可以指定一位负责人 BH,不指定就由你兼管。
+                原因分析里<b className="text-[color:var(--amber-deep)]">交给 BH 接管</b>的节点,怎么线上化与结束日都由那位 BH 填,推进阶段也由 TA 负责,你只看不动;要改先在原因分析里收回。
               </>
-            )}
-            {demand.locked && demand.branch + demand.interop > 0 && (
+            ) : (
               <>
-                <br />
-                <span className="text-[color:var(--amber-deep)]">
-                  {[
-                    demand.branch > 0 && `${demand.branch} 个节点分行实施`,
-                    demand.interop > 0 && `${demand.interop} 处系统不互通`,
-                  ]
-                    .filter(Boolean)
-                    .join(" ＋ ")}
-                  ——提交后将移交 CTO 逐节点分析。
-                </span>
+                选「分行实施」的节点,流程将<b className="text-[color:var(--amber-deep)]">必须移交 CTO</b> 逐节点分析。
+                {isLedger && (
+                  <>
+                    ，评估后由 CTO 排期开发。
+                    <br />
+                    原因分析里<b className="text-[color:var(--amber-deep)]">交给 BH 接管</b>的节点,怎么线上化、总行 / 分行、结束日都由那位 BH 填,推进阶段也由 TA 负责,你只看不动;要改先在原因分析里收回。
+                    没接管的总行节点可以指定一位负责人 BH,不指定就由你兼管。
+                  </>
+                )}
+                {demand.locked && demand.branch + demand.interop > 0 && (
+                  <>
+                    <br />
+                    <span className="text-[color:var(--amber-deep)]">
+                      {[
+                        demand.branch > 0 && `${demand.branch} 个节点分行实施`,
+                        demand.interop > 0 && `${demand.interop} 处系统不互通`,
+                      ]
+                        .filter(Boolean)
+                        .join(" ＋ ")}
+                      ——提交后将移交 CTO 逐节点分析。
+                    </span>
+                  </>
+                )}
               </>
             )}
           </span>
@@ -789,6 +818,7 @@ function PlanRow({
   locked,
   onSaved,
   ledgerMode,
+  newFlow,
   handlers,
   me,
 }: {
@@ -801,6 +831,8 @@ function PlanRow({
   locked?: boolean;
   onSaved: () => Promise<void>;
   ledgerMode?: boolean;
+  /** 新流程(科技经办线):不选总行 / 分行(整条分行实施),也不选负责人 */
+  newFlow?: boolean;
   handlers: ProjectView["members"];
   me: SessionUser;
 }) {
@@ -838,7 +870,7 @@ function PlanRow({
       className={cn(
         // gap-1.5(不是原因行的 gap-2):1280 视口下本栏只有 ~580px,加上 360px 右栏后一行放不下就要换行
         "flex flex-wrap items-center gap-1.5 rounded-xl px-2 py-1.5",
-        impl === "branch"
+        impl === "branch" || newFlow
           ? "bg-[color:var(--amber-soft)] shadow-[inset_0_0_0_0.5px_rgba(255,149,0,0.3)]"
           : "bg-white/45",
       )}
@@ -864,14 +896,17 @@ function PlanRow({
           <p className="mt-1 truncate px-1 text-[11px] leading-relaxed text-[color:var(--red-deep)]">{dueMissingRow ? "还没定结束日" : "还没写"}</p>
         )}
       </div>
-      <div className="seg seg-mini ml-auto shrink-0" role="group" aria-label={`「${row.node.name}」的实施方式`}>
-        <button type="button" disabled={busy || locked} className={cn("!px-2 !text-[12px]", impl === "hq" && "on")} onClick={() => void setImpl("hq")}>
-          总行实施
-        </button>
-        <button type="button" disabled={busy || locked} className={cn("!px-2 !text-[12px]", impl === "branch" && "on")} onClick={() => void setImpl("branch")}>
-          分行实施
-        </button>
-      </div>
+      {/* 新流程不再选总行 / 分行(整条由分行实施,卡头已写明):输入框拿回全部宽度,1280 一行放得下 */}
+      {!newFlow && (
+        <div className="seg seg-mini ml-auto shrink-0" role="group" aria-label={`「${row.node.name}」的实施方式`}>
+          <button type="button" disabled={busy || locked} className={cn("!px-2 !text-[12px]", impl === "hq" && "on")} onClick={() => void setImpl("hq")}>
+            总行实施
+          </button>
+          <button type="button" disabled={busy || locked} className={cn("!px-2 !text-[12px]", impl === "branch" && "on")} onClick={() => void setImpl("branch")}>
+            分行实施
+          </button>
+        </div>
+      )}
       {ledgerMode && (
         <>
           <label className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-[color:var(--ink-2)]">
@@ -889,6 +924,11 @@ function PlanRow({
           {takenOver ? (
             <span className="shrink-0 text-[11.5px] text-[color:var(--ink-2)]" title="交给 BH 接管的节点，推进由 TA 负责">
               由 {planRow?.assigneeName || "接管人"} 推进
+            </span>
+          ) : newFlow ? (
+            // 新流程:全是分行节点,开发与测试由 CTO 排期
+            <span className="shrink-0 text-[11.5px] text-[color:var(--amber-deep)]" title="分行节点由 CTO 排期开发;移交测试后由负责人推进">
+              CTO 排期
             </span>
           ) : impl === "hq" ? (
             <label className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-[color:var(--ink-2)]">
@@ -921,15 +961,23 @@ function PlanRow({
 }
 
 /** 技术支持:有不互通或分行实施时锁定移交;否则两个单选,选「需要」时给 CTO 留话。
- *  存量模式是四问之一(序号④);台账模式的两步之外,不编号。 */
-function SupportCard({ v, demand, ledgerMode }: { v: IntakeView; demand: ReturnType<typeof ctoDemand>; ledgerMode?: boolean }) {
+ *  存量模式是四问之一(序号④);台账模式的两步之外,不编号。
+ *  新流程(科技经办线)固定移交:整条分行实施,提交后必走 CTO 评估。 */
+function SupportCard({ v, demand, ledgerMode, newFlow }: { v: IntakeView; demand: ReturnType<typeof ctoDemand>; ledgerMode?: boolean; newFlow?: boolean }) {
   return (
     <section className="glass-card p-5">
       <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-neutral-900">
         {!ledgerMode && <span className="grid size-[22px] place-items-center rounded-full bg-[color:var(--tint-soft)] text-[13px] font-bold text-[color:var(--tint-deep)]">④</span>}
         技术支持
       </h2>
-      {demand.locked ? (
+      {newFlow ? (
+        <div className="mt-3 rounded-[20px] bg-[linear-gradient(180deg,rgba(255,246,230,0.6),rgba(255,255,255,0.45))] p-3.5 shadow-[inset_0_0_0_0.5px_rgba(255,149,0,0.25)]">
+          <b className="text-[14px] font-semibold text-[color:var(--amber-deep)]">提交后必走 CTO 评估</b>
+          <p className="mt-1 text-xs leading-relaxed text-[color:var(--ink-2)]">
+            核实时整条流程定了分行实施,固定移交 CTO 逐节点分析,不可取消;评估通过即进入推进中(节点台账,全部在「分行」一组),没有 PMO 终审。给 CTO 的话在提交时填写(选填)。
+          </p>
+        </div>
+      ) : demand.locked ? (
         <div className="mt-3 rounded-[20px] bg-[linear-gradient(180deg,rgba(255,246,230,0.6),rgba(255,255,255,0.45))] p-3.5 shadow-[inset_0_0_0_0.5px_rgba(255,149,0,0.25)]">
           <b className="text-[14px] font-semibold text-[color:var(--amber-deep)]">
             必须移交 CTO 分析（系统不互通 ×{demand.interop} · 分行实施 ×{demand.branch}）
@@ -957,6 +1005,7 @@ function IntakeReadonly({
   projectId,
   onSaved,
   ledgerMode,
+  newFlow,
   locked,
 }: {
   v: IntakeView;
@@ -966,6 +1015,8 @@ function IntakeReadonly({
   projectId: string;
   onSaved: () => Promise<void>;
   ledgerMode?: boolean;
+  /** 新流程(科技经办线):实施方案不选总行 / 分行与负责人 */
+  newFlow?: boolean;
   /** 台账模式:原因没写齐时实施方案整卡锁定(与服务端拒收实施方案字段对齐) */
   locked?: boolean;
 }) {
@@ -1002,7 +1053,11 @@ function IntakeReadonly({
         <section className="glass-card p-5">
           <h2 className="text-[15px] font-semibold text-neutral-900">{ledgerMode ? "交给你接管的节点" : "交给你分析的原因"}</h2>
           <p className="mt-1 text-xs leading-relaxed text-[color:var(--ink-2)]">
-            {ledgerMode ? "这些节点交给你接管:原因、怎么线上化、总行 / 分行实施、结束日都由你填,推进阶段也由你负责;提交由 PM 负责。" : "这些节点的原因交给你写;方案、完整性与提交由 PM 负责。"}
+            {newFlow
+              ? "这些节点交给你接管:原因、怎么线上化与结束日都由你填(整条流程由分行实施,不用选);推进阶段也由你负责;提交由 PM 负责。"
+              : ledgerMode
+                ? "这些节点交给你接管:原因、怎么线上化、总行 / 分行实施、结束日都由你填,推进阶段也由你负责;提交由 PM 负责。"
+                : "这些节点的原因交给你写;方案、完整性与提交由 PM 负责。"}
           </p>
           <div className="mt-2.5 grid gap-1.5">
             {mine.map((r) => (
@@ -1018,7 +1073,7 @@ function IntakeReadonly({
               {locked && <p className="mt-1 text-xs leading-relaxed text-[color:var(--amber-deep)]">全部节点(含别人接管的)的原因都写完后,才能录入实施方案。</p>}
               <div className={cn("mt-2.5 grid gap-1.5", locked && "pointer-events-none select-none opacity-70")}>
                 {mine.map((r) => (
-                  <PlanRow key={r.node.key} v={v} projectId={projectId} row={{ node: r.node, cats: r.cats }} canWrite={false} locked={locked} onSaved={onSaved} ledgerMode handlers={[]} me={me} />
+                  <PlanRow key={r.node.key} v={v} projectId={projectId} row={{ node: r.node, cats: r.cats }} canWrite={false} locked={locked} onSaved={onSaved} ledgerMode newFlow={newFlow} handlers={[]} me={me} />
                 ))}
               </div>
             </>
@@ -1170,12 +1225,14 @@ function LegacyHistory({ v }: { v: IntakeView }) {
   );
 }
 
-/** 提交承接方案:走关卡引擎的评审接口;台账模式跳过 CTO 时服务端不起评审,直接进入推进中(没有 PMO 终审) */
+/** 提交承接方案:走关卡引擎的评审接口;台账模式跳过 CTO 时服务端不起评审,直接进入推进中(没有 PMO 终审)。
+ *  新流程(科技经办线)固定移交 CTO:整条分行实施,提交后必走评估,通过即进入推进中。 */
 function SubmitDialog({
   v,
   demand,
   projectId,
   ledgerMode,
+  newFlow,
   onClose,
   onSaved,
 }: {
@@ -1183,6 +1240,7 @@ function SubmitDialog({
   demand: ReturnType<typeof ctoDemand>;
   projectId: string;
   ledgerMode?: boolean;
+  newFlow?: boolean;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
@@ -1201,43 +1259,53 @@ function SubmitDialog({
     if (!ok) return;
     toast.success(
       skipped
-        ? ledgerMode
-          ? "已提交分析定责，进入推进中"
-          : "已提交承接方案，等待 PMO 终审"
-        : ledgerMode
-          ? "已提交分析定责，移交 CTO 评估"
-          : "已提交承接方案，移交 CTO 分析",
+        ? newFlow
+          ? "已提交初步分析，进入推进中"
+          : ledgerMode
+            ? "已提交分析定责，进入推进中"
+            : "已提交承接方案，等待 PMO 终审"
+        : newFlow
+          ? "已提交初步分析，移交 CTO 评估"
+          : ledgerMode
+            ? "已提交分析定责，移交 CTO 评估"
+            : "已提交承接方案，移交 CTO 分析",
       {
         description: skipped
-          ? ledgerMode
-            ? "没有需要 CTO 逐节点分析的地方,项目已进入推进中,在「节点台账」按节点推进"
-            : "没有需要 CTO 逐节点分析的地方,PMO 终审通过后进入下一阶段"
-          : ledgerMode
-            ? "CTO 逐节点评估通过后即进入推进中,在「节点台账」按节点推进"
-            : "结论交回后由 PM 跟进实施上线;终审通过才进入下一阶段",
+          ? newFlow
+            ? "项目已进入推进中,在「节点台账」按节点推进"
+            : ledgerMode
+              ? "没有需要 CTO 逐节点分析的地方,项目已进入推进中,在「节点台账」按节点推进"
+              : "没有需要 CTO 逐节点分析的地方,PMO 终审通过后进入下一阶段"
+          : newFlow
+            ? "CTO 逐节点评估通过后即进入推进中,节点台账全部在「分行」一组"
+            : ledgerMode
+              ? "CTO 逐节点评估通过后即进入推进中,在「节点台账」按节点推进"
+              : "结论交回后由 PM 跟进实施上线;终审通过才进入下一阶段",
       },
     );
     onClose();
   };
-  const locked = demand.locked;
+  const locked = demand.locked || !!newFlow;
   return (
     <Dialog onClose={onClose} labelledBy="submit-title">
       <DialogHeader
         id="submit-title"
         tone={locked ? "indigo" : "default"}
-        title={ledgerMode ? "提交分析定责" : "提交承接方案"}
+        title={newFlow ? "提交初步分析" : ledgerMode ? "提交分析定责" : "提交承接方案"}
         subtitle={
-          locked
-            ? ledgerMode
-              ? "存在系统不互通或分行实施的节点,提交后必须移交 CTO 逐节点分析;评估通过即进入推进中。"
-              : "存在系统不互通或分行实施的节点,提交后必须移交 CTO 逐节点分析;结论交回并由 PMO 终审通过后才进入下一阶段。"
-            : wantCto
+          newFlow
+            ? "整条流程按分行实施;提交后必走 CTO 逐节点评估,通过即进入推进中(没有 PMO 终审)。"
+            : locked
               ? ledgerMode
-                ? "提交后 CTO 会评估整个方案;评估通过即进入推进中。"
-                : "提交后 CTO 会评估整个方案(没有逐节点对象时不逐项);终审仍由 PMO 把关。"
-              : ledgerMode
-                ? "提交后直接进入推进中,不经过 CTO 评估;每个问题节点在「节点台账」里推进。"
-                : "提交后直接等 PMO 终审,不经过 CTO 评估;终审通过后进入下一阶段。"
+                ? "存在系统不互通或分行实施的节点,提交后必须移交 CTO 逐节点分析;评估通过即进入推进中。"
+                : "存在系统不互通或分行实施的节点,提交后必须移交 CTO 逐节点分析;结论交回并由 PMO 终审通过后才进入下一阶段。"
+              : wantCto
+                ? ledgerMode
+                  ? "提交后 CTO 会评估整个方案;评估通过即进入推进中。"
+                  : "提交后 CTO 会评估整个方案(没有逐节点对象时不逐项);终审仍由 PMO 把关。"
+                : ledgerMode
+                  ? "提交后直接进入推进中,不经过 CTO 评估;每个问题节点在「节点台账」里推进。"
+                  : "提交后直接等 PMO 终审,不经过 CTO 评估;终审通过后进入下一阶段。"
         }
         onClose={onClose}
       />

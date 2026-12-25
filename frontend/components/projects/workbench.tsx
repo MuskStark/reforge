@@ -24,8 +24,10 @@ import { inIntakeStage, intakeHref, isIntakeReview } from "@/lib/intake";
 import { isAttentionProject, unitHref } from "@/lib/progress";
 import { ledgerConfirming, ledgerHref, ledgerOf, ledgerSummaryLine, type LedgerTodoRow } from "@/lib/ledger-view";
 import { LedgerGradeChip, ReasonText, StateDot } from "@/components/projects/progress-bits";
+import { Rise } from "@/lib/motion";
+import { fetchMotion } from "@/components/projects/intake-action";
 import { authFetch, type SessionUser } from "@/lib/auth";
-import type { FlowProcess, LedgerView, MyProgressGroup, PendingReview, ProgressUnit, ProjectView, UserDir, WorkItem } from "@/lib/types";
+import type { FlowProcess, LedgerView, MotionView, MyProgressGroup, PendingReview, ProgressUnit, ProjectView, UserDir, WorkItem } from "@/lib/types";
 import { HEALTH_LABEL, ITEM_STATUS_LABEL, MODE_LABEL, PRIORITY_LABEL, PROGRESS_LABEL, STATUS_LABEL, dueInfo, fmtDate, isPastDay, mdDate, priorityClass, progressChipClass, statusClass } from "@/lib/labels";
 import { cn } from "@/lib/utils";
 
@@ -89,6 +91,8 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
   const [editing, setEditing] = useState<FlowProcess | null>(null);
   /** 我参与(负责 / 代管 / 成员)的台账项目的台账视图:节点行只有台账里有 */
   const [ledgerViews, setLedgerViews] = useState<Record<string, LedgerView>>({});
+  /** 优化线项目的动议视图(逐项目拉,上限 12 条):行文案按「没登记 / 已登记」分岔 */
+  const [motionViews, setMotionViews] = useState<Record<string, MotionView>>({});
 
   const isAdmin = me.role === "admin";
   const isPM = me.jobRole === "pm";
@@ -147,6 +151,30 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
   }, [projects, me.id]);
 
   const model = useMemo(() => (projects ? computeWorkbench(me, projects, reviews, tasks) : null), [me, projects, reviews, tasks]);
+
+  // 优化线项目(在我手上、还没交 PMO 确认)的动议视图:逐项目拉取,算「去登记 / 去上报」的行文案
+  useEffect(() => {
+    if (!projects) return;
+    const targets = projects
+      .filter((p) => p.status === "active" && p.intake?.phase === "motion" && p.completionStatus !== "pending" && iAmPM(me.id, p))
+      .slice(0, 12);
+    if (targets.length === 0) {
+      setMotionViews({});
+      return;
+    }
+    let live = true;
+    Promise.all(targets.map((t) => fetchMotion(t.id).catch(() => null))).then((views) => {
+      if (!live) return;
+      const next: Record<string, MotionView> = {};
+      targets.forEach((t, i) => {
+        if (views[i]) next[t.id] = views[i] as MotionView;
+      });
+      setMotionViews(next);
+    });
+    return () => {
+      live = false;
+    };
+  }, [projects, me.id]);
 
   /** 台账的节点行:等我确认的(PM 一方)与等我推进的(负责人是我 / PM 兼管 / CTO 岗位) */
   const ledgerRows = useMemo(() => {
@@ -223,8 +251,12 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
   const showRisk = model.oversee || isPM || model.manages;
   const projectOf = (id: string) => projects?.find((p) => p.id === id);
   const stageOf = (p?: ProjectView) => p?.stages[p.currentStage - 1];
-  /** 需要关注里的一句话:台账项目用节点自动汇总(不是阶段口径的原因) */
+  /** 需要关注里的一句话:台账项目用节点自动汇总(不是阶段口径的原因);新流程两个环节用环节自己的话 */
   const whyText = (p: ProjectView) => {
+    const ph = p.intake?.phase;
+    if (ph === "verify") return "流程图等 PM 核实";
+    if (ph === "motion") return "流程优化:提动议 / 上报进度";
+    if (ph === "confirm" && !ledgerOf(p)) return ledgerConfirming(p) ? "动议已完成 · 等 PMO 最终确认" : "流程优化中";
     const led = ledgerOf(p);
     if (led) return ledgerSummaryLine(led, ledgerConfirming(p));
     return p.progress && p.progress.state !== "ok" ? p.progress.reason : riskWhy(p) || HEALTH_LABEL[p.health];
@@ -307,6 +339,64 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
       ),
     }),
     group<ProjectView>({
+      key: "verify",
+      icon: Workflow,
+      tone: "amber",
+      title: "待我核实流程",
+      empty: "没有等你核实的流程",
+      items: model.verify,
+      keyOf: (p) => p.id,
+      // PM 一方(代管项目的 BH 同口径):新流程停在「PM 核实流程」
+      applies: isPM || model.manages,
+      render: (p) => (
+        <div className="act-row">
+          <Link href={intakeHref(p)} prefetch={false} className="act-main">
+            <span className="act-title">{p.name}</span>
+            <span className="act-meta">流程图等你核实:标出分行自定义的节点,定走科技经办还是流程优化</span>
+          </Link>
+          <span className="act-tags">
+            <Wait days={daysAgo(p.startedAt || p.updatedAt)} />
+          </span>
+          <Link href={intakeHref(p)} prefetch={false} className="btn-tint">
+            去核实
+          </Link>
+        </div>
+      ),
+    }),
+    group<ProjectView>({
+      key: "motion",
+      icon: Waypoints,
+      tone: "blue",
+      title: "流程优化",
+      empty: "没有等你跟进的流程优化",
+      items: model.motion,
+      keyOf: (p) => p.id,
+      // PM 一方:没登记动议的催登记,登记了的催上报进度(一个流程一行)
+      applies: isPM || model.manages,
+      render: (p) => {
+        const mv = motionViews[p.id]?.motion ?? null;
+        const stale = mv?.stale;
+        return (
+          <div className="act-row">
+            <Link href={intakeHref(p)} prefetch={false} className="act-main">
+              <span className="act-title">{p.name}</span>
+              <span className="act-meta">
+                {mv
+                  ? `动议「${mv.name}」${mv.statusLabel || "进行中"} · 动议进度等你上报${stale ? `,已 ${mv.daysSinceUpdate} 天没上报` : ""}`
+                  : "还没登记动议:去另一个系统提交流程优化动议,回来登记"}
+              </span>
+            </Link>
+            <span className="act-tags">
+              {stale && <span className="act-when warn">已 {mv!.daysSinceUpdate} 天没上报</span>}
+            </span>
+            <Link href={intakeHref(p)} prefetch={false} className="btn-tint">
+              {mv ? "去上报" : "去登记"}
+            </Link>
+          </div>
+        );
+      },
+    }),
+    group<ProjectView>({
       key: "final",
       icon: Stamp,
       tone: "indigo",
@@ -339,23 +429,31 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
       empty: "没有等你最终确认的流程",
       items: model.ledgerConfirm,
       keyOf: (p) => p.id,
-      // PMO 岗位:台账项目全部节点处理完,系统自动提交最终确认(通过 / 退回)
+      // PMO 岗位:台账项目全部节点处理完(系统自动提交)或优化线动议上报完成,等最终确认(通过 / 退回)
       applies: isPMO,
       render: (p) => {
         const led = ledgerOf(p);
+        // 动议线没有 progress.ledger:上报完成那一刻 phase 还是 motion,自动确认后变 confirm
+        const motionDone = !led && !!p.intake && (p.intake.phase === "motion" || p.intake.phase === "confirm");
         return (
           <div className="act-row">
-            <Link href={ledgerHref(p.id)} prefetch={false} className="act-main">
+            <Link href={motionDone ? intakeHref(p) : ledgerHref(p.id)} prefetch={false} className="act-main">
               <span className="act-title">{p.name}</span>
               <span className="act-meta">
-                全部 {led?.total ?? 0} 个节点已处理完，等 PMO 最终确认
-                {p.completionRequestedAt && ` · 系统于 ${fmtDate(p.completionRequestedAt)} 自动提交`}
+                {motionDone ? (
+                  <>动议已上报「已完成」，等 PMO 最终确认；退回则回到「优化中」</>
+                ) : (
+                  <>
+                    全部 {led?.total ?? 0} 个节点已处理完，等 PMO 最终确认
+                    {p.completionRequestedAt && ` · 系统于 ${fmtDate(p.completionRequestedAt)} 自动提交`}
+                  </>
+                )}
               </span>
             </Link>
             <span className="act-tags">
               <span className="badge badge-indigo !h-[20px] !px-2 text-[11px]">最终确认</span>
             </span>
-            <Link href={ledgerHref(p.id)} prefetch={false} className="btn-tint">
+            <Link href={motionDone ? intakeHref(p) : ledgerHref(p.id)} prefetch={false} className="btn-tint">
               去确认
             </Link>
           </div>
@@ -478,8 +576,13 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
           <span className="min-w-0 truncate text-[12px] leading-none text-[color:var(--ink-2)]">
             {(() => {
               const led = ledgerOf(p);
-              if (!led) return `第 ${p.currentStage} 步 · ${stageOf(p)?.name ?? ""}`;
-              return ledgerConfirming(p) ? "待 PMO 最终确认" : `节点台账 · 已解决 ${led.done} / 共 ${led.total}`;
+              if (led) return ledgerConfirming(p) ? "待 PMO 最终确认" : `节点台账 · 已解决 ${led.done} / 共 ${led.total}`;
+              // 新流程的两个环节:核实与流程优化(动议上报完成后 phase 由 motion 变 confirm)
+              if (p.intake?.phase === "verify") return "等 PM 核实流程";
+              if (p.intake?.phase === "motion" || p.intake?.phase === "confirm") {
+                return ledgerConfirming(p) ? "动议已完成 · 等 PMO 最终确认" : "流程优化中";
+              }
+              return `第 ${p.currentStage} 步 · ${stageOf(p)?.name ?? ""}`;
             })()}
           </span>
         </span>
@@ -650,61 +753,68 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
             <>
               {filled
                 .filter((g) => g.key !== "tasks")
-                .map((g) => {
+                .map((g, gi) => {
                   const showAll = Boolean(expanded[g.key]);
                   return (
-                    <section key={g.key} className="glass-card act-card" aria-label={g.title}>
-                      <header className="act-head">
-                        <span className={cn("act-ic", g.tone)}>
-                          <g.icon aria-hidden="true" />
-                        </span>
-                        <h2>{g.title}</h2>
-                        <span className="badge badge-plain !h-[20px] font-data text-[11px]">{g.count}</span>
-                      </header>
-                      {g.draw(showAll)}
-                      {g.count > FOLD && (
-                        <button type="button" className="act-more" aria-expanded={showAll} onClick={() => setExpanded((prev) => ({ ...prev, [g.key]: !showAll }))}>
-                          {showAll ? "收起" : `显示全部 ${g.count} 项`}
-                          <ChevronDown className={cn("h-4 w-4 transition-transform", showAll && "rotate-180")} aria-hidden="true" />
-                        </button>
-                      )}
-                    </section>
+                    <Rise key={g.key} index={gi}>
+                      <section className="glass-card act-card" aria-label={g.title}>
+                        <header className="act-head">
+                          <span className={cn("act-ic", g.tone)}>
+                            <g.icon aria-hidden="true" />
+                          </span>
+                          <h2>{g.title}</h2>
+                          <span className="badge badge-plain !h-[20px] font-data text-[11px]">{g.count}</span>
+                        </header>
+                        {g.draw(showAll)}
+                        {g.count > FOLD && (
+                          <button type="button" className="act-more" aria-expanded={showAll} onClick={() => setExpanded((prev) => ({ ...prev, [g.key]: !showAll }))}>
+                            {showAll ? "收起" : `显示全部 ${g.count} 项`}
+                            <ChevronDown className={cn("h-4 w-4 transition-transform", showAll && "rotate-180")} aria-hidden="true" />
+                          </button>
+                        )}
+                      </section>
+                    </Rise>
                   );
                 })}
 
               {/* 台账上等我推进的流程(有节点归我推进:负责人是我 / PM 兼管 / CTO 岗位)——一个流程一行,进去按要紧程度排好 */}
               {ledgerPushProjects.length > 0 && (
-                <section className="glass-card act-card" aria-label="等我推进的流程">
-                  <header className="act-head">
-                    <span className="act-ic blue">
-                      <Waypoints aria-hidden="true" />
-                    </span>
-                    <h2>等我推进的流程</h2>
-                    <span className="badge badge-plain !h-[20px] font-data text-[11px]">{ledgerPushProjects.length}</span>
-                  </header>
-                  <p className="pm-card-hint">一个流程一行；进去后节点按结束日从要紧到不要紧排好</p>
-                  {ledgerPushProjects.map((g) => ledgerProjectRow(g, "push"))}
-                </section>
+                <Rise index={0}>
+                  <section className="glass-card act-card" aria-label="等我推进的流程">
+                    <header className="act-head">
+                      <span className="act-ic blue">
+                        <Waypoints aria-hidden="true" />
+                      </span>
+                      <h2>等我推进的流程</h2>
+                      <span className="badge badge-plain !h-[20px] font-data text-[11px]">{ledgerPushProjects.length}</span>
+                    </header>
+                    <p className="pm-card-hint">一个流程一行；进去后节点按结束日从要紧到不要紧排好</p>
+                    {ledgerPushProjects.map((g) => ledgerProjectRow(g, "push"))}
+                  </section>
+                </Rise>
               )}
 
               {/* 台账上等我确认的流程(有节点已解决待确认 / 已移交测试)——PM 与代管项目的 BH */}
               {ledgerConfirmProjects.length > 0 && (
-                <section className="glass-card act-card" aria-label="等我确认的流程">
-                  <header className="act-head">
-                    <span className="act-ic indigo">
-                      <IconListCheck aria-hidden="true" />
-                    </span>
-                    <h2>等我确认的流程</h2>
-                    <span className="badge badge-plain !h-[20px] font-data text-[11px]">{ledgerConfirmProjects.length}</span>
-                  </header>
-                  <p className="pm-card-hint">对方说做完了，你确认无误节点才关闭</p>
-                  {ledgerConfirmProjects.map((g) => ledgerProjectRow(g, "confirm"))}
-                </section>
+                <Rise index={1}>
+                  <section className="glass-card act-card" aria-label="等我确认的流程">
+                    <header className="act-head">
+                      <span className="act-ic indigo">
+                        <IconListCheck aria-hidden="true" />
+                      </span>
+                      <h2>等我确认的流程</h2>
+                      <span className="badge badge-plain !h-[20px] font-data text-[11px]">{ledgerConfirmProjects.length}</span>
+                    </header>
+                    <p className="pm-card-hint">对方说做完了，你确认无误节点才关闭</p>
+                    {ledgerConfirmProjects.map((g) => ledgerProjectRow(g, "confirm"))}
+                  </section>
+                </Rise>
               )}
 
               {/* 今天要做的(PM 与代管项目的 BH):已超期 / 还没做 / 没动静 / 在等别人 四组,都顺利的收起 */}
               {(isPM || model.manages) && model.today.total > 0 && (
-                <section className="glass-card act-card" aria-label="今天要做的">
+                <Rise index={2}>
+                  <section className="glass-card act-card" aria-label="今天要做的">
                   <header className="act-head">
                     <span className="act-ic blue">
                       <IconListCheck aria-hidden="true" />
@@ -761,10 +871,12 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
                     </>
                   )}
                 </section>
+                </Rise>
               )}
 
               {/* 别人交给我还没写完的:有内容才成卡;写完的收进折叠条 */}
               {helperOpen.length > 0 && (
+                <Rise index={3}>
                 <section className="glass-card act-card" aria-label="请你帮忙的">
                   <header className="act-head">
                     <span className="act-ic indigo">
@@ -793,6 +905,7 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
                     </>
                   )}
                 </section>
+                </Rise>
               )}
 
               {/* 今天没有要盯的:给 PM 与代管项目的 BH 一句确认,顶掉原来「没有等你推进的项目」的那行 */}
@@ -808,25 +921,27 @@ function WorkbenchBody({ me }: { me: SessionUser }) {
               {/* 我的任务 */}
               {filled
                 .filter((g) => g.key === "tasks")
-                .map((g) => {
+                .map((g, gi) => {
                   const showAll = Boolean(expanded[g.key]);
                   return (
-                    <section key={g.key} className="glass-card act-card" aria-label={g.title}>
-                      <header className="act-head">
-                        <span className={cn("act-ic", g.tone)}>
-                          <g.icon aria-hidden="true" />
-                        </span>
-                        <h2>{g.title}</h2>
-                        <span className="badge badge-plain !h-[20px] font-data text-[11px]">{g.count}</span>
-                      </header>
-                      {g.draw(showAll)}
-                      {g.count > FOLD && (
-                        <button type="button" className="act-more" aria-expanded={showAll} onClick={() => setExpanded((prev) => ({ ...prev, [g.key]: !showAll }))}>
-                          {showAll ? "收起" : `显示全部 ${g.count} 项`}
-                          <ChevronDown className={cn("h-4 w-4 transition-transform", showAll && "rotate-180")} aria-hidden="true" />
-                        </button>
-                      )}
-                    </section>
+                    <Rise key={g.key} index={gi}>
+                      <section className="glass-card act-card" aria-label={g.title}>
+                        <header className="act-head">
+                          <span className={cn("act-ic", g.tone)}>
+                            <g.icon aria-hidden="true" />
+                          </span>
+                          <h2>{g.title}</h2>
+                          <span className="badge badge-plain !h-[20px] font-data text-[11px]">{g.count}</span>
+                        </header>
+                        {g.draw(showAll)}
+                        {g.count > FOLD && (
+                          <button type="button" className="act-more" aria-expanded={showAll} onClick={() => setExpanded((prev) => ({ ...prev, [g.key]: !showAll }))}>
+                            {showAll ? "收起" : `显示全部 ${g.count} 项`}
+                            <ChevronDown className={cn("h-4 w-4 transition-transform", showAll && "rotate-180")} aria-hidden="true" />
+                          </button>
+                        )}
+                      </section>
+                    </Rise>
                   );
                 })}
               {idle.length > 0 && (

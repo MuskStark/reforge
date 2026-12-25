@@ -212,6 +212,11 @@
   color: var(--m-indigo);
   box-shadow: inset 0 0 0 1px rgba(139, 136, 240, 0.4);
 }
+.monitor-dark .mstep-motion {
+  background: rgba(64, 156, 255, 0.13);
+  color: var(--m-blue);
+  box-shadow: inset 0 0 0 1px rgba(64, 156, 255, 0.35);
+}
 
 /* 未开始:空心(文字弱一档) */
 .monitor-dark .mc-idle {

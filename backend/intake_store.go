@@ -744,19 +744,20 @@ func setLeadTx(ctx context.Context, q runner, projectID, userID string) error {
 
 // ---- 视图 ----
 
-// intakeSummaryOf 项目列表里的承接摘要。asIs 是立项时的步骤(没有快照时退回当前流程)
-func intakeSummaryOf(pr *Project, st StageTemplate, cur ProjectStage, hasPM bool, asIs []Step, p *Process) *IntakeSummary {
+// intakeSummaryOf 项目列表里的承接摘要。asIs 是立项时的步骤(没有快照时退回当前流程);
+// newFlow / branch 是这个项目的分支判断现状(批量读出,见 branchOfProjects)。
+func intakeSummaryOf(pr *Project, st StageTemplate, cur ProjectStage, hasPM bool, asIs []Step, p *Process, newFlow bool, branch string) *IntakeSummary {
 	if len(asIs) == 0 && p != nil {
 		asIs = p.Steps
 	}
 	d := Diagnose(asIs)
-	phase := intakePhase(pr, cur, hasPM)
+	phase := intakePhase(pr, cur, hasPM, newFlow, branch)
 	return &IntakeSummary{
 		Phase: phase, Seq: st.Seq,
 		TriageDone:   pr.TriageDoneAt != nil,
 		FinalPending: pr.FinalStatus == FinalPending,
 		Offline:      len(d.Offline), Interop: len(d.Interop), Mobile: len(d.Mobile),
-		Legacy: intakeLegacy(pr, phase),
+		Legacy: intakeLegacy(pr, phase), NewFlow: newFlow,
 	}
 }
 
@@ -799,11 +800,11 @@ func intakePoolSum(items []intakePoolItem) *IntakeOverview {
 		if n := len(d.Mobile); n > 0 {
 			out.Mobile, out.MobileAffected = out.Mobile+n, out.MobileAffected+1
 		}
-		// 积压只算在途项目
+		// 积压只算在途项目(全池诊断只区分待初析 / 待指派与存量终审;新流程的核实 / 优化两段不进这两格)
 		if it.Pr.Status != ProjActive {
 			continue
 		}
-		switch intakePhase(it.Pr, it.Stage, it.HasPM) {
+		switch intakePhase(it.Pr, it.Stage, it.HasPM, false, "") {
 		case PhaseTriage, PhaseAssign:
 			out.Triage++
 		case PhaseFinal:
@@ -880,7 +881,12 @@ func (s *postgresStore) intakePool(ctx context.Context) (*IntakeOverview, error)
 // 台账模式(ledger=true,2026-12-16 原因分析先行)两条收紧:系统不互通的节点**也要写原因**
 // (与线下 / 移动端同一句式;CTO 的逐节点衔接结论照旧保留)+ 每个问题节点都要有结束日
 // (它就是节点的截止时间,推进阶段的分级与提醒都按它算),缺一个不能提交。
-func intakeMissing(d Diagnosis, row intakeRow, plans map[string]NodePlan, valueOK, complexityOK bool, ledger bool) []string {
+// 新流程分支(2026-12-25):custom 与台账同一份缺项(实施方式已强制分行,不再另查);
+// motion 不校验缺项——三类节点只读展示,原因 / 方案 / 结束日都不填。
+func intakeMissing(d Diagnosis, row intakeRow, plans map[string]NodePlan, valueOK, complexityOK bool, ledger bool, branch string) []string {
+	if branch == BranchMotion {
+		return []string{}
+	}
 	out := []string{}
 	switch row.Completeness {
 	case Complete:
@@ -937,7 +943,7 @@ func ledgerReasonsLeft(d Diagnosis, plans map[string]NodePlan) int {
 }
 
 // intakeMissingTx 在事务里读出承接方案并判断还差什么;asIs 是立项时的步骤。
-// 台账模式额外要求不互通节点的原因与每个问题节点的结束日。
+// 台账模式额外要求不互通节点的原因与每个问题节点的结束日;新流程的分支由调用方传入。
 func intakeMissingTx(ctx context.Context, q runner, pr *Project, asIs []Step) ([]string, error) {
 	row, err := loadIntakeRowTx(ctx, q, pr.ID)
 	if err != nil {
@@ -947,7 +953,11 @@ func intakeMissingTx(ctx context.Context, q runner, pr *Project, asIs []Step) ([
 	if err != nil {
 		return nil, err
 	}
-	return intakeMissing(Diagnose(asIs), row, plans, validLevel(pr.Value), validLevel(pr.Complexity), pr.ledger()), nil
+	branch, err := projectBranchTx(ctx, q, pr)
+	if err != nil {
+		return nil, err
+	}
+	return intakeMissing(Diagnose(asIs), row, plans, validLevel(pr.Value), validLevel(pr.Complexity), pr.ledger(), branch), nil
 }
 
 // leadPmOf 主负责 PM 的 ID 与显示名:显式指定的仍在 PM 名单里就用它;否则取最早到岗的 PM
@@ -989,7 +999,13 @@ func userNames(users []*User) map[string]string {
 func buildIntakeView(ctx context.Context, q runner, pr *Project, st StageTemplate, cur ProjectStage, hasPM bool,
 	p *Process, asIs []Step, a *actor, c caps, names map[string]string) (*IntakeView, error) {
 	base := Diagnose(asIs)
-	phase := intakePhase(pr, cur, hasPM)
+	// 分支判断现状:有 branch_decided 事件就是新流程;value 为空 = 还没判断(立项 / 存量切换标记)
+	exists, branchVal, err := branchStateTx(ctx, q, pr)
+	if err != nil {
+		return nil, err
+	}
+	newFlow := pr.ledger() && exists
+	phase := intakePhase(pr, cur, hasPM, newFlow, branchVal)
 	mode, role := pr.reviewRulesAt(st.Seq)
 	v := &IntakeView{
 		Phase: phase, Seq: st.Seq, Legacy: intakeLegacy(pr, phase), StageName: st.Name, Gate: st.Gate,
@@ -1001,7 +1017,12 @@ func buildIntakeView(ctx context.Context, q runner, pr *Project, st StageTemplat
 		Lines:        []LineView{}, Points: []*IntakePoint{}, Analyses: []NodeAnalysis{}, Finals: []*IntakeFinal{}, Missing: []string{},
 		CtoSupport: parseSupport(pr.CtoSupport),
 		OwnLines:   []string{},
+		NewFlow:    newFlow,
+		Branch:     branchInfo{Decided: branchVal != "", CustomNodes: []branchCustomNode{}},
 		Can:        map[string]bool{},
+	}
+	if branchVal != "" {
+		v.Branch.Value = &branchVal
 	}
 	if p != nil {
 		v.Current = Diagnose(p.Steps)
@@ -1098,17 +1119,32 @@ func buildIntakeView(ctx context.Context, q runner, pr *Project, st StageTemplat
 	if v.Finals, err = loadFinalsTx(ctx, q, pr.ID); err != nil {
 		return nil, err
 	}
-	v.Missing = intakeMissing(base, row, merged, validLevel(pr.Value), validLevel(pr.Complexity), pr.ledger())
+	v.Missing = intakeMissing(base, row, merged, validLevel(pr.Value), validLevel(pr.Complexity), pr.ledger(), branchVal)
 	// 台账模式:原因分析先行——给出当前步与原因缺口(全部类别,含不互通;不互通的衔接结论照旧归 CTO)。
-	// 原因从全齐变回不齐时,已写的实施方案保留,只是不能再改(写入口在 handleIntakeSolution 拦)
+	// 原因从全齐变回不齐时,已写的实施方案保留,只是不能再改(写入口在 handleIntakeSolution 拦)。
+	// 新流程的优化线(motion)三类节点只读展示、不写原因 / 方案,这里按「没有缺口」呈现,避免误导
 	if pr.ledger() {
-		v.ReasonsLeft = ledgerReasonsLeft(base, merged)
-		v.ReasonsComplete = v.ReasonsLeft == 0
-		if v.ReasonsComplete {
-			v.AnalysisStep = "plan"
+		if branchVal == BranchMotion {
+			v.ReasonsLeft, v.ReasonsComplete, v.AnalysisStep = 0, true, "plan"
 		} else {
-			v.AnalysisStep = "reason"
+			v.ReasonsLeft = ledgerReasonsLeft(base, merged)
+			v.ReasonsComplete = v.ReasonsLeft == 0
+			if v.ReasonsComplete {
+				v.AnalysisStep = "plan"
+			} else {
+				v.AnalysisStep = "reason"
+			}
 		}
+	}
+	// 分行自定义节点的标记(新流程 PM 核实时标;老流程恒为空)。canDecide 与提交判断接口同一道门:
+	// PM 一方 / PMO 岗位 / 管理员,项目在进行中且还停在分析(阶段进行中),没判断过
+	if newFlow {
+		if v.Branch.CustomNodes, err = loadCustomNodesTx(ctx, q, pr.ID); err != nil {
+			return nil, err
+		}
+		fillCustomNodeNames(v.Branch.CustomNodes, asIs)
+		v.Branch.CanDecide = phase == PhaseVerify && mayDecideBranch(c) &&
+			pr.Status == ProjActive && pr.CompletionStatus == "" && cur.Status == StageInProgress
 	}
 
 	live := pr.Status == ProjActive

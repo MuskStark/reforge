@@ -23,6 +23,7 @@ func newMux(st *postgresStore) http.Handler {
 	registerChannelRoutes(mux, st)
 	registerIntakeRoutes(mux, st)
 	registerLedgerRoutes(mux, st)
+	registerBranchRoutes(mux, st)
 	registerProgressRoutes(mux, st)
 	registerDraftRoutes(mux, st)
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {

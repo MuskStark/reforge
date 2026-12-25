@@ -495,6 +495,16 @@ func createProjectTx(ctx context.Context, tx *sql.Tx, p *Process, a *actor, l *l
 	}); err != nil {
 		return "", err
 	}
+	// 新流程项目(2026-12-25)从立项起就带上 branch_decided 切换标记(branch 为空 = 还没判断):
+	// PM 到岗核实流程图后提交真正的判断(custom / motion),见 branch.go。老流程项目没有这个事件
+	if ledgerMode(tpl) {
+		if err := addEventTx(ctx, tx, id, "project", "", a, eventBranchDecided, map[string]any{
+			"branch": "", "initial": true,
+			"note": "新流程项目：待项目经理核实流程图并提交分支判断",
+		}); err != nil {
+			return "", err
+		}
+	}
 	if l != nil && l.PMUserID != "" {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO project_members (project_id, user_id, role, added_by, created_at)
 			VALUES ($1, $2, 'pm', $3, now()) ON CONFLICT DO NOTHING`, id, l.PMUserID, byID); err != nil {
@@ -806,7 +816,8 @@ type projectBundle struct {
 	members   map[string][]MemberView
 	reviews   map[string]*GateReview
 	stats     map[string]*ItemStats
-	confirmed map[string]bool // 已确认过流程图的项目(事件 chart_confirmed)
+	confirmed map[string]bool   // 已确认过流程图的项目(事件 chart_confirmed;老流程的锁点)
+	branch    map[string]string // 分支判断取值(custom / motion / ""=未判断;键不存在 = 老流程,见 branch.go)
 }
 
 func nullTimePtr(ns sql.NullTime) *time.Time {
@@ -828,6 +839,7 @@ func loadBundle(ctx context.Context, q runner, ids []string) (*projectBundle, er
 		reviews:   map[string]*GateReview{},
 		stats:     map[string]*ItemStats{},
 		confirmed: map[string]bool{},
+		branch:    map[string]string{},
 	}
 	if len(ids) == 0 {
 		return b, nil
@@ -842,6 +854,11 @@ func loadBundle(ctx context.Context, q runner, ids []string) (*projectBundle, er
 		return nil, err
 	}
 	b.confirmed = confirmed
+	branch, err := branchOfProjects(ctx, q, ids)
+	if err != nil {
+		return nil, err
+	}
+	b.branch = branch
 
 	// 传入的是项目 ID;流程定义要按其 process_id 去取
 	rows, err := q.QueryContext(ctx, `SELECT process_id FROM projects WHERE id = ANY($1)`, ids)
@@ -1131,9 +1148,12 @@ func (b *projectBundle) view(pr *Project, users []*User, c caps) *ProjectView {
 			}
 		}
 	}
-	// 需求承接摘要:第一个阶段是承接阶段的项目才有
+	// 需求承接摘要:第一个阶段是承接阶段的项目才有(新流程项目按分支细分环节,见 intake.go)。
+	// 新流程 = 台账模式且写过 branch_decided 事件(立项切换标记也算,键存在即新流程)
+	_, isBranch := b.branch[pr.ID]
+	newFlow := pr.ledger() && isBranch
 	if st, ok := pr.intakeStage(); ok {
-		v.Intake = intakeSummaryOf(pr, st, stages[st.Seq], v.HasPM, b.asis[pr.ID], p)
+		v.Intake = intakeSummaryOf(pr, st, stages[st.Seq], v.HasPM, b.asis[pr.ID], p, newFlow, b.branch[pr.ID])
 	}
 	v.Review = b.reviews[pr.ID]
 	if v.Review != nil {
@@ -1149,12 +1169,24 @@ func (b *projectBundle) view(pr *Project, users []*User, c caps) *ProjectView {
 	}
 	v.PendingOn = pendingOnOf(pr.template(), pr, stages[pr.CurrentStage], v.HasPM)
 	v.Can = c.flags()
-	// 流程图确认(见 chart_confirm.go):非台账项目不走这一步
-	v.ChartConfirmed = !pr.ledger() || b.confirmed[pr.ID]
-	v.Can["confirmChart"] = pr.ledger() && !v.ChartConfirmed && pr.Status == ProjActive && mayConfirmChart(c)
-	// 确认之后流程图锁定,改图入口随之关掉(服务端在 PUT 流程定义处另有一道检查)
-	if v.ChartConfirmed && pr.ledger() {
-		v.Can["editFlow"] = false
+	// 流程图确认(见 chart_confirm.go):非台账项目恒为已确认。台账项目分两路:
+	// 新流程的锁点是「提交分支判断」——判断之前对前端表现为 false(写不了原因),判断后为 true,
+	// 没有单独的确认按钮;老流程照旧走「确认流程图」那一步
+	if !pr.ledger() {
+		v.ChartConfirmed = true
+	} else if val, isNew := b.branch[pr.ID]; isNew {
+		v.NewFlow = true
+		v.ChartConfirmed = val != ""
+		v.Can["confirmChart"] = false // 新流程没有单独的确认按钮:判断取代确认(见 branch.go)
+		if v.ChartConfirmed {
+			v.Can["editFlow"] = false
+		}
+	} else {
+		v.ChartConfirmed = b.confirmed[pr.ID]
+		v.Can["confirmChart"] = !v.ChartConfirmed && pr.Status == ProjActive && mayConfirmChart(c)
+		if v.ChartConfirmed {
+			v.Can["editFlow"] = false
+		}
 	}
 	return v
 }

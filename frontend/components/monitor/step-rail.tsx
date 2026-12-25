@@ -12,6 +12,8 @@ import { LEDGER_STEPS, type LedgerNodeStateCountData, type LedgerStepCountData }
 const STEP_COLOR: Record<string, string> = {
   triage: "var(--m-ink-3)",
   assign: "var(--m-ink-3)",
+  verify: "var(--m-ink-2)",
+  motion: "var(--m-blue)",
   advance: "var(--m-ink-2)",
   assess: "var(--m-indigo)",
   running: "var(--m-cyan)",

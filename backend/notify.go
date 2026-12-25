@@ -135,6 +135,7 @@ func runScheduledJobs(ctx context.Context, st *postgresStore) error {
 		{"没动静", scanStalledProjects},
 		{"协助请求", scanSupportAging},
 		{"节点台账分级", scanLedgerNodes},
+		{"动议进度", scanMotionStale},
 	} {
 		if err := job.run(ctx, st); err != nil {
 			return fmt.Errorf("%s: %w", job.name, err)

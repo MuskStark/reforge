@@ -26,6 +26,7 @@
  */
 
 import { useEffect, useMemo, useRef, type RefObject } from "react";
+import { motion } from "motion/react";
 import {
   Background,
   BaseEdge,
@@ -50,6 +51,7 @@ import {
   type OverallMode,
 } from "@/lib/step-checks";
 import { CountersignModeBadge } from "@/components/countersign-mode-badge";
+import { useScaleFade } from "@/lib/motion";
 import { isDecision, type FlowStep } from "@/lib/types";
 
 export interface ChartSource {
@@ -151,6 +153,17 @@ function ModeBadges({
   );
 }
 
+/** 「分行自定义」角标(PM 核实流程时标出的节点;与选中态互斥显示)。
+ *  标上时 scaleFade 一次(0.98→1 + 透明度),取消即卸载,不循环 */
+function MarkedBadge() {
+  const scaleFade = useScaleFade();
+  return (
+    <motion.span {...scaleFade} className="absolute -top-[9px] left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#e8890c] px-2.5 py-[3px] text-[10px] font-bold text-white shadow-md">
+      分行自定义
+    </motion.span>
+  );
+}
+
 /** 普通步骤节点:白玻璃 + 语义色描边 + 可选「等待会签」门控徽章 */
 function StepNode({ data }: NodeProps) {
   const d = data as {
@@ -161,6 +174,8 @@ function StepNode({ data }: NodeProps) {
     tail?: string;
     gate?: string;
     selected?: boolean;
+    /** PM 核实流程:标成了分行自定义节点 */
+    marked?: boolean;
   };
 
   const skin =
@@ -172,17 +187,23 @@ function StepNode({ data }: NodeProps) {
     <div
       className={cn(
         "relative overflow-hidden rounded-2xl border-2 px-4 py-3 pl-5",
-        d.selected ? "border-[#0071e3] shadow-[0_0_0_5px_rgba(0,113,227,0.18),0_8px_24px_-8px_rgba(0,113,227,0.5)]" : "shadow-[0_6px_24px_-10px_rgba(23,42,80,0.35)]",
-        d.selected ? undefined : skin.border,
+        d.selected
+          ? "border-[#0071e3] shadow-[0_0_0_5px_rgba(0,113,227,0.18),0_8px_24px_-8px_rgba(0,113,227,0.5)]"
+          : d.marked
+            ? "border-[#e8890c] shadow-[0_0_0_4px_rgba(232,137,12,0.16),0_6px_24px_-10px_rgba(23,42,80,0.35)]"
+            : "shadow-[0_6px_24px_-10px_rgba(23,42,80,0.35)]",
+        !d.selected && !d.marked ? skin.border : undefined,
         skin.bg,
       )}
       style={{ width: STEP_W }}
     >
-      {d.selected && (
+      {d.selected ? (
         <>
           <span className="pointer-events-none absolute -inset-[7px] rounded-[20px] border-[1.4px] border-dashed border-[#0071e3]/60" aria-hidden="true" />
           <span className="absolute -top-[9px] left-1/2 z-10 -translate-x-1/2 rounded-full bg-[#0071e3] px-2.5 py-[3px] text-[10px] font-bold text-white shadow-md">✓ 已选中</span>
         </>
+      ) : (
+        d.marked && <MarkedBadge />
       )}
       <span className={cn("absolute inset-y-0 left-0 w-1.5", skin.accent)} />
       <div className="flex items-center gap-2">
@@ -353,6 +374,8 @@ function CsBoxNode({ data }: NodeProps) {
     height: number;
     empty?: boolean;
     selected?: boolean;
+    /** PM 核实流程:整个会签被标成了分行自定义节点 */
+    marked?: boolean;
     /** 整体办理方式(由各方内部子步骤汇总) */
     mode: OverallMode;
   };
@@ -361,9 +384,11 @@ function CsBoxNode({ data }: NodeProps) {
       className={cn(
         "rounded-[28px] border-2 border-[#ff9500]/55 bg-[linear-gradient(180deg,rgba(255,248,236,0.55),rgba(255,243,224,0.35))] shadow-[0_10px_36px_-16px_rgba(154,98,0,0.4),inset_0_1px_0_rgba(255,255,255,0.85)]",
         d.selected && "border-[#0071e3] shadow-[0_0_0_5px_rgba(0,113,227,0.18),0_12px_36px_-12px_rgba(0,113,227,0.45)]",
+        !d.selected && d.marked && "border-[#e8890c] shadow-[0_0_0_4px_rgba(232,137,12,0.16),0_10px_36px_-16px_rgba(154,98,0,0.4)]",
       )}
       style={{ width: d.width, height: d.height }}
     >
+      {!d.selected && d.marked && <MarkedBadge />}
       {/* 左上角标题(与参考样式一致) + 整体办理方式标识 */}
       <div className="flex items-center gap-2 px-5 pt-3.5">
         <span className="grid h-5 w-5 shrink-0 rotate-45 place-items-center rounded-[6px] bg-[color:var(--amber)] shadow-[0_2px_6px_-2px_rgba(154,98,0,0.6)]" aria-hidden="true">
@@ -399,20 +424,22 @@ function CapNode({ data }: NodeProps) {
 
 /** 判断节点:主干上的紫色菱形,显示问题名(旋转 45° 的圆角方 + 未旋转的文字) */
 function DecisionNode({ data }: NodeProps) {
-  const d = data as { title: string; options: number; selected?: boolean };
+  const d = data as { title: string; options: number; selected?: boolean; marked?: boolean };
   return (
     <div className="relative" style={{ width: DEC_W, height: DEC_H }}>
-      {d.selected && (
+      {d.selected ? (
         <>
           <span className="pointer-events-none absolute -inset-[7px] rounded-[20px] border-[1.4px] border-dashed border-[#0071e3]/60" aria-hidden="true" />
           <span className="absolute -top-[9px] left-1/2 z-10 -translate-x-1/2 rounded-full bg-[#0071e3] px-2.5 py-[3px] text-[10px] font-bold text-white shadow-md">✓ 已选中</span>
         </>
+      ) : (
+        d.marked && <MarkedBadge />
       )}
       {/* 菱形主体 */}
       <div
         className={cn(
           "absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[14px] border-2 bg-white/90 shadow-[0_6px_24px_-10px_rgba(23,42,80,0.35)]",
-          d.selected ? "border-[#0071e3]" : "border-[#af52de]/70",
+          d.selected ? "border-[#0071e3]" : d.marked ? "border-[#e8890c]" : "border-[#af52de]/70",
         )}
         style={{ width: 84, height: 84 }}
       />
@@ -538,6 +565,7 @@ function buildGraph(
   p: ChartSource,
   csNodes: Map<string, CountersignNodes>,
   selectedIdx = -1,
+  markedIds: Set<string> | null = null,
 ): Built {
   const nodes: FlowNodeDatum[] = [];
   const edges: Edge[] = [];
@@ -707,6 +735,7 @@ function buildGraph(
         width: b.boxW,
         height: b.boxH,
         selected: b.idx === selectedIdx,
+        marked: !!markedIds?.has(b.step.id),
         mode: b.mode,
       });
       modes.set(boxId, b.mode);
@@ -775,6 +804,7 @@ function buildGraph(
         title: step.name || "(未命名)",
         options: options.length,
         selected: i === selectedIdx,
+        marked: !!markedIds?.has(step.id),
       });
       // 判断节点本身没有办理方式(unknown),进出连线恒为实线
       orthEdge(prevNode, sid, {});
@@ -888,6 +918,7 @@ function buildGraph(
       tail: stepTail,
       gate: gateLabel,
       selected: i === selectedIdx,
+      marked: !!markedIds?.has(step.id),
     });
 
     // 主干直连(不打断);跨段依赖(非直连)额外补靛蓝虚线
@@ -973,6 +1004,7 @@ export function FlowGraph({
   source,
   selectedStepId,
   onSelectStep,
+  markedStepIds,
   height = "clamp(360px, 76vh, 820px)",
 }: {
   source: ChartSource;
@@ -980,6 +1012,8 @@ export function FlowGraph({
   selectedStepId?: string | null;
   /** 编辑态:点选步骤/会签容器回调 */
   onSelectStep?: (stepId: string | null) => void;
+  /** PM 核实流程:已标「分行自定义」的步骤 id 清单(画布上挂琥珀角标) */
+  markedStepIds?: string[];
   /** 画布高度(并排对比等紧凑场景可调小) */
   height?: string;
 }) {
@@ -992,10 +1026,10 @@ export function FlowGraph({
     () => (selectedStepId ? steps.findIndex((s) => s.id === selectedStepId) : -1),
     [selectedStepId, steps],
   );
-  const { nodes, edges } = useMemo(
-    () => buildGraph({ name, steps }, new Map<string, CountersignNodes>(), selectedIdx),
-    [name, steps, selectedIdx],
-  );
+  const { nodes, edges } = useMemo(() => {
+    const marked = markedStepIds?.length ? new Set(markedStepIds) : null;
+    return buildGraph({ name, steps }, new Map<string, CountersignNodes>(), selectedIdx, marked);
+  }, [name, steps, selectedIdx, markedStepIds]);
 
   return (
     /* 响应式画布:高度随视口动态伸缩(小屏 ≥360px,大屏最高 76vh);

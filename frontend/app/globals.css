@@ -2123,3 +2123,52 @@ summary,
 ::-webkit-scrollbar-thumb:hover {
   @apply bg-neutral-400/50;
 }
+
+/* ============================================================
+   动效规范(全站共用):时长与缓动的唯一出处,lib/motion.tsx 的数值与这里同一套,改一处要同步另一处。
+   原则:少而准;只动 transform 与 opacity;进入 ease-out、退出更快(ease-in);不弹跳、不循环发光。
+   ============================================================ */
+:root {
+  --motion-fast: 150ms; /* 微交互:悬停、按压 */
+  --motion-base: 240ms; /* UI 状态切换:标签、数字、指示点、连线填充 */
+  --motion-enter: 420ms; /* 面板入场:内容区、卡片 */
+  --motion-exit: 180ms; /* 退出:抽屉、弹层(比进入快) */
+  --motion-confirm: 900ms; /* 改状态后的确认高亮,淡出即止 */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+}
+
+/* 系统「减弱动态效果」:时长全部归零——内容完整可见、状态即时到位 */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+    --motion-base: 0ms;
+    --motion-enter: 0ms;
+    --motion-exit: 0ms;
+    --motion-confirm: 0ms;
+  }
+}
+
+/* 节点台账改状态后的确认反馈:绿色薄纱整层做透明度淡出(不动背景色,不闪烁),900ms 内结束 */
+@keyframes row-confirm-fade {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 0;
+  }
+}
+.row-flash {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, rgba(52, 199, 89, 0.16), rgba(52, 199, 89, 0.04));
+  box-shadow: inset 3px 0 0 rgba(52, 199, 89, 0.5);
+  animation: row-confirm-fade var(--motion-confirm) var(--ease-out) forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .row-flash {
+    animation: none;
+    opacity: 0;
+  }
+}

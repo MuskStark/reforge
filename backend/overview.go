@@ -111,13 +111,16 @@ type ledgerStepCount struct {
 	Tasks int    `json:"tasks"` // 这一步的任务数(问题节点;口径见 ledgerOverview)
 }
 
-// ledgerSteps 大屏状态轨的七步。顺序就是流程的先后;在分析的拆到细分环节(待初析 / 待指派 /
-// PM 分析中 / CTO 评估中),与承接页、进度总览的口径一致(intakePhase / ledgerPhaseOf)。
+// ledgerSteps 大屏状态轨的九步(2026-12-25 起加「PM 核实中」「流程优化中」两步,老流程项目不落这两格)。
+// 顺序就是流程的先后;在分析的拆到细分环节(待初析 / 待指派 / PM 核实中 / PM 分析中 /
+// 流程优化中 / CTO 评估中),与承接页、进度总览的口径一致(intakePhase / ledgerPhaseOf)。
 func ledgerStepSlots() []ledgerStepCount {
 	return []ledgerStepCount{
 		{Step: "triage", Label: "待初析"},
 		{Step: "assign", Label: "待指派"},
+		{Step: "verify", Label: "PM 核实中"},
 		{Step: "advance", Label: "PM 分析中"},
+		{Step: "motion", Label: "流程优化中"},
 		{Step: "assess", Label: "CTO 评估中"},
 		{Step: "running", Label: "推进中"},
 		{Step: "confirm", Label: "待 PMO 确认"},
@@ -830,6 +833,33 @@ func (s *postgresStore) ledgerAggregates(ctx context.Context, ov *overview) erro
 			userByID[u.ID] = displayName(u)
 		}
 	}
+	// 6) 分支判断(批量):每个项目最近一次 branch_decided 的分支与时间——新流程项目据此落
+	//    「PM 核实中 / 流程优化中」两格,custom 的台账节点全部按分行算
+	type branchDecided struct {
+		value string
+		at    time.Time
+	}
+	branches := map[string]branchDecided{}
+	if len(ids) > 0 {
+		brows, err := s.db.QueryContext(ctx, `SELECT DISTINCT ON (project_id) project_id, COALESCE(detail->>'branch',''), created_at
+			FROM events WHERE project_id = ANY($1) AND kind = '`+eventBranchDecided+`' ORDER BY project_id, id DESC`, ids)
+		if err != nil {
+			return err
+		}
+		for brows.Next() {
+			var pid, val string
+			var at time.Time
+			if err := brows.Scan(&pid, &val, &at); err != nil {
+				brows.Close()
+				return err
+			}
+			branches[pid] = branchDecided{value: val, at: at}
+		}
+		brows.Close()
+		if err := brows.Err(); err != nil {
+			return err
+		}
+	}
 
 	now := time.Now()
 	// PM 负载的归集:每条流程只记一个人——整体交给 BH 管理的记代管人,其余记主负责 PM
@@ -863,11 +893,13 @@ func (s *postgresStore) ledgerAggregates(ctx context.Context, ov *overview) erro
 	}
 
 	for _, p := range prs {
-		// 这个项目的全部问题节点(诊断 + 台账列合并),按当前日期与阈值分级
+		// 这个项目的全部问题节点(诊断 + 台账列合并),按当前日期与阈值分级;
+		// 新流程 custom 分支整条按分行实施,节点全部按分行口径算
 		nodes := diags[p.id]
 		if plans := plansOf[p.id]; len(plans) > 0 {
 			nodes = ledgerNodesFrom(asIs[p.id], plans)
 		}
+		forceBranchImpl(branches[p.id].value, nodes)
 		gradeNodes(now, nodes, th)
 		tasks := len(nodes)
 		summary := ledgerSummaryOf(nodes)
@@ -897,8 +929,20 @@ func (s *postgresStore) ledgerAggregates(ctx context.Context, ov *overview) erro
 			stepAdd(lo.Steps, "assess", tasks)
 			step, stepLabel = "assess", "CTO 评估中"
 		case p.hasPM:
-			stepAdd(lo.Steps, "advance", tasks)
-			step, stepLabel = "advance", "PM 分析中"
+			// 新流程的细分:没判断在「PM 核实中」;判断走优化线在「流程优化中」;
+			// custom 与老流程一样落「PM 分析中」(键不存在 = 老流程,没有切换标记)
+			b, isNew := branches[p.id]
+			switch {
+			case isNew && b.value == BranchMotion:
+				stepAdd(lo.Steps, "motion", tasks)
+				step, stepLabel = "motion", "流程优化中"
+			case isNew && b.value == "":
+				stepAdd(lo.Steps, "verify", tasks)
+				step, stepLabel = "verify", "PM 核实中"
+			default:
+				stepAdd(lo.Steps, "advance", tasks)
+				step, stepLabel = "advance", "PM 分析中"
+			}
 		case p.triaged.Valid:
 			stepAdd(lo.Steps, "assign", tasks)
 			step, stepLabel = "assign", "待指派"
@@ -962,8 +1006,21 @@ func (s *postgresStore) ledgerAggregates(ctx context.Context, ov *overview) erro
 				if p.triaged.Valid {
 					anchor = &p.triaged.Time
 				}
+			case "verify":
+				// 核实从 PM 到岗起算(与「PM 分析中」同一把起点)
+				if t, ok := firstPMAt[p.id]; ok {
+					anchor = &t
+				}
 			case "advance":
 				if t, ok := firstPMAt[p.id]; ok {
+					anchor = &t
+				}
+			case "motion":
+				// 优化从提交判断那天起算
+				if b, ok := branches[p.id]; ok && !b.at.IsZero() {
+					t := b.at
+					anchor = &t
+				} else if t, ok := firstPMAt[p.id]; ok {
 					anchor = &t
 				}
 			case "assess":

@@ -221,6 +221,7 @@ func TestProgressListAndFilter(t *testing.T) {
 	pm, pmID := e.createUser(admin, "李经理", RolePM)
 
 	pid := e.readyForIntake(admin, pmo, pm, pmID, "推进监控筛选甲")
+	e.makeOldFlow(pid) // 老流程台账项目:单元是逐节点的原因 / 方案(新流程的核实 / 动议单元见 branch_e2e_test.go)
 	// 没提交流程的第二个项目:还没指派 PM,一律顺利
 	if code, _ := e.req(admin, "POST", "/api/processes", travelPayload("推进监控筛选乙")); code != 201 {
 		t.Fatalf("提交流程期望 201")
@@ -344,6 +345,7 @@ func TestProgressReminders(t *testing.T) {
 	bh, bhID := e.createUser(admin, "王经办", RoleHandler)
 
 	pid := e.readyForIntake(admin, pmo, pm, pmID, "推进监控提醒流程")
+	e.makeOldFlow(pid) // 老流程:确认流程图之后写节点原因(新流程要先提交分支判断)
 	base := "/api/projects/" + pid
 	e.must(pm, "PUT", base+"/members", map[string]any{"userId": bhID, "role": RoleHandler, "action": "add"})
 

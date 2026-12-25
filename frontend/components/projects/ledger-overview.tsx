@@ -219,6 +219,11 @@ export function LedgerOverview({ projects }: { projects: ProjectView[] }) {
                             <i className="dot" aria-hidden="true" />
                             待 PMO 最终确认
                           </span>
+                        ) : r.phase === "motion" ? (
+                          <span className="badge badge-blue !h-[24px] text-[12px]">
+                            <i className="dot" aria-hidden="true" />
+                            流程优化中
+                          </span>
                         ) : worst ? (
                           <LedgerGradeChip grade={worst} />
                         ) : stall ? (

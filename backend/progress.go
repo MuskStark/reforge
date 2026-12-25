@@ -213,6 +213,18 @@ type progressInput struct {
 	Thresholds  ledgerThresholds
 	// 台账模式(进入 intakePlanUnits 时按项目填好):交给 BH 接管的节点,方案与结束日归接管人写
 	Ledger bool
+	// 台账新流程(2026-12-25):NewFlow = 写过 branch_decided 事件;Branch 是已判断的分支
+	// (custom / motion;空 = 还没判断)。老流程项目两值皆空,行为与改造前一致
+	NewFlow bool
+	Branch  string
+	// Motion 流程优化动议的现状(Branch == motion 时由取数填;没有动议为 nil),给动议单元用
+	Motion *motionBrief
+}
+
+// motionBrief 推进单元要用的动议最小现状
+type motionBrief struct {
+	Status    string
+	UpdatedAt *time.Time
 }
 
 // leadMine 主负责 PM 手上的事是否也算当前登录人的:PM 本人,或被 PM 交付管理整个项目的那位 BH
@@ -327,7 +339,8 @@ func planUnitOwner(keys []string, plans map[string]NodePlan, in progressInput) (
 
 // intakePlanUnits 承接阶段的实施方式与线上化方案单元。线上化方案(2026-12-14 起)按节点写,
 // 全部问题节点都写了才算完成;补充说明(整体方案条目)可选,不再是一条单元。
-// 台账模式另有一条「结束日」单元,并把没点过的实施方式按默认的总行算
+// 台账模式另有一条「结束日」单元,并把没点过的实施方式按默认的总行算;
+// 新流程 custom 分支整条按分行实施,实施方式不再是要做的事
 func intakePlanUnits(d Diagnosis, in progressInput, ledger bool) []ProgressUnit {
 	in.Ledger = ledger
 	out := []ProgressUnit{}
@@ -335,8 +348,8 @@ func intakePlanUnits(d Diagnosis, in progressInput, ledger bool) []ProgressUnit 
 	impl := ProgressUnit{Key: "impl", Kind: "impl", Group: "线上化方案", Title: "实施方式"}
 	implMissing := []string{}
 	for _, key := range keys {
-		// 「总行实施」是默认值:没点过按钮库里是空,台账模式按已选总行算
-		if in.Plans[key].Impl == "" && !ledger {
+		// 「总行实施」是默认值:没点过按钮库里是空,台账模式按已选总行算;custom 分支强制分行,不算缺
+		if in.Plans[key].Impl == "" && !ledger && in.Branch != BranchCustom {
 			implMissing = append(implMissing, key)
 		}
 	}
@@ -579,6 +592,43 @@ func confirmUnit(in progressInput) []ProgressUnit {
 	return []ProgressUnit{u}
 }
 
+// verifyUnit 新流程「PM 核实中」:看流程图、标分行自定义节点、提交判断——判断之前分析写不了
+func verifyUnit(in progressInput) []ProgressUnit {
+	u := ProgressUnit{Key: "verify", Kind: "verify", Group: "核实", State: ProgTodo,
+		Title: "核实流程图，标出分行自定义节点并提交判断"}
+	u.OwnerID, u.OwnerName = in.LeadID, in.LeadName
+	u.Days = daysSinceFull(in.Now, in.Stage.EnteredAt)
+	if in.leadMine() || in.Caps.PMO {
+		u.Mine = true
+	}
+	if in.leadMine() {
+		u.Action = "write"
+	}
+	return []ProgressUnit{u}
+}
+
+// motionUnits 新流程「流程优化中」:没登记动议先登记;登记了就等新的进度(7 天没动由提醒说话)
+func motionUnits(in progressInput) []ProgressUnit {
+	u := ProgressUnit{Key: "motion", Kind: "motion", Group: "流程优化", State: ProgTodo}
+	u.OwnerID, u.OwnerName = in.LeadID, in.LeadName
+	if in.Motion == nil {
+		u.Title = "登记流程优化动议"
+		u.Days = daysSinceFull(in.Now, in.Stage.EnteredAt)
+	} else if in.Motion.Status != MotionDone {
+		u.Title = "上报流程优化动议进度（" + motionStatusLabel(in.Motion.Status) + "）"
+		if in.Motion.UpdatedAt != nil {
+			u.Days = daysSinceFull(in.Now, in.Motion.UpdatedAt)
+		}
+	} else {
+		// 动议已完成:等 PMO 最终确认,由 confirmUnit 说话,这里不再出一条
+		return nil
+	}
+	if in.leadMine() {
+		u.Mine, u.Action = true, "write"
+	}
+	return []ProgressUnit{u}
+}
+
 // computeProgress 推进状态的判定规则,只写这一处。pr 只用到它的状态、承接标记与 CTO 协助现状
 func computeProgress(pr *Project, me actor, in progressInput) Progress {
 	p := Progress{State: ProgOK, Reason: "一切顺利", Units: []ProgressUnit{}, ExpectedDays: in.ExpectedDays}
@@ -621,9 +671,18 @@ func computeProgress(pr *Project, me actor, in progressInput) Progress {
 		p.Ledger = &led
 	} else if intakeLive && cur.Status == StageInProgress {
 		d := Diagnose(in.AsIs)
-		p.Units = append(p.Units, intakeNodeUnits(d, in.Plans, in, pr.ledger())...)
-		p.Units = append(p.Units, intakePlanUnits(d, in, pr.ledger())...)
-		p.Units = append(p.Units, intakeSupportUnit(pr, in)...)
+		switch {
+		case in.NewFlow && in.Branch == BranchMotion:
+			// 优化线:三类节点不写原因 / 方案,要盯的只有动议本身(不经过 CTO)
+			p.Units = append(p.Units, motionUnits(in)...)
+		case in.NewFlow && in.Branch == "":
+			// 还没判断:先核实流程图(老流程的原因 / 方案单元不出现)
+			p.Units = append(p.Units, verifyUnit(in)...)
+		default:
+			p.Units = append(p.Units, intakeNodeUnits(d, in.Plans, in, pr.ledger())...)
+			p.Units = append(p.Units, intakePlanUnits(d, in, pr.ledger())...)
+			p.Units = append(p.Units, intakeSupportUnit(pr, in)...)
+		}
 		p.Units = append(p.Units, reviewUnit(pr, in)...)
 	} else if intakeLive && cur.Status == StageInReview {
 		// 方案已锁定:只剩评审与终审要盯,协助请求还开着也继续等
@@ -789,12 +848,25 @@ func loadProgressInput(ctx context.Context, q runner, pr *Project, me actor) (*p
 	if in.Plans, err = loadNodePlansTx(ctx, q, pr.ID); err != nil {
 		return nil, err
 	}
-	// 台账模式:推进单元是节点,取台账现状与分级阈值
+	// 台账模式:推进单元是节点,取台账现状与分级阈值;新流程再取分支判断与动议现状
 	if pr.ledger() {
 		if in.LedgerNodes, err = loadLedgerNodesTx(ctx, q, pr); err != nil {
 			return nil, err
 		}
 		in.Thresholds = loadLedgerThresholds(ctx, q)
+		if exists, val, err := branchStateTx(ctx, q, pr); err != nil {
+			return nil, err
+		} else if exists {
+			in.NewFlow, in.Branch = true, val
+		}
+		if in.Branch == BranchMotion {
+			if m, has, err := loadMotionTx(ctx, q, pr.ID); err != nil {
+				return nil, err
+			} else if has {
+				t := m.UpdatedAt
+				in.Motion = &motionBrief{Status: m.Status, UpdatedAt: &t}
+			}
+		}
 	}
 	// 成员与主负责 PM
 	rows, err := q.QueryContext(ctx, `SELECT m.user_id, u.username, u.display_name, m.role, m.created_at
@@ -886,7 +958,8 @@ func loadProgressInput(ctx context.Context, q runner, pr *Project, me actor) (*p
 // 工作项状态变为非 todo 的任何变化(item_status 由查询按 detail.to 过滤掉退回 todo)、
 // 评审的提交 / 表决 / 通过 / 驳回 / 管理员裁决、跳过 CTO 的方案提交(intake_submitted)、
 // 进入阶段(回退 / 跳过;正常通过即 review_approved)、加入成员、申请 / 加入 CTO 协助、
-// 台账模式的状态与结束日改动(node_state_changed / node_due_changed)与进入推进中(ledger_running)。
+// 台账模式的状态与结束日改动(node_state_changed / node_due_changed)与进入推进中(ledger_running)、
+// 新流程的分支判断与动议登记 / 进度(branch_decided / motion_registered / motion_progress)。
 var progressEventKinds = []string{
 	"intake_solution_updated", "intake_node_confirmed",
 	"review_submitted", "review_voted", "review_approved", "review_rejected", "review_admin_decided",
@@ -894,6 +967,7 @@ var progressEventKinds = []string{
 	"member_added", "cto_support_requested", "cto_support_joined",
 	"item_status",
 	"node_state_changed", "node_due_changed", "ledger_running",
+	eventBranchDecided, eventMotionRegistered, eventMotionProgress,
 }
 
 // stalledDaysTx 项目「几天没动了」:最近一条进展事件(progressEventKinds 白名单)距今的整天数;

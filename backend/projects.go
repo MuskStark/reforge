@@ -577,9 +577,34 @@ func (s *postgresStore) handleCompletionDecision(w http.ResponseWriter, r *http.
 			}
 			audit(r, "completion.approve", "project", pr.ID)
 		case "reject":
+			// 流程优化线的退回:动议回到「优化中」,并记一条系统进度说明(没有节点可点名退回)
+			_, branchVal, err := branchStateTx(r.Context(), tx, pr)
+			if err != nil {
+				return err
+			}
+			if branchVal == BranchMotion {
+				if len(body.Nodes) > 0 {
+					return badRequest("流程优化线的项目没有节点台账，退回不能点名节点")
+				}
+				if _, err := tx.ExecContext(r.Context(), `UPDATE project_motions SET status = $2, updated_at = now()
+					WHERE project_id = $1`, pr.ID, MotionInProgress); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(r.Context(), `INSERT INTO motion_updates (id, project_id, status, note, at, by)
+					VALUES ($1, $2, $3, $4, now(), $5)`, newID(), pr.ID, MotionInProgress,
+					"项目管理办公室退回最终确认："+body.Note, a.ID); err != nil {
+					return err
+				}
+				if err := addEventTx(r.Context(), tx, pr.ID, "intake", "", a, eventMotionProgress, map[string]any{
+					"status": MotionInProgress, "statusLabel": motionStatusLabel(MotionInProgress),
+					"note": body.Note, "system": true,
+				}); err != nil {
+					return err
+				}
+			}
 			// 台账模式退回:PMO 可以点名若干节点退回上一个状态(已关闭 → 已解决待确认;已上线 → 测试中),
 			// 其余不变;点名了节点时退回原因必填(本来就必填)
-			if pr.ledger() && len(body.Nodes) > 0 {
+			if pr.ledger() && branchVal != BranchMotion && len(body.Nodes) > 0 {
 				if err := rollbackLedgerNodesTx(r.Context(), tx, pr, body.Nodes, body.Note, a); err != nil {
 					return err
 				}
@@ -590,7 +615,7 @@ func (s *postgresStore) handleCompletionDecision(w http.ResponseWriter, r *http.
 				return err
 			}
 			if err := addEventTx(r.Context(), tx, pr.ID, "project", "", a, "completion_rejected", map[string]any{
-				"note": body.Note, "rolledBack": len(body.Nodes), "ledger": pr.ledger(),
+				"note": body.Note, "rolledBack": len(body.Nodes), "ledger": pr.ledger(), "motion": branchVal == BranchMotion,
 			}); err != nil {
 				return err
 			}

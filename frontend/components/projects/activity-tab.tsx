@@ -111,7 +111,10 @@ export function eventLine(e: ProjectEvent): { title: string; body?: string; tone
     case "ledger_running":
       return { title: "分析定责完成,进入推进中", body: "每个问题节点一行台账,改状态、盯结束日都在「节点台账」里", tone: "ok" };
     case "ledger_confirm_pending":
-      return { title: "全部节点已处理完,待 PMO 确认", body: s(d.note), tone: "info" };
+      // 动议线走同一个完成机制(detail.motion = true):等确认的是动议,不是节点台账
+      return d.motion === true
+        ? { title: "流程优化动议已完成，待 PMO 确认", body: s(d.note) || undefined, tone: "info" }
+        : { title: "全部节点已处理完,待 PMO 确认", body: s(d.note), tone: "info" };
     // 升级到节点台账时,还停在第一阶段、没提交过评审的旧项目由系统一次性迁过来(初析、成员、已写的原因都在)
     case "project_migrated_to_ledger":
       return {
@@ -119,11 +122,44 @@ export function eventLine(e: ProjectEvent): { title: string; body?: string; tone
         body: "没有阶段和关卡了:先做原因分析,再录实施方案,之后在「节点台账」里逐个节点推进",
         tone: "info",
       };
-    // PM 看过流程图没问题、确认并锁定;存量项目由系统按「已写过原因」补记
+    // PM 看过流程图没问题、确认并锁定;存量项目由系统按「已写过原因」补记;
+    // 新流程里它是提交判断时顺带补的(detail 带 viaBranch):定线那条已经说过了,这里只说图已锁定
     case "chart_confirmed":
-      return d.backfill === true
+      return d.viaBranch === true
+        ? { title: "流程图自此锁定", tone: "ok" }
+        : d.backfill === true
         ? { title: "存量项目：已写过原因，视为已确认流程图", body: "流程图自此锁定，不能再改", tone: "ok" }
         : { title: "确认流程图没问题", body: "流程图自此锁定，可以开始写原因了", tone: "ok" };
+    // 新流程(2026-12-25 起):核实后的定线 / 改线(detail 带 branch / changed / note / nodes[{key,reason}])。
+    // 启动补齐给存量项目也写一条 branch_decided:branch 为空串、带 backfill——那是切换标记,不是判断
+    case "branch_decided": {
+      const b = s(d.branch);
+      if (b !== "custom" && b !== "motion") {
+        return { title: "存量项目切换到新流程：待项目经理核实流程图并提交判断", tone: "info" };
+      }
+      const toCustom = b === "custom";
+      const dir = toCustom ? "转科技经办线（整条按分行实施）" : "转流程优化线（去另一个系统提动议）";
+      const nodes = Array.isArray(d.nodes) ? (d.nodes as { reason?: unknown }[]) : [];
+      const reasons = nodes.map((x) => s(x?.reason)).filter(Boolean);
+      return {
+        title: d.changed === true ? `改线：${dir}` : `核实流程定线：${dir}`,
+        body: [s(d.note), nodes.length > 0 ? `已标 ${nodes.length} 个分行自定义节点` : "", ...reasons.slice(0, 3), reasons.length > 3 ? `……共 ${reasons.length} 条原因` : ""].filter(Boolean).join("\n") || undefined,
+        tone: "info",
+      };
+    }
+    // 流程优化动议:登记 / 更新(detail 带 name / submitter / submittedAt / updated)
+    case "motion_registered":
+      return {
+        title: d.updated === true ? `更新了动议「${s(d.name)}」` : `登记了动议「${s(d.name)}」`,
+        body: [s(d.submitter) && `提交人 ${s(d.submitter)}`, s(d.submittedAt) && `提交日期 ${s(d.submittedAt)}`].filter(Boolean).join(" · ") || undefined,
+        tone: "ok",
+      };
+    // 动议进度上报(detail 带 status / statusLabel / note)
+    case "motion_progress":
+      return { title: `动议进度：${s(d.statusLabel) || s(d.status)}`, body: s(d.note) || undefined, tone: s(d.status) === "done" ? "ok" : "info" };
+    // 动议 7 天没新进度(系统提醒;目前只有通知、不落项目事件,这里防御性配上)
+    case "motion_stale":
+      return { title: "动议好几天没有上报了", body: n(d.days) > 0 ? `已经 ${n(d.days)} 天没有新进度` : undefined, tone: "amber" };
     case "intake_solution_updated":
       return { title: "更新承接方案", body: Array.isArray(d.sections) ? d.sections.map(String).join("、") : undefined };
     case "intake_submitted":

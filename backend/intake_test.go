@@ -291,35 +291,35 @@ func TestDiagnose_SerializesArrays(t *testing.T) {
 func TestIntakePhase(t *testing.T) {
 	pr := &Project{Status: ProjActive, CurrentStage: 1}
 	at := time.Now()
-	if got := intakePhase(pr, ProjectStage{Status: StagePending}, false); got != PhaseTriage {
+	if got := intakePhase(pr, ProjectStage{Status: StagePending}, false, false, ""); got != PhaseTriage {
 		t.Fatalf("未初析未指派: got %s", got)
 	}
 	pr.TriageDoneAt = &at
-	if got := intakePhase(pr, ProjectStage{Status: StagePending}, false); got != PhaseAssign {
+	if got := intakePhase(pr, ProjectStage{Status: StagePending}, false, false, ""); got != PhaseAssign {
 		t.Fatalf("已初析未指派: got %s", got)
 	}
 	// 管理员没走初析、直接指派了 PM:直接进入推进
 	pr.TriageDoneAt = nil
-	if got := intakePhase(pr, ProjectStage{Status: StageInProgress}, true); got != PhaseAdvance {
+	if got := intakePhase(pr, ProjectStage{Status: StageInProgress}, true, false, ""); got != PhaseAdvance {
 		t.Fatalf("PM 推进: got %s", got)
 	}
 	pr.TriageDoneAt = &at
-	if got := intakePhase(pr, ProjectStage{Status: StageInProgress}, true); got != PhaseAdvance {
+	if got := intakePhase(pr, ProjectStage{Status: StageInProgress}, true, false, ""); got != PhaseAdvance {
 		t.Fatalf("PM 推进: got %s", got)
 	}
-	if got := intakePhase(pr, ProjectStage{Status: StageInReview}, true); got != PhaseAssess {
+	if got := intakePhase(pr, ProjectStage{Status: StageInReview}, true, false, ""); got != PhaseAssess {
 		t.Fatalf("CTO 评估: got %s", got)
 	}
 	pr.FinalStatus = FinalPending
-	if got := intakePhase(pr, ProjectStage{Status: StageInReview}, true); got != PhaseFinal {
+	if got := intakePhase(pr, ProjectStage{Status: StageInReview}, true, false, ""); got != PhaseFinal {
 		t.Fatalf("PMO 终审: got %s", got)
 	}
 	pr.FinalStatus, pr.CurrentStage = "", 2
-	if got := intakePhase(pr, ProjectStage{Status: StageApproved}, true); got != PhaseDone {
+	if got := intakePhase(pr, ProjectStage{Status: StageApproved}, true, false, ""); got != PhaseDone {
 		t.Fatalf("已通过: got %s", got)
 	}
 	pr.CurrentStage = 1
-	if got := intakePhase(pr, ProjectStage{Status: StageSkipped}, true); got != PhaseDone {
+	if got := intakePhase(pr, ProjectStage{Status: StageSkipped}, true, false, ""); got != PhaseDone {
 		t.Fatalf("已跳过: got %s", got)
 	}
 }
@@ -440,10 +440,10 @@ func TestIntakeRules(t *testing.T) {
 		mkey("d"): {Plan: "接口自动回写"}, // 只不互通的节点:没有原因,但线上化方案要写
 	}
 	// 缺「预算审核」的原因与线上化方案;不互通的付款回写不要求原因
-	wantStrings(t, intakeMissing(d, complete, plans, true, true, false), []string{"「预算审核」的原因", "「预算审核」怎么线上化"}, "缺一个节点的原因")
+	wantStrings(t, intakeMissing(d, complete, plans, true, true, false, ""), []string{"「预算审核」的原因", "「预算审核」怎么线上化"}, "缺一个节点的原因")
 
 	// 全缺:完整性未确认 + 每个线下与移动端节点的原因 + 每个问题节点怎么线上化(线下 → 移动端 → 不互通)
-	wantStrings(t, intakeMissing(d, intakeRow{}, nil, true, true, false), []string{
+	wantStrings(t, intakeMissing(d, intakeRow{}, nil, true, true, false, ""), []string{
 		"还没确认流程是否完整",
 		"「发票粘贴」的原因", "「预算审核」的原因",
 		"「行程预订」的原因", "「报销填写」的原因",
@@ -455,30 +455,30 @@ func TestIntakeRules(t *testing.T) {
 		mkey("a"): {Reason: "x", Plan: "x"}, mkey("b"): {Reason: "x", Plan: "x"},
 		mkey("c"): {Reason: "x", Plan: "x"}, mkey("e"): {Reason: "x", Plan: "x"}, mkey("d"): {Plan: "x"},
 	}
-	wantStrings(t, intakeMissing(d, intakeRow{Completeness: HasGaps, Summary: "整体方案"}, gapPlans, true, true, false),
+	wantStrings(t, intakeMissing(d, intakeRow{Completeness: HasGaps, Summary: "整体方案"}, gapPlans, true, true, false, ""),
 		[]string{"流程还有缺口，补全并确认「结构完整」后才能提交"}, "缺口未确认")
 
 	// 齐备:不互通的付款回写没有原因,也不计入缺项;补充说明没写不算缺
 	plans[mkey("b")] = NodePlan{Reason: "预算员要求纸质单据逐笔核签", Plan: "预算表线上核签"}
-	if got := intakeMissing(d, complete, plans, true, true, false); len(got) != 0 {
+	if got := intakeMissing(d, complete, plans, true, true, false, ""); len(got) != 0 {
 		t.Fatalf("齐备时不应再有缺项: %v", got)
 	}
 	// 补充说明可选:整段与条目写了没写都不影响缺项
-	if got := intakeMissing(d, intakeRow{Completeness: Complete}, plans, true, true, false); len(got) != 0 {
+	if got := intakeMissing(d, intakeRow{Completeness: Complete}, plans, true, true, false, ""); len(got) != 0 {
 		t.Fatalf("补充说明没写不应计入缺项: %v", got)
 	}
 
 	// 三类都没有待改造节点:不要求原因与线上化方案,流程完整性仍要确认
 	empty := Diagnose([]Step{mstep("a", "提交", "OA", true, yes)})
-	if empty.hasAny() || len(intakeMissing(empty, complete, nil, true, true, false)) != 0 {
+	if empty.hasAny() || len(intakeMissing(empty, complete, nil, true, true, false, "")) != 0 {
 		t.Fatalf("无待改造节点、流程完整性已确认时应齐备")
 	}
-	if got := intakeMissing(empty, intakeRow{}, nil, true, true, false); len(got) != 1 {
+	if got := intakeMissing(empty, intakeRow{}, nil, true, true, false, ""); len(got) != 1 {
 		t.Fatalf("流程完整性未确认应计入: %v", got)
 	}
 	// 改造价值、复杂度各自提示
-	wantStrings(t, intakeMissing(empty, complete, nil, false, true, false), []string{"还没评估改造价值"}, "缺改造价值")
-	wantStrings(t, intakeMissing(empty, complete, nil, true, false, false), []string{"还没评估复杂度"}, "缺复杂度")
+	wantStrings(t, intakeMissing(empty, complete, nil, false, true, false, ""), []string{"还没评估改造价值"}, "缺改造价值")
+	wantStrings(t, intakeMissing(empty, complete, nil, true, false, false, ""), []string{"还没评估复杂度"}, "缺复杂度")
 
 	// 分行实施的节点按诊断顺序去重:实施方式是节点属性,双计入节点(行程预订)只算一次
 	plans[mkey("b")] = NodePlan{Reason: "预算员要求纸质单据逐笔核签", Plan: "预算表线上核签", Impl: ImplBranch}
@@ -522,13 +522,13 @@ func TestIntakeRowItems(t *testing.T) {
 	// 缺项判断:补充说明可选,写了没写、全空白条目都不计入缺项(线上化方案改按节点,见 TestIntakeRules)
 	d := Diagnose([]Step{offline("a", "纸质归档")})
 	plans := map[string]NodePlan{mkey("a"): {Reason: "档案制度要求", Plan: "影像化归档"}}
-	if got := intakeMissing(d, intakeRow{Completeness: Complete, SummaryItems: []string{"  "}}, plans, true, true, false); len(got) != 0 {
+	if got := intakeMissing(d, intakeRow{Completeness: Complete, SummaryItems: []string{"  "}}, plans, true, true, false, ""); len(got) != 0 {
 		t.Fatalf("全空白条目不应计入缺项: %v", got)
 	}
-	if got := intakeMissing(d, intakeRow{Completeness: Complete, SummaryItems: []string{"影像化归档"}}, plans, true, true, false); len(got) != 0 {
+	if got := intakeMissing(d, intakeRow{Completeness: Complete, SummaryItems: []string{"影像化归档"}}, plans, true, true, false, ""); len(got) != 0 {
 		t.Fatalf("有条目时更不应有缺项: %v", got)
 	}
-	if got := intakeMissing(d, intakeRow{Completeness: Complete}, plans, true, true, false); len(got) != 0 {
+	if got := intakeMissing(d, intakeRow{Completeness: Complete}, plans, true, true, false, ""); len(got) != 0 {
 		t.Fatalf("补充说明没写也不应计入缺项: %v", got)
 	}
 }

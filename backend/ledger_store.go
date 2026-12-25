@@ -90,6 +90,7 @@ func gradeNodes(now time.Time, nodes []LedgerNode, th ledgerThresholds) {
 
 // loadLedgerNodesTx 一个项目的台账节点:问题节点按诊断顺序(线下 → 移动端 → 不互通去重),
 // 台账数据按 node_key 从 intake_node_plans 合并读出。还没有台账(分析未提交)的节点 state 为空。
+// 新流程判断 custom 后整条按分行实施:全部节点按分行口径出(建档即待开发,推进归 CTO 线)。
 func loadLedgerNodesTx(ctx context.Context, q runner, pr *Project) ([]LedgerNode, error) {
 	asIs, _, err := asIsStepsTx(ctx, q, pr.ID)
 	if err != nil {
@@ -99,7 +100,24 @@ func loadLedgerNodesTx(ctx context.Context, q runner, pr *Project) ([]LedgerNode
 	if err != nil {
 		return nil, err
 	}
-	return ledgerNodesFrom(asIs, plans), nil
+	branch, err := projectBranchTx(ctx, q, pr)
+	if err != nil {
+		return nil, err
+	}
+	nodes := ledgerNodesFrom(asIs, plans)
+	forceBranchImpl(branch, nodes)
+	return nodes, nil
+}
+
+// forceBranchImpl 新流程 custom 分支:全部台账节点按分行实施算(调用方已有分支取值时复用,
+// 大屏的批量聚合不走逐项目查询)
+func forceBranchImpl(branch string, nodes []LedgerNode) {
+	if branch != BranchCustom {
+		return
+	}
+	for i := range nodes {
+		nodes[i].Impl = ImplBranch
+	}
 }
 
 // ledgerNodesFrom 一份 As-Is 步骤 + 台账列 → 这个项目的台账节点。
