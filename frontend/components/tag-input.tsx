@@ -50,7 +50,7 @@ export function TagInput({
             placeholder={placeholder}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === ",") {
+              if ((e.key === "Enter" || e.key === ",") && !e.nativeEvent.isComposing && (e.nativeEvent as KeyboardEvent).keyCode !== 229) {
                 e.preventDefault();
                 commit();
               }

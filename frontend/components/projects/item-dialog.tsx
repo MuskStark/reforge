@@ -311,7 +311,7 @@ export function ItemDialog({
       {touchable && (
         <div className="mt-1.5 flex gap-2">
           <Input value={checkDraft} placeholder="加一项，回车确认" onChange={(e) => setCheckDraft(e.target.value)} className="!h-10 !text-[13px]" aria-label="新增清单项" onKeyDown={(e) => {
-            if (e.key === "Enter") {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing && (e.nativeEvent as KeyboardEvent).keyCode !== 229) {
               e.preventDefault();
               const t = checkDraft.trim();
               if (t) setForm({ ...form, checklist: [...form.checklist, newCheck(t)] });
