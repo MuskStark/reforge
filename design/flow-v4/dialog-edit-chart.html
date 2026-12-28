@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ReForge 设计稿 · 修改流程图确认对话框</title>
+<!--
+  ReForge 项目详情页重设计 · dialog-edit-chart.html
+  PM 点「修改流程图」时弹出的确认对话框(静态稿;背景是被压暗的页面示意,不画整页)。
+  改图权限只给项目经理;项目管理办公室不能改。
+  ?case=motion(默认):已登记动议——改图会让动议作废,「仍要修改」用警示色
+  ?case=analyze:转科技经办线、还在写初步分析——改图要补写原因和实施方案
+  ?case=first:还没定线——现在改不影响任何东西,「继续修改」用中性色
+-->
+<link rel="stylesheet" href="assets/font/font.css">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="base.css">
+<style>
+  /* 背景:被压暗的页面示意(核实页的骨架,不放真实内容) */
+  .wrap { max-width: 1080px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  .skb-head { display: flex; align-items: center; gap: 12px; }
+  .skb { border-radius: 8px; background: var(--fill); }
+  .skb.b { border-radius: 12px; }
+  .track-card { padding: 18px 26px; }
+  .track { display: flex; }
+  .tstep { position: relative; flex: 1; min-width: 0; text-align: center; }
+  .tstep::before { content: ""; position: absolute; top: 15px; left: calc(-50% + 24px); right: calc(50% + 24px); height: 2px; background: var(--hair-strong); }
+  .tstep:first-child::before { display: none; }
+  .tstep.ln-ok::before { background: var(--green); }
+  .tdot { position: relative; z-index: 1; display: grid; place-items: center; width: 30px; height: 30px; margin: 0 auto; border-radius: 50%; background: var(--fill); color: var(--ink-3); font-size: var(--fs-13); font-weight: 600; }
+  .tstep.done .tdot { background: var(--green-soft); color: var(--green-deep); }
+  .tstep.cur .tdot { background: var(--accent); color: #fff; box-shadow: 0 0 0 4px var(--accent-soft); }
+  .tstep b { display: block; margin-top: 8px; font-size: var(--fs-13); font-weight: 500; }
+  .tdot .ic, .tdot .ic svg { width: 15px; height: 15px; }
+
+  /* 对话框按钮 */
+  .btn-danger-solid { color: #fff; background: var(--red); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15); }
+  .btn-danger-solid:hover { background: var(--red-deep); }
+  .btn-neutral-solid { color: #fff; background: #232a38; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15); }
+  .btn-neutral-solid:hover { background: #161b26; }
+
+  .dlg-head .ic { margin-right: 2px; }
+  .warn-ic { color: var(--amber); }
+  .calm-ic { color: var(--accent); }
+  .dlg-body p { margin: 0; color: var(--ink-2); font-size: var(--fs-14); line-height: 1.75; }
+  .dlg-body p b { color: var(--ink); font-weight: 500; }
+
+  /* ?case 三态显隐 */
+  [data-case="motion"] .c-analyze, [data-case="motion"] .c-first,
+  [data-case="analyze"] .c-motion, [data-case="analyze"] .c-first,
+  [data-case="first"] .c-motion, [data-case="first"] .c-analyze { display: none !important; }
+</style>
+</head>
+<body class="app" data-case="motion" data-role-view="项目经理">
+
+<!-- 背景:核实页骨架,对话框弹出后由遮罩压暗 -->
+<main class="page" style="padding-bottom:24px">
+  <div class="wrap">
+    <header class="pg-head" style="min-height:0;margin-bottom:16px">
+      <div>
+        <a class="pg-back" href="#"><i data-icon="arrow-left:16"></i>流程项目</a>
+        <div class="skb-head">
+          <h1 style="font-size:var(--fs-28);font-weight:700">对公开户预约流程</h1>
+          <span class="tag tag-warn"><span class="dot"></span>待你核实</span>
+        </div>
+      </div>
+    </header>
+
+    <section class="card glass" style="padding:18px 26px">
+      <div class="track" aria-hidden="true">
+        <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:15"></i></span><b>初析</b></div>
+        <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:15"></i></span><b>指派项目经理</b></div>
+        <div class="tstep cur"><span class="tdot">3</span><b>核实</b></div>
+        <div class="tstep"><span class="tdot">4</span><b>评估 / 流程优化</b></div>
+        <div class="tstep"><span class="tdot">5</span><b>推进</b></div>
+        <div class="tstep"><span class="tdot">6</span><b>最终确认</b></div>
+      </div>
+    </section>
+
+    <section class="card glass" style="padding:16px 22px 20px">
+      <div class="skb-head" style="margin-bottom:14px">
+        <span class="skb" style="width:96px;height:20px"></span>
+        <span class="skb" style="width:64px;height:20px"></span>
+        <span style="flex:1"></span>
+        <span class="skb" style="width:104px;height:30px"></span>
+      </div>
+      <div class="skb b" style="height:150px;margin-bottom:12px"></div>
+      <div class="skb" style="height:44px;width:58%"></div>
+    </section>
+  </div>
+</main>
+
+<!-- 确认对话框 -->
+<div class="dlg-mask">
+  <div class="dlg" style="width:520px">
+    <div class="dlg-head">
+      <span class="ic s20 warn-ic c-motion"><i data-icon="triangle-alert:20"></i></span>
+      <span class="ic s20 warn-ic c-analyze"><i data-icon="triangle-alert:20"></i></span>
+      <span class="ic s20 calm-ic c-first"><i data-icon="info:20"></i></span>
+      <h2>修改流程图？</h2>
+    </div>
+    <div class="dlg-body">
+      <p class="c-motion">这条流程<b>已经提交了动议</b>。修改后<b>原动议会作废</b>，需要你到另一个系统重新提交，再回来重新登记。</p>
+      <p class="c-analyze">修改后，<b>新增的节点要补写原因和实施方案</b>，去掉的节点自动移出清单。</p>
+      <p class="c-first">现在改<b>不影响任何东西</b>，改完自动保存。</p>
+    </div>
+    <div class="dlg-foot">
+      <button class="btn btn-ghost">取消</button>
+      <button class="btn btn-danger-solid c-motion">仍要修改</button>
+      <button class="btn btn-danger-solid c-analyze">仍要修改</button>
+      <button class="btn btn-neutral-solid c-first">继续修改</button>
+    </div>
+  </div>
+</div>
+
+<script src="tools/icons.js"></script>
+<script src="tools/shell.js"></script>
+<script>
+  // ?case=motion(默认) / ?case=analyze / ?case=first
+  (function () {
+    var s = new URLSearchParams(location.search).get("case");
+    if (s === "motion" || s === "analyze" || s === "first") document.body.dataset.case = s;
+  })();
+</script>
+</body>
+</html>

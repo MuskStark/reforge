@@ -942,6 +942,41 @@ func ledgerReasonsLeft(d Diagnosis, plans map[string]NodePlan) int {
 	return n
 }
 
+// nodesLeftCounts 「还差几项」按节点数的口径(2026-12-28,GET /intake 的 nodesLeft / reasonNodesLeft):
+//   - nodesLeft:还没写齐实施方案的问题节点数——原因 / 怎么线上化 / 结束日(台账)任缺其一就算一个;
+//   - reasonNodesLeft:还没写原因的问题节点数(台账含系统不互通;存量模式不互通的原因归 CTO 的
+//     衔接结论,不计)。
+//
+// 节点口径与 intakeMissing 一致(问题节点按 node_key 去重),只是按节点数汇总;motion 线不写
+// 原因与方案,调用方直接给 0。
+func nodesLeftCounts(d Diagnosis, plans map[string]NodePlan, ledger bool) (nodesLeft, reasonLeft int) {
+	needReason := map[string]bool{}
+	for _, ref := range d.Offline {
+		needReason[ref.Key] = true
+	}
+	for _, ref := range d.Mobile {
+		needReason[ref.Key] = true
+	}
+	if ledger {
+		for _, ref := range d.Interop {
+			needReason[ref.Key] = true
+		}
+	}
+	for _, ref := range problemNodeRefs(d) {
+		pl := plans[ref.Key]
+		reasonMissing := needReason[ref.Key] && strings.TrimSpace(pl.Reason) == ""
+		planMissing := strings.TrimSpace(pl.Plan) == ""
+		dueMissing := ledger && strings.TrimSpace(pl.DueDate) == ""
+		if reasonMissing {
+			reasonLeft++
+		}
+		if reasonMissing || planMissing || dueMissing {
+			nodesLeft++
+		}
+	}
+	return nodesLeft, reasonLeft
+}
+
 // intakeMissingTx 在事务里读出承接方案并判断还差什么;asIs 是立项时的步骤。
 // 台账模式额外要求不互通节点的原因与每个问题节点的结束日;新流程的分支由调用方传入。
 func intakeMissingTx(ctx context.Context, q runner, pr *Project, asIs []Step) ([]string, error) {
@@ -1120,6 +1155,12 @@ func buildIntakeView(ctx context.Context, q runner, pr *Project, st StageTemplat
 		return nil, err
 	}
 	v.Missing = intakeMissing(base, row, merged, validLevel(pr.Value), validLevel(pr.Complexity), pr.ledger(), branchVal)
+	// 「还差几项」按节点数(2026-12-28):motion 线不写原因与方案,恒为 0;其余与 missing[] 同一份节点口径
+	if branchVal == BranchMotion {
+		v.NodesLeft, v.ReasonNodesLeft = 0, 0
+	} else {
+		v.NodesLeft, v.ReasonNodesLeft = nodesLeftCounts(base, merged, pr.ledger())
+	}
 	// 台账模式:原因分析先行——给出当前步与原因缺口(全部类别,含不互通;不互通的衔接结论照旧归 CTO)。
 	// 原因从全齐变回不齐时,已写的实施方案保留,只是不能再改(写入口在 handleIntakeSolution 拦)。
 	// 新流程的优化线(motion)三类节点只读展示、不写原因 / 方案,这里按「没有缺口」呈现,避免误导
@@ -1136,6 +1177,15 @@ func buildIntakeView(ctx context.Context, q runner, pr *Project, st StageTemplat
 			}
 		}
 	}
+	// 当前这张图是否已核对(2026-12-28):老流程 / 非台账恒为 true;新流程未定线时按最近一次核对
+	// 留下的流程图指纹与当前定义比对——改过图即失效,要重新核对才能定线;已定线后恒为 true
+	var curSteps []Step
+	if p != nil {
+		curSteps = p.Steps
+	}
+	if v.ChartChecked, err = chartCheckedTx(ctx, q, pr, curSteps); err != nil {
+		return nil, err
+	}
 	// 分行自定义节点的标记(新流程 PM 核实时标;老流程恒为空)。canDecide 与提交判断接口同一道门:
 	// PM 一方 / PMO 岗位 / 管理员,项目在进行中且还停在分析(阶段进行中),没判断过
 	if newFlow {
@@ -1145,6 +1195,15 @@ func buildIntakeView(ctx context.Context, q runner, pr *Project, st StageTemplat
 		fillCustomNodeNames(v.Branch.CustomNodes, asIs)
 		v.Branch.CanDecide = phase == PhaseVerify && mayDecideBranch(c) &&
 			pr.Status == ProjActive && pr.CompletionStatus == "" && cur.Status == StageInProgress
+		// 改图入口(2026-12-28 第 2、5 条):PM 一方在四个环节能改,管理员兜底,PMO 不能
+		v.Branch.CanEditChart = newFlowMayEditChart(c, pr, cur, branchVal)
+	} else {
+		// 老流程与非台账:行为不变——沿用 editFlow 的人群,图没锁(确认之前)且分析还在进行时能改
+		locked, err := chartLockedTx(ctx, q, pr)
+		if err != nil {
+			return nil, err
+		}
+		v.Branch.CanEditChart = !locked && c.editFlow() && cur.Status == StageInProgress
 	}
 
 	live := pr.Status == ProjActive

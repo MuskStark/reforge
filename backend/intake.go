@@ -439,12 +439,15 @@ type IntakeSummary struct {
 
 // branchInfo 新流程的分支判断现状(GET /intake 的 branch 字段)。
 // decided 按「已写出 custom / motion」算——立项切换标记(branch 为空)不算判断;
-// value 未判断时为 null。canDecide = 还没判断且当前登录人有权限、项目停在进行中。
+// value 未判断时为 null。canDecide = 还没判断且当前登录人有权限、项目停在进行中;
+// canEditChart = 当前登录人此刻能不能改这张流程图的步骤(2026-12-28 按第 2、5 条算:
+// PM 一方在 核实 / 初步分析 / 科技经办评估中 / 流程优化 能改,管理员兜底,PMO 不能)。
 type branchInfo struct {
-	Decided     bool               `json:"decided"`
-	Value       *string            `json:"value"` // "custom" | "motion" | null
-	CanDecide   bool               `json:"canDecide"`
-	CustomNodes []branchCustomNode `json:"customNodes"`
+	Decided      bool               `json:"decided"`
+	Value        *string            `json:"value"` // "custom" | "motion" | null
+	CanDecide    bool               `json:"canDecide"`
+	CanEditChart bool               `json:"canEditChart"`
+	CustomNodes  []branchCustomNode `json:"customNodes"`
 }
 
 // IntakeView 承接的完整视图
@@ -489,10 +492,19 @@ type IntakeView struct {
 	ReasonsLeft     int    `json:"reasonsLeft"`     // 还差几个节点的原因
 	// 当前登录人是哪几条推进线的负责人(能改自己那一条的原因、方案与节点状态)
 	OwnLines []string `json:"ownLines"`
+	// 当前这张流程图是否已核对(2026-12-28 核实三小步的第①步)。老流程项目与非台账项目恒为 true;
+	// 新流程未定线时,最近一次核对之后图又改过(指纹对不上)即为 false,要重新核对才能定线;
+	// 已定线后不再要求重新核对,恒为 true
+	ChartChecked bool `json:"chartChecked"`
+	// 「还差几项」按节点数(2026-12-28):nodesLeft = 还没写齐实施方案的问题节点数——原因 /
+	// 怎么线上化 / 结束日(台账)任缺其一就算一个;reasonNodesLeft = 还没写原因的问题节点数。
+	// 与 missing[] 同一份节点口径,只是按节点数汇总(missing[] 按字段的口径保留不动)
+	NodesLeft       int `json:"nodesLeft"`
+	ReasonNodesLeft int `json:"reasonNodesLeft"`
 	// 新流程(2026-12-25):老流程项目恒为 false(前端不出现核实步骤);新流程未判断时 chartConfirmed
 	// 对前端表现为 false(写不了原因),判断之后为 true——判断取代确认成为流程图的锁点
-	NewFlow bool       `json:"newFlow"`
-	Branch  branchInfo `json:"branch"`
+	NewFlow bool            `json:"newFlow"`
+	Branch  branchInfo      `json:"branch"`
 	Can     map[string]bool `json:"can"`
 }
 

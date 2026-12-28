@@ -2172,3 +2172,13 @@ summary,
     opacity: 0;
   }
 }
+
+/* 流程图画布固定浅色(2026-12-28):节点都是按浅色设计的,流程图库默认跟随系统深色模式,
+   深色下会把画布底色换成近黑、节点浮在黑底上很刺眼。这里把库的深浅两套画布变量统一成透明,
+   底色交给外层容器(浅色玻璃);网点颜色由 <Background color> 显式指定,不跟随主题 */
+.react-flow {
+  --xy-background-color: transparent;
+  --xy-background-color-dark: transparent;
+  --xy-minimap-background-color: transparent;
+  background-color: transparent;
+}

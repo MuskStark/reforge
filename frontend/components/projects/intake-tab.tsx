@@ -18,7 +18,6 @@ import { IntakeAssessment } from "@/components/projects/intake-assessment";
 import { IntakeFinal } from "@/components/projects/intake-final";
 import { SupportDialog, SupportPanel } from "@/components/projects/intake-support";
 import { SummaryItems } from "@/components/projects/intake-summary-items";
-import { BranchCard, MotionCard } from "@/components/projects/intake-newflow";
 import { LedgerLifeRail } from "@/components/projects/ledger-bits";
 import { TONE_DOT, eventLine } from "@/components/projects/activity-tab";
 import { MemberRow } from "@/components/projects/stage-rail";
@@ -188,10 +187,8 @@ export function IntakeTab({ ctx, ledgerMode }: { ctx: DetailCtx; ledgerMode?: bo
         {/* 当前环节的操作面板 */}
         {early && <IntakeTriage v={v} project={project} me={me} onSaved={ctx.refresh} />}
         {assigning && early && <IntakeAssign v={v} project={project} users={users} me={me} onSaved={ctx.refresh} />}
-        {/* 新流程 · PM 核实流程:标分行自定义节点、定线 */}
-        {newFlow && phase === "verify" && (
-          <BranchCard v={v} project={project} process={ctx.process} onSaved={ctx.refresh} mode="verify" />
-        )}
+        {/* 新流程(2026-12-25 起)的核实 / 流程优化面板已迁到方案 A 外壳的整页任务卡(project-shell.tsx),
+            这里的 IntakeTab 只服务老流程项目(newFlow 为 false),所以不再渲染它们 */}
         {phase === "advance" && (
           <>
             <IntakeSolution
@@ -207,16 +204,6 @@ export function IntakeTab({ ctx, ledgerMode }: { ctx: DetailCtx; ledgerMode?: bo
               onAddMembers={() => ctx.setMembersOpen(true)}
               onGoFlow={() => ctx.goTab("flow")}
             />
-            {/* 新流程 · 科技经办线:已定线的结论与「改线」入口(分析提交前 PM 与 PMO 都可改) */}
-            {newFlow && v.branch?.decided && <BranchCard v={v} project={project} process={ctx.process} onSaved={ctx.refresh} mode="strip" />}
-          </>
-        )}
-        {/* 新流程 · 流程优化线:动议登记与进度上报(动议在另一个系统提交);上报完成后 phase 变 confirm,
-            PMO 的最终确认仍在这张卡里。改线入口在结论条里,由组件按环节与身份判断 */}
-        {motionLine && (phase === "motion" || phase === "confirm") && (
-          <>
-            <MotionCard project={project} me={me} onSaved={ctx.refresh} />
-            {v.branch?.decided && phase === "motion" && <BranchCard v={v} project={project} process={ctx.process} onSaved={ctx.refresh} mode="strip" />}
           </>
         )}
         {phase === "assess" && <IntakeAssessment key={v.reviewId} v={v} project={project} me={me} onSaved={ctx.refresh} ledgerMode={ledgerMode} />}

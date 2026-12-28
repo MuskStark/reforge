@@ -1,0 +1,117 @@
+/* ============================================================
+   ReForge 设计 token · 第三版(玻璃保留、装饰去掉)
+   方向:冷静、准确、有秩序。玻璃是材质,不是装饰;
+   颜色只留给有含义的地方:节点状态、逾期分级、一个强调色。
+   ============================================================ */
+
+:root {
+  /* 字体:思源黑体,自托管可变字重;系统黑体作回退 */
+  --font: "Noto Sans SC", "PingFang SC", "Source Han Sans SC", "Microsoft YaHei", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* 中性色(冷灰,略带蓝) */
+  --bg: #edf0f5;
+  --bg-2: #f5f7fa;
+  --surface-solid: #ffffff;
+  --raised: #f2f4f8;
+  --fill: rgba(28, 36, 52, 0.06);
+  --fill-2: rgba(28, 36, 52, 0.1);
+
+  /* 玻璃 */
+  --glass: rgba(255, 255, 255, 0.62);
+  --glass-2: rgba(255, 255, 255, 0.46);
+  --glass-strong: rgba(255, 255, 255, 0.82);
+  --glass-line: rgba(255, 255, 255, 0.7);
+  --blur: 24px;
+
+  /* 细线 */
+  --hair: rgba(28, 36, 52, 0.08);
+  --hair-strong: rgba(28, 36, 52, 0.16);
+
+  /* 文字三档 */
+  --ink: #1a1f29;
+  --ink-2: #586072;
+  --ink-3: #868e9f;
+
+  /* 强调色:全站只有一个 */
+  --accent: #0071e3;
+  --accent-deep: #005bb5;
+  --accent-soft: rgba(0, 113, 227, 0.1);
+  --accent-ring: rgba(0, 113, 227, 0.2);
+
+  /* 语义色:只用来说明状态 */
+  --red: #d93025;
+  --red-deep: #b3261e;
+  --red-soft: rgba(217, 48, 37, 0.1);
+  --amber: #e2910a;
+  --amber-deep: #8f5a00;
+  --amber-soft: rgba(226, 145, 10, 0.14);
+  --green: #2e9e62;
+  --green-deep: #1d7443;
+  --green-soft: rgba(46, 158, 98, 0.12);
+
+  /* 圆角:由小到大,内层 = 外层 - 间距 */
+  --r-tag: 6px;
+  --r-ctl: 10px;
+  --r-card: 16px;
+  --r-panel: 20px;
+
+  /* 字号 */
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-14: 14px;
+  --fs-15: 15px;
+  --fs-17: 17px;
+  --fs-20: 20px;
+  --fs-24: 24px;
+  --fs-28: 28px;
+  --fs-32: 32px;
+
+  /* 动效:一条曲线 */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --t-fast: 150ms;
+  --t-enter: 320ms;
+
+  --shell-w: 248px;
+  --shell-gap: 16px;
+}
+
+/* 深色(监控大屏):同一套变量,换成夜色。玻璃变成深色半透 */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #070b14;
+  --bg-2: #0b1120;
+  --surface-solid: #111827;
+  --raised: #1a2334;
+  --fill: rgba(255, 255, 255, 0.06);
+  --fill-2: rgba(255, 255, 255, 0.1);
+
+  --glass: rgba(20, 28, 46, 0.6);
+  --glass-2: rgba(16, 23, 38, 0.5);
+  --glass-strong: rgba(26, 35, 56, 0.86);
+  --glass-line: rgba(148, 180, 240, 0.14);
+
+  --hair: rgba(160, 190, 240, 0.1);
+  --hair-strong: rgba(160, 190, 240, 0.22);
+
+  --ink: #e8edf6;
+  --ink-2: #a6b2c8;
+  --ink-3: #7684a0;
+
+  --accent: #38bdf8;
+  --accent-deep: #7dd3fc;
+  --accent-soft: rgba(56, 189, 248, 0.14);
+  --accent-ring: rgba(56, 189, 248, 0.28);
+
+  --red: #f0524a;
+  --red-deep: #ff8a80;
+  --red-soft: rgba(240, 82, 74, 0.18);
+  --amber: #f5b03c;
+  --amber-deep: #fcd38a;
+  --amber-soft: rgba(245, 176, 60, 0.16);
+  --green: #3ecf8e;
+  --green-deep: #86efb0;
+  --green-soft: rgba(62, 207, 142, 0.16);
+
+  --blur: 18px;
+}

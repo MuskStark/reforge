@@ -1170,14 +1170,17 @@ func (b *projectBundle) view(pr *Project, users []*User, c caps) *ProjectView {
 	v.PendingOn = pendingOnOf(pr.template(), pr, stages[pr.CurrentStage], v.HasPM)
 	v.Can = c.flags()
 	// 流程图确认(见 chart_confirm.go):非台账项目恒为已确认。台账项目分两路:
-	// 新流程的锁点是「提交分支判断」——判断之前对前端表现为 false(写不了原因),判断后为 true,
-	// 没有单独的确认按钮;老流程照旧走「确认流程图」那一步
+	// 老流程照旧走「确认流程图」那一步。新流程(2026-12-28)分三处:
+	//   - 原因 / 方案的锁点仍是「提交分支判断」:判断之前对前端表现为 false(写不了原因),判断后为 true;
+	//   - confirmChart = 还没定线时 PM 一方能点「流程图没问题,下一步」(POST /chart/check 的同一道门);
+	//   - editFlow 仍是「能打开流程编辑器」的旧口径(成员 / CTO / PMO 都能改名与申报人),定线之后关闭。
+	//     能不能改**步骤**不在这里看:入口显隐用 GET /intake 的 branch.canEditChart,服务端由 chartEditBlockTx 拦
 	if !pr.ledger() {
 		v.ChartConfirmed = true
 	} else if val, isNew := b.branch[pr.ID]; isNew {
 		v.NewFlow = true
 		v.ChartConfirmed = val != ""
-		v.Can["confirmChart"] = false // 新流程没有单独的确认按钮:判断取代确认(见 branch.go)
+		v.Can["confirmChart"] = val == "" && pr.Status == ProjActive && mayConfirmChart(c)
 		if v.ChartConfirmed {
 			v.Can["editFlow"] = false
 		}

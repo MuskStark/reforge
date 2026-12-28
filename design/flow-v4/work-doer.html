@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ReForge · 工作台(重设计)— 业务经办</title>
+<link rel="stylesheet" href="assets/font/font.css">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="base.css">
+<style>
+  /* ==== 页面私有：一张按动作分组的清单，没有右栏 ==== */
+  .wb { display: flex; flex-direction: column; gap: 16px; max-width: 880px; }
+
+  /* 组头：动作 + 数量 + 一句大白话(一行收完) */
+  .grp-h { flex-wrap: wrap; row-gap: 2px; }
+  .grp-h .cnt {
+    display: inline-grid; place-items: center;
+    min-width: 18px; height: 18px; padding: 0 5px;
+    border-radius: var(--r-tag); background: var(--fill-2);
+    color: var(--ink-2); font-size: 11px; font-weight: 500; line-height: 1;
+  }
+  .grp-h .hint { color: var(--ink-3); }
+  .grp-h.divider, .fold.divider > summary { border-top: 1px solid var(--hair); margin-top: 8px; }
+  .grp-h.divider { padding-top: 16px; }
+
+  /* 行尾的期限文字：红 = 逾期，琥珀 = 临期，灰 = 不着急 */
+  .due { flex-shrink: 0; color: var(--ink-3); font-size: var(--fs-13); font-weight: 500; white-space: nowrap; }
+  .due.danger { color: var(--red-deep); }
+  .due.warn { color: var(--amber-deep); }
+
+  /* 状态圆点：红 = 逾期，琥珀 = 临期，灰 = 不用动手 */
+  .st-dot { width: 8px; height: 8px; flex-shrink: 0; border-radius: 50%; background: var(--hair-strong); }
+  .st-dot.red { background: var(--red); }
+  .st-dot.amber { background: var(--amber); }
+
+  /* 副行里的强调：白底黑字为普通数字，琥珀为临期提醒 */
+  .row-sub b { color: var(--ink); font-weight: 500; }
+  .row-sub .warn { color: var(--amber-deep); font-weight: 500; white-space: nowrap; }
+
+  /* 可折叠的摘要行：在等别人 / 显示全部 */
+  .fold > summary {
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    min-height: 44px; padding: 0 20px;
+    color: var(--accent-deep); font-size: var(--fs-13); font-weight: 500;
+    cursor: pointer; list-style: none;
+    transition: background var(--t-fast) var(--ease);
+  }
+  .fold > summary::-webkit-details-marker { display: none; }
+  .fold > summary:hover { background: rgba(255, 255, 255, 0.4); }
+  .fold > summary .ic { transition: transform var(--t-fast) var(--ease); }
+  .fold[open] > summary .ic { transform: rotate(180deg); }
+  .fold[open] > summary { border-bottom: 1px solid var(--hair); }
+  .fold[open] .rows .row:first-child { border-top: 0; }
+  .fold .when-open { display: none; }
+  .fold[open] .when-closed { display: none; }
+  .fold[open] .when-open { display: inline; }
+
+  /* 在等别人的行：矮一点、轻一点 */
+  .fold .row { min-height: 52px; }
+  .fold .row-title { font-size: var(--fs-14); }
+
+  /* 底部小小的「我参与的项目」入口：整张清单之外的唯一出口 */
+  .wb-foot { justify-content: center; gap: 4px; border-top: 0; }
+  .wb-foot:hover { background: rgba(255, 255, 255, 0.4); }
+</style>
+</head>
+<body class="app">
+<div id="shell" data-active="work" data-count-work="3" data-count-inbox="6" data-cta="1" data-user="沈知行" data-role="业务经办" data-monitor="0"></div>
+
+<main class="page">
+  <header class="pg-head">
+    <div>
+      <h1>工作台</h1>
+      <p class="pg-lede">今天你有 <b>3 件事</b>：<b>2 件</b>动手做、<b>1 件</b>点头确认，做完今天就清了。</p>
+    </div>
+  </header>
+
+  <div class="wb">
+    <section class="card glass">
+      <!-- 等你做 -->
+      <div class="grp-h"><b>等你做</b><span class="cnt">2</span><span class="hint">按要紧程度排的，做完一条少一条</span></div>
+      <div class="rows">
+        <a class="row" href="#">
+          <span class="st-dot red"></span>
+          <span class="row-main">
+            <span class="row-title ellip">对公账户开销户线上审批</span>
+            <span class="row-sub">替项目经理林晚代管 · 流程图等你标注：哪些节点只能柜台办、哪些能搬线上</span>
+          </span>
+          <span class="row-act"><span class="due danger">已等 6 天</span><button class="btn btn-soft">去标注</button></span>
+        </a>
+        <a class="row" href="#">
+          <span class="st-dot amber"></span>
+          <span class="row-main">
+            <span class="row-title ellip">个人存款证明开具流程</span>
+            <span class="row-sub">替项目经理林晚代管 · 原因分析还差 2 段：写清楚为什么开证明还要本人来柜台</span>
+          </span>
+          <span class="row-act"><span class="due warn">还剩 2 天</span><button class="btn btn-soft">去写</button></span>
+        </a>
+      </div>
+
+      <!-- 等你确认 -->
+      <div class="grp-h divider"><b>等你确认</b><span class="cnt">1</span><span class="hint">对方说改完了，你核对没问题点确认，节点就关了</span></div>
+      <div class="rows">
+        <a class="row" href="#">
+          <span class="st-dot"></span>
+          <span class="row-main">
+            <span class="row-title ellip">抵押对公批复线上化</span>
+            <span class="row-sub">科技经办改完了 2 个节点：批复意见线上留痕、审批表不再纸面传</span>
+          </span>
+          <span class="row-act"><button class="btn btn-primary">去确认</button></span>
+        </a>
+      </div>
+
+      <!-- 在等别人：收成一行摘要，不需要动手 -->
+      <details class="fold divider">
+        <summary><span>另有 2 个项目在等别人，不需要你动手</span><span data-icon="chevron-down:14"></span></summary>
+        <div class="rows">
+          <a class="row" href="#">
+            <span class="st-dot amber"></span>
+            <span class="row-main">
+              <span class="row-title ellip">对公合同用印线上审批</span>
+              <span class="row-sub">在等科技经办评审 · <span class="warn">已经 11 天</span></span>
+            </span>
+            <span class="row-act"><button class="btn btn-ghost btn-sm">提醒一下</button></span>
+          </a>
+          <a class="row" href="#">
+            <span class="st-dot"></span>
+            <span class="row-main">
+              <span class="row-title ellip">票据贴现内控审查</span>
+              <span class="row-sub">在等科技经办出方案 · 第 4 天</span>
+            </span>
+            <span class="row-act"><button class="btn btn-ghost btn-sm">提醒一下</button></span>
+          </a>
+        </div>
+      </details>
+
+      <!-- 要留意 -->
+      <div class="grp-h divider"><b>要留意</b><span class="cnt">1</span><span class="hint">还没轮到你，但快了</span></div>
+      <div class="rows">
+        <a class="row" href="#">
+          <span class="st-dot amber"></span>
+          <span class="row-main">
+            <span class="row-title ellip">外币存款利率备案</span>
+            <span class="row-sub">最近的节点 <b>1-02</b> 到期 · <span class="warn">还剩 5 天</span>，备案表要提前备齐</span>
+          </span>
+          <span class="row-act"><button class="btn btn-ghost btn-sm">看一看</button></span>
+        </a>
+      </div>
+    </section>
+
+    <a class="card glass card-foot wb-foot" href="#">我参与的 4 个项目 · 看全部进展<span data-icon="chevron-right:14"></span></a>
+  </div>
+</main>
+
+<script src="tools/icons.js"></script>
+<script src="tools/shell.js"></script>
+</body>
+</html>

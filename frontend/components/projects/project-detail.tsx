@@ -38,9 +38,11 @@ import { FlowChartModal } from "@/components/flow-chart";
 import { DecisionSummary } from "@/components/decision-summary";
 import { LedgerTab } from "@/components/projects/ledger-tab";
 import { LedgerLifeRail, ledgerPhaseBadge } from "@/components/projects/ledger-bits";
+import { NewFlowShell } from "@/components/projects/project-shell";
 import { Dialog, DialogActions, DialogHeader, Field } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import "@/components/projects/project-page.css";
 
 export type DetailTab = "intake" | "ledger" | "overview" | "plan" | "review" | "flow" | "activity";
 
@@ -95,6 +97,9 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
   /** 承接的完整视图(有承接摘要的项目才拉):newFlow / branch 只有这里有,
    *  列表摘要判断不了分析中的新流程项目(progress.ledger 要进入推进中后才有值) */
   const [intakeView, setIntakeView] = useState<IntakeView | null>(null);
+  /** 承接视图是否已经读到(成功或失败);有承接摘要的项目在它回来之前先不出旧外壳,
+   *  免得新流程项目先闪一帧老界面再切到方案 A 外壳 */
+  const [intakeReady, setIntakeReady] = useState(false);
   /** 地址栏指定的 / 当前所在的标签。
    *  "gate" = 当前关卡(评审类通知用):承接阶段的技术可行性评估在「承接」里,其余关卡在「评审」里;
    *  null = 还没定(等读到项目后按承接是否走完决定默认落点) */
@@ -110,8 +115,6 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
   /** 页头「修改流程」要打开的编辑器:等「流程」标签页挂载后由它消费 */
   const [flowEdit, setFlowEdit] = useState<FlowEditor | null>(null);
   const [statusAsk, setStatusAsk] = useState<"on_hold" | "active" | "done" | "cancelled" | null>(null);
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
   /** 「交给 BH 管理」弹层与「收回」确认;managerBusy 挡住连点 */
   const [transferOpen, setTransferOpen] = useState(false);
   const [takeBackAsk, setTakeBackAsk] = useState(false);
@@ -150,6 +153,7 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
       const phaseNow = p.intake?.phase ?? (p.completionStatus === "pending" ? "confirm" : p.status === "done" ? "done" : "running");
       // 承接视图先读到:动议线(核实后走了流程优化)的项目没有节点台账,「待确认」也落在「承接」
       const iv = await intakeP;
+      setIntakeReady(true);
       const motionLine = iv?.newFlow === true && iv.branch?.value === "motion";
       // 地址栏没指定标签时的默认落点:台账项目在推进中 / 待确认时落在「节点台账」;
       // 承接还没走完的先进「承接」;其余进「概览」。只在第一次读到项目时定,之后不拽人
@@ -210,25 +214,6 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
     [id],
   );
 
-  const changeStatus = async () => {
-    if (!statusAsk || !project) return;
-    setBusy(true);
-    try {
-      const p = await authFetch<ProjectView>(`/api/projects/${id}/status`, {
-        method: "POST",
-        body: JSON.stringify({ status: statusAsk, note }),
-      });
-      setProject(p);
-      toast.success(`项目${STATUS_LABEL[statusAsk]}`);
-      setStatusAsk(null);
-      setNote("");
-    } catch (e) {
-      toast.error("操作失败", { description: e instanceof Error && e.message !== "UNAUTHORIZED" ? e.message : "请重试" });
-    } finally {
-      setBusy(false);
-    }
-  };
-
   // 把整个项目交给一位 BH 管理(收回传空 userId);接口返回最新项目视图,替换本地状态即可
   const setManager = async (userId: string, name: string) => {
     setManagerBusy(true);
@@ -257,6 +242,9 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
       </>
     );
   }
+  // 新流程(2026-12-25 起):有承接摘要但还没读到时先等一帧,免得先闪老界面再切换;
+  // 老流程项目(intakeView.newFlow !== true)照旧走下面的旧外壳
+  if (project.intake && !intakeReady) return <StateLine>加载中…</StateLine>;
 
   const cur = project.stages[project.currentStage - 1];
   // 台账模式的 CTO 评估没有模板评审人,表决只认 CTO(后端按 CTO 或签),不能回落到「能管理项目就能表决」
@@ -270,7 +258,8 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
   // 流程定义改的是 To-Be 工作副本:项目里的 PM / BH / TH、CTO 与管理员都能改,项目结束后锁定;
   // 提交人另有改单窗口——自己提交的需求还没被处理(等初级分析)时可自行修改
   const ended = project.status === "done" || project.status === "cancelled";
-  // 流程图确认之后锁定:原因和方案都是按那张图写的,改图入口一并收起(服务端另有一道检查)
+  // 流程图确认之后锁定:原因和方案都是按那张图写的,改图入口一并收起(服务端另有一道检查)。
+  // 新流程项目的页头改图入口在 project-shell 里,按 GET /intake 的 branch.canEditChart 显隐,不走这里
   const chartLocked = !!project.chartConfirmed;
   const canEditFlow = (project.can.editFlow || canEditSubmission(me.id, project)) && !ended && !!process && !chartLocked;
   // 项目正停在承接阶段:这一段的指派、提交、评估、终审都在「承接」标签里,页头按钮直接带过去
@@ -340,6 +329,11 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
     setUpdateOpen,
     setFlowChartOpen,
   };
+
+  // 新流程(2026-12-25 起):整页走方案 A「一步一步走」外壳(project-shell.tsx),老界面不再渲染
+  if (intakeView?.newFlow === true) {
+    return <NewFlowShell ctx={ctx} intakeView={intakeView} ledger={ledger} setLedger={setLedger} ledgerNode={ledgerNode} setLedgerNode={setLedgerNode} />;
+  }
 
   return (
     <>
@@ -551,44 +545,7 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
         />
       )}
 
-      {statusAsk && (
-        <Dialog onClose={() => setStatusAsk(null)} labelledBy="status-title">
-          <DialogHeader
-            id="status-title"
-            title={{ on_hold: "搁置项目", active: "恢复推进", done: "标记项目完成", cancelled: "取消项目" }[statusAsk]}
-            subtitle={
-              statusAsk === "on_hold"
-                ? "搁置后流程暂停推进，成员会收到通知；可随时恢复。"
-                : statusAsk === "done"
-                  ? project.can.assign
-                    ? `核准项目完成：${acceptStage?.name ?? "验收阶段"}已通过、复盘结束。完成后成员会收到通知。`
-                    : `提交完成申请：由 PMO 核准后项目才会标记完成，成员会收到核准结果的通知。`
-                  : "取消后项目不再推进，仍在等待的评审一并作废。"
-            }
-            onClose={() => setStatusAsk(null)}
-          />
-          {statusAsk !== "active" && (
-            <div className="mt-4">
-              <Field label="说明" hint={statusAsk === "cancelled" ? "必填" : "选填"} required={statusAsk === "cancelled"}>
-                <Textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder={statusAsk === "cancelled" ? "请说明取消原因" : "补充说明"} />
-              </Field>
-            </div>
-          )}
-          <DialogActions>
-            <button type="button" onClick={() => setStatusAsk(null)} className="btn btn-glass">
-              取消
-            </button>
-            <button
-              type="button"
-              disabled={busy || (statusAsk === "cancelled" && !note.trim())}
-              onClick={() => void changeStatus()}
-              className={cn("btn", statusAsk === "done" || statusAsk === "active" ? "btn-primary" : "btn-glass")}
-            >
-              {{ on_hold: "搁置", active: "恢复", done: project.can.assign ? "标记完成" : "提交申请", cancelled: "确认取消" }[statusAsk]}
-            </button>
-          </DialogActions>
-        </Dialog>
-      )}
+      {statusAsk && <StatusDialog project={project} ask={statusAsk} onClose={() => setStatusAsk(null)} onSaved={loadAll} />}
 
       {/* 交给 BH 管理:只列这个项目里的 BH,一人一颗「交给 TA」 */}
       {transferOpen && (
@@ -675,7 +632,8 @@ function ProjectDetailBody({ id, me }: { id: string; me: SessionUser }) {
 }
 
 /** 导出:Markdown 报告(给人看)或 JSON(完整数据) */
-function ExportMenu({ id, name }: { id: string; name: string }) {
+/** 导出:Markdown 报告(给人看)或 JSON(完整数据)。方案 A 外壳的页头也用 */
+export function ExportMenu({ id, name }: { id: string; name: string }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -943,7 +901,7 @@ function ProgressPanel({ ctx }: { ctx: DetailCtx }) {
 
 /* ---------------- 概览 ---------------- */
 
-function OverviewTab({
+export function OverviewTab({
   ctx,
   onStatus,
   isLedger,
@@ -1497,5 +1455,77 @@ function OverviewTab({
         </Dialog>
       )}
     </div>
+  );
+}
+
+/** 项目状态变更的确认弹层(搁置 / 恢复 / 完成 / 取消):老外壳与方案 A 外壳共用 */
+export function StatusDialog({
+  project,
+  ask,
+  onClose,
+  onSaved,
+}: {
+  project: ProjectView;
+  ask: "on_hold" | "active" | "done" | "cancelled";
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const acceptStage = acceptStageOf(project);
+  const go = async () => {
+    setBusy(true);
+    try {
+      await authFetch<ProjectView>(`/api/projects/${project.id}/status`, {
+        method: "POST",
+        body: JSON.stringify({ status: ask, note }),
+      });
+      toast.success(`项目${STATUS_LABEL[ask]}`);
+      setNote("");
+      await onSaved();
+      onClose();
+    } catch (e) {
+      toast.error("操作失败", { description: e instanceof Error && e.message !== "UNAUTHORIZED" ? e.message : "请重试" });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog onClose={onClose} labelledBy="status-title">
+      <DialogHeader
+        id="status-title"
+        title={{ on_hold: "搁置项目", active: "恢复推进", done: "标记项目完成", cancelled: "取消项目" }[ask]}
+        subtitle={
+          ask === "on_hold"
+            ? "搁置后流程暂停推进，成员会收到通知；可随时恢复。"
+            : ask === "done"
+              ? project.can.assign
+                ? `核准项目完成：${acceptStage?.name ?? "验收阶段"}已通过、复盘结束。完成后成员会收到通知。`
+                : `提交完成申请：由 PMO 核准后项目才会标记完成，成员会收到核准结果的通知。`
+              : "取消后项目不再推进，仍在等待的评审一并作废。"
+        }
+        onClose={onClose}
+      />
+      {ask !== "active" && (
+        <div className="mt-4">
+          <Field label="说明" hint={ask === "cancelled" ? "必填" : "选填"} required={ask === "cancelled"}>
+            <Textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder={ask === "cancelled" ? "请说明取消原因" : "补充说明"} />
+          </Field>
+        </div>
+      )}
+      <DialogActions>
+        <button type="button" onClick={onClose} className="btn btn-glass">
+          取消
+        </button>
+        <button
+          type="button"
+          disabled={busy || (ask === "cancelled" && !note.trim())}
+          onClick={() => void go()}
+          className={cn("btn", ask === "done" || ask === "active" ? "btn-primary" : "btn-glass")}
+        >
+          {{ on_hold: "搁置", active: "恢复", done: project.can.assign ? "标记完成" : "提交申请", cancelled: "确认取消" }[ask]}
+        </button>
+      </DialogActions>
+    </Dialog>
   );
 }

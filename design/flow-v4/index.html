@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-width=1">
+<title>ReForge · 第四版设计稿 · 方案 A「一步一步走」（讨论稿）</title>
+<link rel="stylesheet" href="assets/font/font.css">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="base.css">
+<style>
+  body { padding: 24px 24px 80px; }
+  .wrap { max-width: 1560px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px; }
+  .lead h1 { font-size: 22px; font-weight: 700; margin: 0 0 6px; }
+  .lead p { margin: 0; color: var(--ink-2); font-size: 14px; line-height: 1.6; }
+  .sec h2 { font-size: 16px; font-weight: 700; margin: 0 0 4px; }
+  .sec .sub { color: var(--ink-3); font-size: 13px; margin: 0 0 12px; }
+  .cmp { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+  .col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .col h3 { font-size: 13px; font-weight: 500; margin: 0; color: var(--ink-2); display: flex; align-items: center; gap: 8px; }
+  .col h3 b { color: var(--ink); font-weight: 700; }
+  .frame { width: 100%; max-width: 100%; align-self: start; overflow: hidden; border-radius: 16px; border: 1px solid var(--hair); background: transparent; box-shadow: 0 1px 2px rgba(28,36,52,.04); }
+  .frame iframe, .frame img { width: 1440px; height: auto; border: 0; display: block; transform-origin: top left; }
+  .frame.mobile iframe, .frame.mobile img { width: 390px; margin: 0 auto; }
+  .fit { position: relative; }
+  .bar { display: flex; gap: 12px; align-items: center; font-size: 12px; color: var(--ink-3); flex-wrap: wrap; }
+  .bar a { color: var(--accent-deep); text-decoration: none; }
+  .bar .px { color: var(--ink-2); }
+  .q { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .q .card { padding: 14px 16px; }
+  .q h4 { font-size: 14px; margin: 0 0 6px; }
+  .q p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ink-2); }
+  .q .opt { color: var(--ink); }
+  .note { font-size: 12.5px; color: var(--ink-3); line-height: 1.6; }
+  @media (max-width: 900px) { .cmp, .cmp.three, .q { grid-template-columns: 1fr; } }
+  .cmp.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .cmp.three .frame { max-width: 420px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="lead">
+    <h1>第四版设计稿 · 方案 A「一步一步走」</h1>
+    <p>
+      2026-12-28。方向已定：整体按方案 A 设计——每个页面只有「现在该做的事」，打开就是任务，背景资料收起。左边是系统现在的实时画面，右边是方案 A，按流程先后排列。
+      设计稿里的项目名和人名是虚构的。方案 B 的文件留档，不再推进。
+    </p>
+  </div>
+
+  <div class="sec">
+    <h2>这一轮新落实的两条规则</h2>
+    <div class="q">
+      <div class="card glass">
+        <h4>① PM 接到任务先核实流程图，并可自行修改</h4>
+        <p>核实拆成三小步：先核对流程图（带「修改流程图」）→ 在图上标分行自定义节点 → 定线。点了「流程图没问题」才能往下标节点。</p>
+      </div>
+      <div class="card glass">
+        <h4>② 已提交动议的，改图后必须重新提交动议</h4>
+        <p>改图权限只给 PM。已登记动议时一改图，流程回到「未提交动议」、原动议作废，PM 要重新填写一个动议。点「修改流程图」时先弹确认。</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="sec">
+    <h2>一、工作台</h2>
+    <p class="sub">四张卡变成一张清单，每个项目只出现一次。</p>
+    <div class="cmp">
+      <div class="col">
+        <h3><b>现状</b></h3>
+        <div class="frame" data-w="1440" data-cap="1400"><img src="before/work-pm-manager.png" alt="现状"></div>
+        <div class="bar"><a href="before/work-pm-manager.png" target="_blank">看原图</a></div>
+      </div>
+      <div class="col">
+        <h3><b>方案 A</b></h3>
+        <div class="frame" data-w="1440"><iframe src="work-doer.html" title="方案 A"></iframe></div>
+        <div class="bar"><a href="work-doer.html" target="_blank">单独打开</a></div>
+      </div>
+
+    </div>
+  </div>
+  <div class="sec">
+    <h2>二、流程项目列表</h2>
+    <p class="sub">一长排筛选和整块诊断收起，默认就是按紧急程度排的清单。</p>
+    <div class="cmp">
+      <div class="col">
+        <h3><b>现状</b></h3>
+        <div class="frame" data-w="1440" data-cap="1400"><img src="before/projects-pmo-list.png" alt="现状"></div>
+        <div class="bar"><a href="before/projects-pmo-list.png" target="_blank">看原图</a></div>
+      </div>
+      <div class="col">
+        <h3><b>方案 A</b></h3>
+        <div class="frame" data-w="1440"><iframe src="list.html" title="方案 A"></iframe></div>
+        <div class="bar"><a href="list.html" target="_blank">单独打开</a></div>
+      </div>
+
+    </div>
+  </div>
+  <div class="sec">
+    <h2>三、初级分析与指派（项目管理办公室）</h2>
+    <p class="sub">实时截图里没有这一步的画面，内容是照系统源码画的。</p>
+    <div class="cmp">
+      <div class="col">
+        <h3><b>现状</b></h3>
+        <div class="frame" data-w="1440" data-cap="900"><img src="before/projects-pmo-board.png" alt="现状"></div>
+        <div class="bar"><a href="before/projects-pmo-board.png" target="_blank">看原图</a></div>
+      </div>
+      <div class="col">
+        <h3><b>方案 A</b></h3>
+        <div class="frame" data-w="1440"><iframe src="a-triage.html" title="方案 A"></iframe></div>
+        <div class="bar"><a href="a-triage.html" target="_blank">单独打开</a></div>
+      </div>
+
+    </div>
+  </div>
+  <div class="sec">
+    <h2>四、核实流程 · 第①步：核对流程图</h2>
+    <p class="sub">流程图有问题直接改；点了「没问题」才能往下标节点。</p>
+    <div class="cmp">
+      <div class="col">
+        <h3><b>现状</b></h3>
+        <div class="frame" data-w="1440" data-cap="1400"><img src="before/project-verify-pm-intake.png" alt="现状"></div>
+        <div class="bar"><a href="before/project-verify-pm-intake.png" target="_blank">看原图</a></div>
+      </div>
+      <div class="col">
+        <h3><b>方案 A</b></h3>
+        <div class="frame" data-w="1440"><iframe src="a-verify.html?step=1" title="方案 A"></iframe></div>
+        <div class="bar"><a href="a-verify.html?step=1" target="_blank">单独打开</a></div>
+      </div>
+
+    </div>
+  </div>
+  <div class="sec">
+    <h2>五、核实流程 · 第②③步：标节点、定线</h2>
+    <p class="sub">流程图固定不挪，在图上标；定线两个按钮各按条件启用。</p>
+    <div class="cmp">
+      <div class="col">
+        <h3><b>现状</b></h3>
+        <div class="frame" data-w="1440" data-cap="1400"><img src="before/project-verify-pm-intake.png" alt="现状"></div>
+        <div class="bar"><a href="before/project-verify-pm-intake.png" target="_blank">看原图</a></div>
+      </div>
+      <div class="col">
+        <h3><b>方案 A</b></h3>
+        <div class="frame" data-w="1440"><iframe src="a-verify.html?step=2" title="方案 A"></iframe></div>
+        <div class="bar"><a href="a-verify.html?step=2" target="_blank">单独打开</a></div>
+      </div>
+
+    </div>
+  </div>
+  <div class="sec">
+    <h2>六、初步分析</h2>
+    <p class="sub">现状五屏多长，压到一屏多；底部固定「还差什么、交给谁」。</p>
+    <div class="cmp">
+      <div class="col">
+        <h3><b>现状</b></h3>
+        <div class="frame" data-w="1440" data-cap="1400"><img src="before/project-advance-pm-intake.png" alt="现状"></div>
+        <div class="bar"><a href="before/project-advance-pm-intake.png" target="_blank">看原图</a></div>
+      </div>
+      <div class="col">
+        <h3><b>方案 A</b></h3>
+        <div class="frame" data-w="1440"><iframe src="a-analyze.html" title="方案 A"></iframe></div>
+        <div class="bar"><a href="a-analyze.html" target="_blank">单独打开</a></div>
+      </div>
+
+    </div>
+  </div>
+  <div class="sec">
+    <h2>七、科技经办评估</h2>
+    <p class="sub">科技经办逐节点写结论；提交后的项目经理看到的是安静的等待卡。</p>
+    <div class="cmp">
+      <div class="col">
+        <h3><b>现状</b></h3>
+        <div class="frame" data-w="1440" data-cap="1400"><img src="before/project-assess-cto-intake.png" alt="现状"></div>
+        <div class="bar"><a href="before/project-assess-cto-intake.png" target="_blank">看原图</a></div>
+      </div>
+      <div class="col">
+        <h3><b>方案 A</b></h3>
+        <div class="frame" data-w="1440"><iframe src="a-assess.html?role=cto" title="方案 A"></iframe></div>
+        <div class="bar"><a href="a-assess.html?role=cto" target="_blank">单独打开</a></div>
+      </div>
+
+    </div>
+  </div>
+  <div class="sec">
+    <h2>八、流程优化 · 跟踪动议</h2>
+    <p class="sub">动议在另一个系统提交，这里只登记和上报进度。</p>
+    <div class="cmp">
+      <div class="col">
+        <h3><b>现状</b></h3>
+        <div class="frame" data-w="1440" data-cap="1400"><img src="before/project-motion-pm-intake.png" alt="现状"></div>
+        <div class="bar"><a href="before/project-motion-pm-intake.png" target="_blank">看原图</a></div>
+      </div>
+      <div class="col">
+        <h3><b>方案 A</b></h3>
+        <div class="frame" data-w="1440"><iframe src="a-motion.html?state=tracking" title="方案 A"></iframe></div>
+        <div class="bar"><a href="a-motion.html?state=tracking" target="_blank">单独打开</a></div>
+      </div>
+
+    </div>
+  </div>
+  <div class="sec">
+    <h2>九、流程优化 · 改图之后（新规则）</h2>
+    <p class="sub">PM 改了流程图：原动议作废，要重新填写一个动议，在此之前停在「未提交动议」。</p>
+    <div class="cmp">
+      <div class="col">
+        <h3><b>现状</b></h3>
+        <div class="frame" data-w="1440" data-cap="1400"><img src="before/project-motion-pm-intake.png" alt="现状"></div>
+        <div class="bar"><a href="before/project-motion-pm-intake.png" target="_blank">看原图</a></div>
+      </div>
+      <div class="col">
+        <h3><b>方案 A</b></h3>
+        <div class="frame" data-w="1440"><iframe src="a-motion.html?state=resubmit" title="方案 A"></iframe></div>
+        <div class="bar"><a href="a-motion.html?state=resubmit" target="_blank">单独打开</a></div>
+      </div>
+
+    </div>
+  </div>
+  <div class="sec">
+    <h2>十、推进中（节点台账）</h2>
+    <p class="sub">现状这一屏已经不错，只换成方案 A 的外壳、岗位用中文。</p>
+    <div class="cmp">
+      <div class="col">
+        <h3><b>现状</b></h3>
+        <div class="frame" data-w="1440" data-cap="900"><img src="before/project-running-pm-ledger.png" alt="现状"></div>
+        <div class="bar"><a href="before/project-running-pm-ledger.png" target="_blank">看原图</a></div>
+      </div>
+      <div class="col">
+        <h3><b>方案 A</b></h3>
+        <div class="frame" data-w="1440"><iframe src="a-ledger.html" title="方案 A"></iframe></div>
+        <div class="bar"><a href="a-ledger.html" target="_blank">单独打开</a></div>
+      </div>
+
+    </div>
+  </div>
+  <div class="sec">
+    <h2>十一、最终确认（项目管理办公室）</h2>
+    <p class="sub">看动议与上报记录，通过或退回；节点台账线同理。</p>
+    <div class="cmp">
+      <div class="col">
+        <h3><b>现状</b></h3>
+        <div class="frame" data-w="1440" data-cap="1400"><img src="before/project-confirm-pmo-intake.png" alt="现状"></div>
+        <div class="bar"><a href="before/project-confirm-pmo-intake.png" target="_blank">看原图</a></div>
+      </div>
+      <div class="col">
+        <h3><b>方案 A</b></h3>
+        <div class="frame" data-w="1440"><iframe src="a-confirm.html?line=motion" title="方案 A"></iframe></div>
+        <div class="bar"><a href="a-confirm.html?line=motion" target="_blank">单独打开</a></div>
+      </div>
+
+    </div>
+  </div>
+  <div class="sec">
+    <h2>十二、点「修改流程图」时先确认</h2>
+    <p class="sub">三种情形话不一样：已提交动议（要重新提交）、还在写初步分析（新增节点要补写）、还没定线（不影响什么）。</p>
+    <div class="cmp">
+      <div class="col"><h3><b>已提交动议</b></h3><div class="frame" data-w="1440" data-cap="900"><iframe src="dialog-edit-chart.html?case=motion" title="已提交动议"></iframe></div><div class="bar"><a href="dialog-edit-chart.html?case=motion" target="_blank">单独打开</a></div></div>
+      <div class="col"><h3><b>还在写初步分析</b></h3><div class="frame" data-w="1440" data-cap="900"><iframe src="dialog-edit-chart.html?case=analyze" title="还在写初步分析"></iframe></div><div class="bar"><a href="dialog-edit-chart.html?case=analyze" target="_blank">单独打开</a></div></div>
+    </div>
+      <div class="col"><h3><b>还没定线</b></h3><div class="frame" data-w="1440" data-cap="900"><iframe src="dialog-edit-chart.html?case=first" title="还没定线"></iframe></div><div class="bar"><a href="dialog-edit-chart.html?case=first" target="_blank">单独打开</a></div></div>
+  </div>
+  <div class="sec">
+    <h2>十三、手机版</h2>
+    <p class="sub">每页只留当前这一步；底部固定操作栏；定线按钮上下叠放。下面是各页首屏，点「单独打开」看完整页面。</p>
+    <div class="cmp three">
+      <div class="col"><h3><b>核实流程</b></h3><div class="frame" data-w="390" data-cap="844"><img src="shots/m-verify.png" alt="核实流程"></div><div class="bar"><a href="m-verify.html" target="_blank">单独打开</a></div></div>
+      <div class="col"><h3><b>初步分析</b></h3><div class="frame" data-w="390" data-cap="844"><img src="shots/m-analyze.png" alt="初步分析"></div><div class="bar"><a href="m-analyze.html" target="_blank">单独打开</a></div></div>
+      <div class="col"><h3><b>流程优化</b></h3><div class="frame" data-w="390" data-cap="844"><img src="shots/m-motion.png" alt="流程优化"></div><div class="bar"><a href="m-motion.html" target="_blank">单独打开</a></div></div>
+    </div>
+    <div class="cmp three">
+      <div class="col"><h3><b>推进中</b></h3><div class="frame" data-w="390" data-cap="844"><img src="shots/m-ledger.png" alt="推进中"></div><div class="bar"><a href="m-ledger.html" target="_blank">单独打开</a></div></div>
+      <div class="col"><h3><b>工作台</b></h3><div class="frame" data-w="390" data-cap="844"><img src="shots/work-mobile.png" alt="工作台"></div><div class="bar"><a href="work-mobile.html" target="_blank">单独打开</a></div></div>
+      <div class="col"><h3><b>流程项目列表</b></h3><div class="frame" data-w="390" data-cap="844"><img src="shots/list-mobile.png" alt="流程项目列表"></div><div class="bar"><a href="list-mobile.html" target="_blank">单独打开</a></div></div>
+    </div>
+  </div>
+
+  <div class="sec">
+    <h2>还要和你定的几件事</h2>
+    <div class="q">
+      <div class="card glass"><h4>1. 转科技经办线：改图之后怎么处理</h4><p>稿子里按我的建议画：改图后先回到初步分析——新增的节点补写原因和方案，去掉的自动移出，已标的自定义节点保留；已提交评估的撤回作废。推进中是否允许改图还没定。需要你确认。</p></div>
+      <div class="card glass"><h4>2. 右栏要不要彻底去掉</h4><p>项目页的成员、动态、背景、教程都收进折叠条；工作台的「我参与的项目」收成底部一条入口。</p></div>
+      <div class="card glass"><h4>3. 「还差几项」怎么数</h4><p>系统现在按字段数（还差 4 项），稿子里按节点数（还差 2 个节点没写方案）。</p></div>
+      <div class="card glass"><h4>4. 稿子里多出来的两个东西</h4><p>工作台「提醒一下」、分析页每个节点的「填好」。系统现在都没有，要不要做？</p></div>
+      <div class="card glass"><h4>5. 核实页「去提交流程优化」按钮</h4><p>稿子里：标了自定义节点后按钮禁用，要先取消全部标记。系统现在：可以直接点，确认后清掉标记。</p></div>
+      <div class="card glass"><h4>6. 列表页的排序</h4><p>稿子里「等你处理」排在有逾期的前面。也可以改成逾期最优先。</p></div>
+    </div>
+  </div>
+
+  <p class="note">实时截图在 before/（含真实数据，不进仓库）。方案 B 的文件 b-verify.html、b-analyze.html 留档。</p>
+</div>
+
+<script>
+  // 每个缩略框：按框宽缩放内容（现状截图或方案 iframe），外层定高 = 缩放后的高度，可按 data-cap 截断（transform 不改布局高度，所以必须定高）
+  function fit(box) {
+    const w = parseInt(box.dataset.w || "1440", 10);
+    const cap = parseInt(box.dataset.cap || "0", 10);
+    const el = box.querySelector("img, iframe");
+    if (!el) return;
+    if (!el.parentElement.classList.contains("fit-inner")) {
+      const inner = document.createElement("div");
+      inner.className = "fit-inner";
+      inner.style.cssText = "position:relative;overflow:hidden;width:100%;";
+      el.parentNode.insertBefore(inner, el);
+      inner.appendChild(el);
+      el.style.cssText += `;width:${w}px;max-width:none;display:block;transform-origin:top left;border:0;pointer-events:none;`;
+    }
+    const full = el.tagName === "IMG" ? el.naturalHeight : (function () { try { return el.contentDocument.documentElement.scrollHeight; } catch { return 0; } })();
+    if (!full) return;
+    const k = box.clientWidth / w;
+    const h = cap ? Math.min(cap, full) : full;
+    el.style.transform = `scale(${k})`;
+    box.style.height = Math.round(h * k) + "px";
+  }
+  function layout() { document.querySelectorAll(".frame").forEach(fit); }
+  window.addEventListener("load", () => { layout(); setTimeout(layout, 1500); });
+  window.addEventListener("resize", layout);
+</script>
+</body>
+</html>

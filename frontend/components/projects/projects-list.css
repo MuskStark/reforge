@@ -1,0 +1,463 @@
+/* ============================================================
+   流程项目页(重设计,design/flow-v4/list.html · list-mobile.html):
+   默认视图是一张按要紧程度排的清单;全池诊断收成一行可展开;筛选收成一个「只看」下拉 + 搜索;
+   看板与进度总览保留为第二、三个视图入口。
+   玻璃卡与按钮族沿用 app/globals.css 的 .glass-card / .btn / .btn-primary / .btn-glass / .btn-tint;
+   行的比例与工作台(components/projects/workbench.css)同一套。
+   ============================================================ */
+
+/* ---- 全池诊断:一行三个小数字,点开看明细 ---- */
+.pl-diag {
+  margin-bottom: 12px;
+  overflow: hidden;
+}
+.pl-diag > summary {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 48px;
+  padding: 8px 20px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 14px;
+  transition: background 0.12s ease;
+}
+.pl-diag > summary::-webkit-details-marker {
+  display: none;
+}
+.pl-diag > summary:hover {
+  background: rgba(255, 255, 255, 0.45);
+}
+.pl-diag > summary .t {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.pl-diag .dn {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.pl-diag .dn b {
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.pl-diag .dn span {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.pl-diag > summary .chev {
+  display: inline-flex;
+  margin-left: auto;
+  color: var(--ink-3);
+  transition: transform 0.15s ease;
+}
+.pl-diag > summary .chev svg {
+  width: 16px;
+  height: 16px;
+}
+.pl-diag[open] > summary .chev {
+  transform: rotate(180deg);
+}
+.pl-diag-body {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 12px;
+  padding: 4px 20px 16px;
+}
+.pl-diag-body .cell {
+  border: 1px solid var(--sep);
+  border-radius: 12px;
+  padding: 12px 16px;
+  background: rgba(255, 255, 255, 0.5);
+}
+.pl-diag-body .p {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.pl-diag-body .n {
+  margin-top: 2px;
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.pl-diag-body .n small {
+  margin-left: 4px;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+.pl-diag-body .who {
+  margin-top: 2px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.pl-diag-note {
+  grid-column: 1 / -1;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* ---- 工具条:「只看」下拉 + 搜索 + 视图入口 / 导出 ---- */
+.pl-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.pl-toolbar .spacer {
+  flex: 1;
+}
+.pl-pick {
+  position: relative;
+}
+.pl-pick > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 12px;
+  cursor: pointer;
+  list-style: none;
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: inset 0 0 0 1px rgba(60, 60, 67, 0.22);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: box-shadow 0.15s ease;
+}
+.pl-pick > summary::-webkit-details-marker {
+  display: none;
+}
+.pl-pick > summary > svg {
+  width: 15px;
+  height: 15px;
+  color: var(--ink-2);
+}
+.pl-pick > summary .num {
+  color: var(--ink-3);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.pl-pick > summary .chev {
+  display: inline-flex;
+  color: var(--ink-3);
+  transition: transform 0.15s ease;
+}
+.pl-pick > summary .chev svg {
+  width: 14px;
+  height: 14px;
+}
+.pl-pick[open] > summary .chev {
+  transform: rotate(180deg);
+}
+.pl-pick[open] > summary {
+  box-shadow: inset 0 0 0 1.5px var(--tint);
+}
+.pl-pick .menu {
+  position: absolute;
+  z-index: 30;
+  top: 44px;
+  left: 0;
+  min-width: 236px;
+  padding: 6px;
+  border-radius: 14px;
+}
+.pl-pick .menu .item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.pl-pick .menu .item:hover {
+  background: rgba(255, 255, 255, 0.62);
+}
+.pl-pick .menu .item .n {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.pl-pick .menu .item.on {
+  background: var(--tint-soft);
+  color: var(--tint-deep);
+  font-weight: 600;
+}
+.pl-pick .menu .item.on .n {
+  color: var(--tint-deep);
+}
+.pl-pick .menu .more-h {
+  padding: 8px 12px 4px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.pl-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 280px;
+  max-width: 100%;
+  height: 36px;
+}
+.pl-search > svg {
+  position: absolute;
+  left: 8px;
+  width: 15px;
+  height: 15px;
+  color: var(--ink-3);
+  pointer-events: none;
+}
+.pl-search input {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px 0 32px;
+  border: none;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: inset 0 0 0 1px rgba(60, 60, 67, 0.22);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+  transition: box-shadow 0.15s ease;
+}
+.pl-search input::placeholder {
+  color: var(--ink-3);
+}
+.pl-search input:focus {
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: inset 0 0 0 1.5px var(--tint);
+}
+
+/* ---- 默认视图:一张按要紧程度排的清单 ---- */
+.pl-list-h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 16px 20px 8px;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+.pl-list-h b {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.pl-rows {
+  display: flex;
+  flex-direction: column;
+}
+.pl-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 56px;
+  padding: 8px 20px;
+  border-top: 0.5px solid var(--sep);
+  transition: background 0.12s ease;
+}
+.pl-rows > .pl-row:first-child {
+  border-top: 0;
+}
+.pl-row:hover {
+  background: rgba(255, 255, 255, 0.5);
+}
+
+/* 状态圆点:红 = 有逾期,琥珀 = 等你处理 / 临期 / 等久了,灰 = 不用动手 */
+.pl-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: rgba(60, 60, 67, 0.3);
+}
+.pl-dot.red {
+  background: var(--red);
+}
+.pl-dot.amber {
+  background: var(--amber);
+}
+
+/* 主栏:流程名 + 「停在哪一步 | 一句话状态」 */
+.pl-main {
+  display: block;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.pl-title {
+  display: block;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.pl-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+  margin-top: 2px;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.pl-sub .step {
+  flex-shrink: 0;
+  color: var(--ink-3);
+}
+.pl-sub .sep {
+  flex-shrink: 0;
+  color: rgba(60, 60, 67, 0.25);
+}
+.pl-sub .txt {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.pl-sub b {
+  color: var(--ink);
+  font-weight: 500;
+}
+.pl-sub .miss {
+  color: var(--amber-deep);
+  font-weight: 500;
+}
+
+/* 行尾:期限文字 + 一颗按钮 */
+.pl-act {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+}
+.pl-due {
+  flex-shrink: 0;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.pl-due.danger {
+  color: var(--red-deep);
+}
+.pl-due.warn {
+  color: var(--amber-deep);
+}
+
+/* 折叠条:「其余 N 个不用你动手」 */
+.pl-fold {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 48px;
+  border: none;
+  border-top: 0.5px solid var(--sep);
+  background: transparent;
+  color: var(--tint-deep);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.pl-fold:hover {
+  background: rgba(255, 255, 255, 0.45);
+}
+.pl-fold svg {
+  width: 15px;
+  height: 15px;
+  transition: transform 0.15s ease;
+}
+.pl-fold[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.pl-fold[aria-expanded="true"] {
+  border-bottom: 0.5px solid var(--sep);
+}
+.pl-empty {
+  padding: 24px 20px;
+  border-top: 0.5px solid var(--sep);
+  color: var(--ink-3);
+  font-size: 13px;
+  text-align: center;
+}
+
+/* ---------- 手机(< 768):单列,行里各占一行 ---------- */
+@media (max-width: 767px) {
+  .pl-diag > summary {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    padding: 8px 16px;
+  }
+  .pl-diag-body {
+    grid-template-columns: 1fr;
+    padding: 4px 16px 16px;
+  }
+  .pl-toolbar {
+    gap: 8px;
+  }
+  .pl-search {
+    flex: 1 1 150px;
+    width: auto;
+  }
+  .pl-list-h {
+    padding: 12px 16px 8px;
+  }
+  .pl-row {
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    padding: 12px 16px;
+  }
+  .pl-dot {
+    display: block;
+    margin: 2px 0 6px;
+  }
+  .pl-main {
+    flex: 1 1 100%;
+  }
+  .pl-sub {
+    display: block;
+    white-space: normal;
+    line-height: 1.55;
+  }
+  .pl-sub .sep {
+    display: none;
+  }
+  .pl-act {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .pl-act .btn,
+  .pl-act .btn-tint {
+    min-width: 96px;
+  }
+  .pl-fold {
+    padding: 0 16px;
+  }
+}

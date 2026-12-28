@@ -11,6 +11,14 @@ package main
 // 判断之后写真正的 custom / motion)。老流程项目没有这个事件,一切行为与改造前逐项一致。
 // 判断之前流程图还能改;提交判断即视为流程图已确认(补 chart_confirmed 事件)并锁定。
 // 判断之前写不了原因 / 方案;改线(再判一次)在分析提交之前随时可以,已写的内容不删。
+//
+// 2026-12-28 用户改的规则(核实三小步 + PM 随时可改图):
+//   - 核实分 ①核对流程图(chart_checked)→ ②标分行自定义节点 → ③定线;①没有核对(或核对后图又改过)
+//     之前不能定线(409「请先核对流程图」),②的标记由前端先存草稿;
+//   - 改图权限只给 PM 一方(核实 / 初步分析 / 科技经办评估中 / 流程优化四个环节)与管理员兜底,
+//     PMO 岗位不能改图(见 chart_confirm.go newFlowMayEditChart);
+//   - PM 改图后的联动见 followup.go afterChartEditTx:motion 线作废旧动议(voidMotionTx)、
+//     custom 线撤回评估、图上已不存在的自定义标记移出;已定线项目的改图不再要求重新核对。
 
 import (
 	"context"
@@ -28,6 +36,7 @@ const (
 	eventBranchDecided    = "branch_decided"    // 提交判断 / 改线(立项与存量补齐写 branch 为空的切换标记)
 	eventMotionRegistered = "motion_registered" // 登记(或修改)流程优化动议
 	eventMotionProgress   = "motion_progress"   // 动议进度上报(含 PMO 退回的系统进度说明)
+	eventMotionVoided     = "motion_voided"     // 改流程图作废动议(2026-12-28,记录保留、可追溯)
 )
 
 // 分支判断的取值(空串 = 新流程但还没判断)
@@ -38,9 +47,9 @@ const (
 
 // 动议状态
 const (
-	MotionSubmitted  = "submitted"  // 已提交
+	MotionSubmitted  = "submitted"   // 已提交
 	MotionInProgress = "in_progress" // 优化中
-	MotionDone       = "done"       // 已完成
+	MotionDone       = "done"        // 已完成
 )
 
 var validMotions = map[string]bool{MotionSubmitted: true, MotionInProgress: true, MotionDone: true}
@@ -72,6 +81,8 @@ func branchLabel(b string) string {
 // branchSchema 分支判断与流程优化动议的表(幂等),都随项目级联删除。
 // branch_custom_nodes 只做标记,不进节点台账;node_key 沿用 m: / c: / b: 编码。
 // project_motions 一条流程最多一行(一条流程只有一个动议),motion_updates 是只增的进度记录。
+// motion_voided 是被改图作废的动议归档(2026-12-28):作废即从 project_motions 删除当前行并把整条
+// 记录搬进来,重新登记(project_motions 新行)之后仍能在 GET /motion 的 voided[] 里看到,历史可追溯。
 const branchSchema = `
 CREATE TABLE IF NOT EXISTS branch_custom_nodes (
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -99,17 +110,30 @@ CREATE TABLE IF NOT EXISTS motion_updates (
   at         TIMESTAMPTZ NOT NULL,
   by         TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS idx_motion_updates_project ON motion_updates (project_id, at DESC);`
+CREATE INDEX IF NOT EXISTS idx_motion_updates_project ON motion_updates (project_id, at DESC);
+CREATE TABLE IF NOT EXISTS motion_voided (
+  id           TEXT PRIMARY KEY,
+  project_id   TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name         TEXT NOT NULL DEFAULT '',
+  submitter    TEXT NOT NULL DEFAULT '',
+  submitted_at DATE,
+  status       TEXT NOT NULL DEFAULT '',
+  created_at   TIMESTAMPTZ NOT NULL,
+  reason       TEXT NOT NULL DEFAULT '',
+  voided_at    TIMESTAMPTZ NOT NULL,
+  voided_by    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_motion_voided_project ON motion_voided (project_id, voided_at DESC);`
 
 // ---- 读取 ----
 
 // branchCustomNode 一个分行自定义节点的标记(Name 由读取方按流程图填,库里只存 key)
 type branchCustomNode struct {
-	Key    string `json:"key"`
-	Name   string `json:"name,omitempty"`
-	Reason string `json:"reason"`
-	By     string `json:"-"`
-	ByName string `json:"byName,omitempty"`
+	Key    string    `json:"key"`
+	Name   string    `json:"name,omitempty"`
+	Reason string    `json:"reason"`
+	By     string    `json:"-"`
+	ByName string    `json:"byName,omitempty"`
 	At     time.Time `json:"at"`
 }
 
@@ -292,6 +316,41 @@ func loadMotionUpdatesTx(ctx context.Context, q runner, projectID string) ([]mot
 	return out, rows.Err()
 }
 
+// voidedMotion 一条被改图作废的动议(2026-12-28)。作废时整条记录归档到 motion_voided,
+// 重新登记之后仍能在 GET /motion 的 voided[] 里看到,历史可追溯
+type voidedMotion struct {
+	Name        string    `json:"name"`
+	Submitter   string    `json:"submitter"`
+	SubmittedAt string    `json:"submittedAt"`
+	Status      string    `json:"status"`
+	StatusLabel string    `json:"statusLabel"`
+	Reason      string    `json:"reason"`
+	VoidedAt    time.Time `json:"voidedAt"`
+	ByName      string    `json:"byName,omitempty"`
+}
+
+// loadVoidedMotionsTx 项目里已作废的动议(新到旧)
+func loadVoidedMotionsTx(ctx context.Context, q runner, projectID string) ([]voidedMotion, error) {
+	rows, err := q.QueryContext(ctx, `SELECT v.name, v.submitter, COALESCE(v.submitted_at::text,''), v.status, v.reason, v.voided_at,
+		COALESCE(NULLIF(u.display_name, ''), u.username, '')
+		FROM motion_voided v LEFT JOIN users u ON u.id = v.voided_by
+		WHERE v.project_id = $1 ORDER BY v.voided_at DESC, v.id DESC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []voidedMotion{}
+	for rows.Next() {
+		var v voidedMotion
+		if err := rows.Scan(&v.Name, &v.Submitter, &v.SubmittedAt, &v.Status, &v.Reason, &v.VoidedAt, &v.ByName); err != nil {
+			return nil, err
+		}
+		v.StatusLabel = motionStatusLabel(v.Status)
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
 // ---- 视图 ----
 
 // motionView GET /api/projects/{id}/motion 的动议对象(没登记时为 null,由外层给出)
@@ -307,9 +366,12 @@ type motionView struct {
 	Stale           bool           `json:"stale"` // 超过 7 天没有新进度(提醒的同一口径)
 }
 
-// motionEnvelope GET/PUT/POST 动议接口统一回包:动议(可能为 null)+ 当前登录人能做什么
+// motionEnvelope GET/PUT/POST 动议接口统一回包:动议(可能为 null)+ 已作废的动议 + 当前登录人能做什么。
+// voided[] 是被改图作废的动议(2026-12-28):motion 为 null 时它是「未提交动议」状态的凭据,
+// 重新登记之后也保留,与当前动议同时返回
 type motionEnvelope struct {
-	Motion *motionView    `json:"motion"`
+	Motion *motionView     `json:"motion"`
+	Voided []voidedMotion  `json:"voided"`
 	Can    map[string]bool `json:"can"`
 }
 
@@ -325,6 +387,11 @@ func motionDaysStale(now time.Time, m motionRow) int {
 // buildMotionView 动议视图(调用方已确认分支是 motion 且项目可见)
 func buildMotionView(ctx context.Context, q runner, m motionRow, has bool, c caps, pr *Project) (*motionEnvelope, error) {
 	out := &motionEnvelope{Motion: nil, Can: map[string]bool{}}
+	voided, err := loadVoidedMotionsTx(ctx, q, pr.ID)
+	if err != nil {
+		return nil, err
+	}
+	out.Voided = voided
 	// 写权限:PM 一方与管理员;PMO、CTO、其他成员只读
 	mayWrite := c.PM || c.Manager || c.Admin
 	inPhase := pr.Status == ProjActive && pr.CompletionStatus == ""
@@ -497,6 +564,15 @@ func (s *postgresStore) handleDecideBranch(w http.ResponseWriter, r *http.Reques
 		}
 		if p == nil {
 			return notFound("流程定义不存在")
+		}
+		// 定线前要先核对流程图(2026-12-28 核实三小步的第①步):还没核对过、或核对之后图又改过
+		// (指纹对不上)都不能定线;已定线项目的改线不再要求重新核对(chartCheckedTx 里恒为已核对)
+		checked, err := chartCheckedTx(ctx, tx, pr, p.Steps)
+		if err != nil {
+			return err
+		}
+		if !checked {
+			return conflict("请先核对流程图：确认这张图没有问题后才能提交判断；核对后改过流程图的要重新核对")
 		}
 		base, _, err := asIsStepsTx(ctx, tx, pr.ID)
 		if err != nil {
@@ -735,18 +811,65 @@ func motionAutoConfirmTx(ctx context.Context, tx *sql.Tx, pr *Project, a *actor)
 		"「"+pr.Name+"」的流程优化动议已完成，请你最终确认", "ledger_confirm_pending:"+pr.ID)
 }
 
+// motionVoidReason 改图作废动议的固定原因(事件 detail 与归档记录、通知共用)
+const motionVoidReason = "修改了流程图"
+
+// voidMotionTx 作废项目当前未作废的动议(2026-12-28:PM 修改流程图,原动议作废、流程回到「未提交动议」)。
+// 记录保留、可追溯:整条动议先归档到 motion_voided(重新登记后仍能在 GET /motion 的 voided[] 里看到),
+// project_motions 的行随之删除——重新登记(PUT /motion)即新建一行;事件 motion_voided 带上作废原因。
+// 没有登记过动议(或已作废)时是空操作;「7 天没登记动议」的提醒照常适用(动议不在即按未登记算)。
+// 调用方保证项目不在待 PMO 确认(那时动议线连图都不能改)。
+func voidMotionTx(ctx context.Context, tx *sql.Tx, pr *Project, a *actor) error {
+	m, has, err := loadMotionTx(ctx, tx, pr.ID)
+	if err != nil || !has {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO motion_voided (id, project_id, name, submitter, submitted_at, status, created_at, reason, voided_at, voided_by)
+		VALUES ($1, $2, $3, $4, NULLIF($5,'')::date, $6, $7, $8, now(), $9)`,
+		newID(), pr.ID, m.Name, m.Submitter, m.SubmittedAt, m.Status, m.CreatedAt, motionVoidReason, a.ID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM project_motions WHERE project_id = $1`, pr.ID); err != nil {
+		return err
+	}
+	if err := addEventTx(ctx, tx, pr.ID, "intake", "", a, eventMotionVoided, map[string]any{
+		"reason": motionVoidReason,
+		"motion": map[string]any{"name": m.Name, "submitter": m.Submitter, "submittedAt": m.SubmittedAt, "status": m.Status},
+	}); err != nil {
+		return err
+	}
+	pms, err := pmSideIDsTx(ctx, tx, pr)
+	if err != nil {
+		return err
+	}
+	return notifyManyTx(ctx, tx, pms, eventMotionVoided, pr.ID, "", "",
+		"「"+pr.Name+"」的流程图已修改，原流程优化动议已作废：请重新登记动议后才能继续上报进度",
+		"motion_voided:"+pr.ID+":"+timeNowKey())
+}
+
 // ---- 启动补齐(幂等) ----
+
+// branchMigrationReason 迁移评估中项目时给分行自定义节点自动填的原因(2026-12-28 用户定的:
+// 必填一句,不留给经理补)
+const branchMigrationReason = "原方案选择分行实施"
 
 // backfillBranchFlow 启动时把还停在「核实与分析段」的存量台账项目切到新流程(幂等,放在 backfillChartConfirmed 旁):
 // 第一阶段 pending / in_progress、项目进行中、没有完成申请的,写一条 branch 为空的 branch_decided 切换标记
 // ——此后它们就是新流程项目:待 PM 核实并提交判断,判断之前流程图照样能改(存量补记的 chart_confirmed
 // 不作为锁),已写过的原因 / 方案原样保留。
+// 2026-12-28 用户改的口径:第一阶段 in_review(已提交首席技术官评估)的老流程项目不再一律跳过——
+//   - 有节点选了「分行实施」的,整体迁到新流程的「转科技经办」线(见 migrateReviewingToCustomTx):
+//     评估不重来,首席技术官接着原来那一轮评;
+//   - 没有任何分行节点的,同样切到新流程但回到「核实」(见 migrateReviewingBackToVerifyTx):
+//     撤回这一轮评估,等经理走三小步重新判断。
+//
 // 不打扰的照老流程走完:completion_status 非空、第一阶段已 approved、current_stage > 1、项目状态不是
-// 进行中、第一阶段 in_review(CTO 评估中)。非台账(七阶段)项目完全不动。已判断过的项目不会重复标记。
+// 进行中。非台账(七阶段)项目完全不动。已判断(或已迁移)过的项目不会重复处理——有 branch_decided
+// 事件即跳过,这也是幂等的根据。
 func (s *postgresStore) backfillBranchFlow(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT pr.id, pr.template FROM projects pr
 		WHERE pr.status = 'active' AND pr.current_stage = 1 AND COALESCE(pr.completion_status, '') = ''
-		  AND EXISTS (SELECT 1 FROM project_stages ps WHERE ps.project_id = pr.id AND ps.seq = 1 AND ps.status IN ('pending','in_progress'))
+		  AND EXISTS (SELECT 1 FROM project_stages ps WHERE ps.project_id = pr.id AND ps.seq = 1 AND ps.status IN ('pending','in_progress','in_review'))
 		  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.project_id = pr.id AND e.kind = '`+eventBranchDecided+`')
 		ORDER BY pr.id`)
 	if err != nil {
@@ -782,10 +905,21 @@ func (s *postgresStore) backfillBranchFlow(ctx context.Context) error {
 			if exists, _, err := branchStateTx(ctx, tx, pr); err != nil || exists {
 				return err
 			}
-			return addEventTx(ctx, tx, pr.ID, "project", "", nil, eventBranchDecided, map[string]any{
-				"branch": "", "backfill": true,
-				"note": "存量项目切换到新流程：待项目经理核实流程图并提交分支判断",
-			})
+			// 第一阶段的状态决定走哪条口径(pending / in_progress 是普通切换;in_review 是评估中迁移)
+			st, err := ledgerStageStatusTx(ctx, tx, pr)
+			if err != nil {
+				return err
+			}
+			switch st {
+			case StageInReview:
+				return migrateReviewingTx(ctx, tx, pr)
+			case StagePending, StageInProgress:
+				return addEventTx(ctx, tx, pr.ID, "project", "", nil, eventBranchDecided, map[string]any{
+					"branch": "", "backfill": true,
+					"note": "存量项目切换到新流程：待项目经理核实流程图并提交分支判断",
+				})
+			}
+			return nil // 已通过 / 已跳过等:不碰(外层查询已滤掉,这里防御)
 		})
 		if err != nil {
 			slog.Warn("存量项目切换新流程失败,已跳过", "project", id, "err", err)
@@ -797,6 +931,145 @@ func (s *postgresStore) backfillBranchFlow(ctx context.Context) error {
 		slog.Info("已把停在核实与分析段的存量台账项目切到新流程", "count", n)
 	}
 	return nil
+}
+
+// migrateReviewingTx 已提交首席技术官评估(第一阶段 in_review)的存量台账项目切新流程(2026-12-28 用户定的口径)。
+// 按分析里选过的实施方式分两条:有节点选了「分行实施」的迁「转科技经办」线(custom),评估不重来;
+// 没有任何分行节点的回到「核实」,撤回评估、经理重新判断。调用方已持有项目行锁并确认:台账模式、
+// 进行中、无完成申请、还没有 branch_decided 事件。
+func migrateReviewingTx(ctx context.Context, tx *sql.Tx, pr *Project) error {
+	asIs, _, err := asIsStepsTx(ctx, tx, pr.ID)
+	if err != nil {
+		return err
+	}
+	diag := Diagnose(asIs)
+	merged, err := loadNodePlansTx(ctx, tx, pr.ID)
+	if err != nil {
+		return err
+	}
+	// 选了分行实施的节点(诊断顺序去重):有 → custom;没有 → 回核实
+	if keys := branchNodeKeys(diag, merged); len(keys) > 0 {
+		return migrateReviewingToCustomTx(ctx, tx, pr, diag, keys)
+	}
+	return migrateReviewingBackToVerifyTx(ctx, tx, pr)
+}
+
+// migrateReviewingToCustomTx 口径 1:整体迁「转科技经办」线。评估不重来——评审单、评审人已写的
+// 逐节点结论都留在原轮次上(新旧评审规则一致:台账模式的 CTO 评估都是「CTO 或签」,评审人仍是 CTO 岗位,
+// 见 reviewRulesAt;custom 的可行性结论范围是全部问题节点,比老流程按分行实施选的范围大,
+// 缺的结论首席技术官在原轮次上补,写过的结论不作废)。具体做三件事:
+//   - 选过分行实施的节点登记为分行自定义标记,原因固定「原方案选择分行实施」;
+//   - 全部问题节点的实施方式统一改成按分行(新流程不允许总行;读取侧 custom 本来就强制分行,
+//     这里把库里的值一并改掉,导出与视图口径一致),原因 / 方案 / 结束日原样保留;
+//   - 写 branch_decided(custom)+ 迁移标记,流程图补记已确认(老项目分析前确认过,这里防御补记)。
+func migrateReviewingToCustomTx(ctx context.Context, tx *sql.Tx, pr *Project, d Diagnosis, branchKeys []string) error {
+	for _, key := range branchKeys {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO branch_custom_nodes (project_id, node_key, reason, by, at)
+			VALUES ($1, $2, $3, '', now()) ON CONFLICT (project_id, node_key) DO NOTHING`, pr.ID, key, branchMigrationReason); err != nil {
+			return err
+		}
+	}
+	all := problemNodeRefs(d)
+	implKeys := make([]string, 0, len(all))
+	list := make([]map[string]string, 0, len(branchKeys))
+	for _, key := range branchKeys {
+		list = append(list, map[string]string{"key": key, "reason": branchMigrationReason})
+	}
+	for _, ref := range all {
+		implKeys = append(implKeys, ref.Key)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE intake_node_plans SET impl = 'branch', updated_by = '', updated_at = now()
+		WHERE project_id = $1 AND node_key = ANY($2) AND COALESCE(impl,'') <> 'branch'`, pr.ID, implKeys); err != nil {
+		return err
+	}
+	// 提交判断即视为流程图已确认:迁移同此口径,确认事件缺了就补一条(与判断补记的同一套锁定机制)
+	if done, err := chartConfirmedTx(ctx, tx, pr); err != nil {
+		return err
+	} else if !done {
+		if err := addEventTx(ctx, tx, pr.ID, "process", pr.ProcessID, nil, eventChartConfirmed, map[string]any{
+			"note": "存量评估中项目迁移：分析已提交，流程图视为已核对", "backfill": true,
+		}); err != nil {
+			return err
+		}
+	}
+	if err := addEventTx(ctx, tx, pr.ID, "project", "", nil, eventBranchDecided, map[string]any{
+		"branch": BranchCustom, "backfill": true, "migrated": true, "from": "review",
+		"note":  "存量评估中项目迁移：原分析选了分行实施，整条按分行转科技经办线，首席技术官接着原评估继续",
+		"nodes": list,
+	}); err != nil {
+		return err
+	}
+	pms, err := pmSideIDsTx(ctx, tx, pr)
+	if err != nil {
+		return err
+	}
+	return notifyManyTx(ctx, tx, pms, eventBranchDecided, pr.ID, "", "",
+		"「"+pr.Name+"」已迁到新流程转科技经办线：分析原样保留，首席技术官接着原评估继续", "branch_migrated:"+pr.ID)
+}
+
+// migrateReviewingBackToVerifyTx 口径 3:已提交评估但没有任何分行节点——切到新流程,回到「核实」:
+// 撤回在途的评估(评审人名单里的人收到撤回通知),阶段回到进行中,等经理走 核对 → 标节点 → 定线
+// 三小步重新判断;之后再提交评估是新的一轮。已写的原因 / 方案 / 结束日原样保留。
+func migrateReviewingBackToVerifyTx(ctx context.Context, tx *sql.Tx, pr *Project) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id, round FROM gate_reviews
+		WHERE project_id = $1 AND stage_seq = $2 AND status = 'pending'`, pr.ID, pr.CurrentStage)
+	if err != nil {
+		return err
+	}
+	var pendings []struct {
+		id    string
+		round int
+	}
+	for rows.Next() {
+		var x struct {
+			id    string
+			round int
+		}
+		if err := rows.Scan(&x.id, &x.round); err != nil {
+			rows.Close()
+			return err
+		}
+		pendings = append(pendings, x)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, rv := range pendings {
+		if _, err := tx.ExecContext(ctx, `UPDATE gate_reviews SET status = 'withdrawn', decided_at = now() WHERE id = $1`, rv.id); err != nil {
+			return err
+		}
+		if err := addEventTx(ctx, tx, pr.ID, "review", rv.id, nil, "review_withdrawn", map[string]any{
+			"stage": pr.CurrentStage, "stageName": pr.stageName(pr.CurrentStage), "round": rv.round,
+			"intake": pr.intakeReview(pr.CurrentStage), "migrated": true,
+			"note": "存量项目迁移到新流程：回到核实重新判断，这一轮评估撤回",
+		}); err != nil {
+			return err
+		}
+		reviewers, err := reviewerUserIDsTx(ctx, tx, rv.id)
+		if err != nil {
+			return err
+		}
+		if err := notifyManyTx(ctx, tx, reviewers, "review_withdrawn", pr.ID, "", rv.id,
+			"「"+pr.Name+"」已迁到新流程，第 "+itoa(rv.round)+" 轮评估撤回：待项目经理重新判断后再提请评估", "review_migrated:"+rv.id); err != nil {
+			return err
+		}
+	}
+	if err := setStageStatusTx(ctx, tx, pr.ID, pr.CurrentStage, StageInProgress); err != nil {
+		return err
+	}
+	if err := addEventTx(ctx, tx, pr.ID, "project", "", nil, eventBranchDecided, map[string]any{
+		"branch": "", "backfill": true, "migrated": true, "from": "review",
+		"note": "存量评估中项目迁移：切到新流程，回到核实，待项目经理核对流程图并重新提交判断",
+	}); err != nil {
+		return err
+	}
+	pms, err := pmSideIDsTx(ctx, tx, pr)
+	if err != nil {
+		return err
+	}
+	return notifyManyTx(ctx, tx, pms, eventBranchDecided, pr.ID, "", "",
+		"「"+pr.Name+"」已切到新流程：原评估已撤回，请项目经理重新核实流程图并提交判断", "branch_migrated:"+pr.ID)
 }
 
 // ---- 每日提醒:动议 7 天没有新进度 ----

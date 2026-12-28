@@ -169,6 +169,18 @@ func main() {
 	logger := newLogger()
 	slog.SetDefault(logger)
 
+	// 子命令 seed-test-users:只建一组固定的测试账号,不启动服务(见 seed_test_users.go)
+	if len(os.Args) > 1 && os.Args[1] == "seed-test-users" {
+		os.Exit(runSeedTestUsers(os.Getenv("DATABASE_URL")))
+	}
+	// 子命令 map-test-users:把本机副本库的真实用户一对一换成专属测试账号,不启动服务(见 map_test_users.go)
+	if len(os.Args) > 1 && os.Args[1] == "map-test-users" {
+		os.Exit(runMapTestUsers(os.Getenv("DATABASE_URL")))
+	}
+	if len(os.Args) > 1 {
+		log.Fatalf("未知参数 %q:只支持 seed-test-users 与 map-test-users", os.Args[1])
+	}
+
 	addr := defaultAddr
 	if v := os.Getenv("FLOW_ADDR"); v != "" {
 		addr = v

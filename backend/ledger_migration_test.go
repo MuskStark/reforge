@@ -348,7 +348,8 @@ func TestMigrateLegacyProjectsToLedger(t *testing.T) {
 		{"key": mobKey, "line": LineMobile, "reason": "判断之前写不了"},
 	}}, 409, "请先核实流程图")
 
-	// 提交判断(补标分行自定义节点)→ 流程图自此锁定,原因 / 交由还在
+	// 提交判断(改过图要先核对,再补标分行自定义节点)→ 流程图视为已确认;原因 / 交由还在
+	e.must(pm, "POST", base3+"/chart/check", nil)
 	e.must(pm, "PUT", base3+"/branch", map[string]any{"branch": BranchCustom, "nodes": []map[string]any{
 		{"key": offKey, "reason": "各分行有自己的归档要求"},
 		{"key": mobKey, "reason": "分行加的复印登记环节"},
@@ -361,9 +362,11 @@ func TestMigrateLegacyProjectsToLedger(t *testing.T) {
 	if n := len(dig(e.intake(pm, pidAdvanced), "branch", "customNodes").([]any)); n != 2 {
 		t.Fatalf("应有 2 个分行自定义节点标记,得到 %d", n)
 	}
+	// 已定线(custom,分析中):PM 改图不再要求重新核对,也不再有「锁定」一说(2026-12-28)
 	cur = e.must(admin, "GET", pathAdv, nil)
-	cur["steps"].([]any)[0].(map[string]any)["name"] = "锁定后想改步骤"
-	e.fail(pm, "PUT", pathAdv+"?via=chart", cur, 409, "流程图已确认并锁定")
+	cur["steps"].([]any)[0].(map[string]any)["name"] = "定线后改步骤"
+	e.must(pm, "PUT", pathAdv+"?via=chart", cur)
+	got(t, e.intake(pm, pidAdvanced), "chartChecked", true)
 
 	// 迁过去的项目继续走新流程:原因(不互通也要)→ 实施方案(实施方式强制分行)→ CTO 评估(必走)→ 通过 → 推进中
 	e.fillLedgerTravel(pm, pidAdvanced, time.Now().AddDate(0, 0, 30).Format("2006-01-02"), map[string]string{bhID: bhToken})

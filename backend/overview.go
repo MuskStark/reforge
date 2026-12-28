@@ -233,7 +233,7 @@ type ledgerFlowRow struct {
 	ProjectID      string           `json:"projectId"`
 	ProjectName    string           `json:"projectName"`
 	PM             string           `json:"pm"`
-	Step           string           `json:"step"`     // triage | assign | advance | assess | running | confirm
+	Step           string           `json:"step"` // triage | assign | advance | assess | running | confirm
 	StepLabel      string           `json:"stepLabel"`
 	StepDays       int              `json:"stepDays"` // 在当前步停了几天;起点缺失为 -1
 	RunDays        int              `json:"runDays"`  // 在「推进中」总共几天;不适用 / 推不出为 -1
@@ -991,10 +991,10 @@ func (s *postgresStore) ledgerAggregates(ctx context.Context, ov *overview) erro
 				ProjectID: p.id, ProjectName: p.name, PM: leadName,
 				Step: step, StepLabel: stepLabel,
 				StepDays: -1, RunDays: -1, MinRemainDays: -1,
-				Total:    summary.Total, Done: summary.Done,
+				Total: summary.Total, Done: summary.Done,
 				Overdue:  summary.Overdue1 + summary.Overdue2 + summary.Overdue3,
 				Overdue1: summary.Overdue1, Overdue2: summary.Overdue2, Overdue3: summary.Overdue3,
-				DueSoon:  summary.DueSoon, AwaitingPM: summary.AwaitingPM, MaxOverdueDays: summary.MaxOverdueDays,
+				DueSoon: summary.DueSoon, AwaitingPM: summary.AwaitingPM, MaxOverdueDays: summary.MaxOverdueDays,
 				Cells: []ledgerNodeCell{},
 			}
 			// 「在这步停了几天」:起点按步取(口径见 ledgerFlowRow 注释);起点意外缺失时不显示数字

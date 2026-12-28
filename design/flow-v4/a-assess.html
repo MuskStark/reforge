@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ReForge 设计稿 · 方案A · 科技经办评估</title>
+<!--
+  ReForge 项目详情页重设计 · 方案 A 外壳 · a-assess.html(评估 / 流程优化 · 科技评估)
+  对应实时截图:before/project-assess-cto-intake.png · ?state=assess&role=cto(科技经办)
+                          before/project-assess-pm-intake.png · ?state=assess&role=pm(项目经理,已提交)
+  ?role=cto(默认):任务卡「评估这份初步分析」——摘要 / 只读的原因与方案 / 逐节点写可行性结论 /
+                  总体意见(选填) / 底部固定操作栏(结论都写了才能通过)。
+  ?role=pm:安静状态卡「已提交,等科技经办评估」;页头仍有「修改流程图」,
+           改图会把这次评估撤回、项目回到初步分析(卡上写明)。
+  项目、人名、节点均为虚构,仅示意与实时截图相同的信息量与结构。
+-->
+<link rel="stylesheet" href="assets/font/font.css">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="base.css">
+<style>
+  .wrap { max-width: 1080px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+
+  .pg-meta { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+
+  .mrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 9px 16px; border-radius: 14px; }
+  .mp { display: inline-flex; align-items: center; gap: 5px; color: var(--ink); font-weight: 500; font-size: var(--fs-13); }
+  .mp .lbl { color: var(--ink-3); font-size: var(--fs-12); font-weight: 400; }
+  .mrow .aside { margin-left: auto; color: var(--ink-3); font-size: var(--fs-12); }
+
+  /* 状态轨 */
+  .track-card { padding: 18px 26px 14px; }
+  .track { display: flex; }
+  .tstep { position: relative; flex: 1; min-width: 0; text-align: center; }
+  .tstep::before { content: ""; position: absolute; top: 15px; left: calc(-50% + 24px); right: calc(50% + 24px); height: 2px; background: var(--hair-strong); }
+  .tstep:first-child::before { display: none; }
+  .tstep.ln-ok::before { background: var(--green); }
+  .tdot { position: relative; z-index: 1; display: grid; place-items: center; width: 30px; height: 30px; margin: 0 auto; border-radius: 50%; background: var(--fill); color: var(--ink-3); font-size: var(--fs-13); font-weight: 600; }
+  .tstep.done .tdot { background: var(--green-soft); color: var(--green-deep); }
+  .tstep.cur .tdot { background: var(--accent); color: #fff; box-shadow: 0 0 0 4px var(--accent-soft); }
+  .tstep b { display: block; margin-top: 8px; font-size: var(--fs-13); font-weight: 500; line-height: 1.3; }
+  .tstep small { display: block; margin-top: 2px; color: var(--ink-3); font-size: var(--fs-12); line-height: 1.4; }
+  .tstep.cur b { color: var(--accent-deep); }
+  .tdot .ic, .tdot .ic svg { width: 15px; height: 15px; }
+
+  /* 任务卡 */
+  .task-head { display: flex; align-items: center; gap: 10px; padding: 16px 22px 0; }
+  .task-head h2 { font-size: var(--fs-20); font-weight: 700; }
+  .task-lede { padding: 6px 22px 0; color: var(--ink-2); font-size: var(--fs-14); line-height: 1.65; }
+  .task-lede b { color: var(--ink); font-weight: 500; }
+
+  /* 摘要条(cto) */
+  .sumbox { margin: 12px 22px 0; padding: 10px 14px; border-radius: 12px; background: rgba(255, 255, 255, 0.55); box-shadow: inset 0 0 0 1px var(--hair); color: var(--ink-2); font-size: var(--fs-13); line-height: 1.65; }
+  .sumbox b { color: var(--ink); font-weight: 500; }
+  .sumbox .k { color: var(--ink-3); }
+
+  /* 区块小标 */
+  .blk-h { display: flex; align-items: center; gap: 8px; margin: 16px 22px 0; font-size: var(--fs-13); color: var(--ink-2); flex-wrap: wrap; }
+  .blk-h b { color: var(--ink); font-weight: 500; font-size: var(--fs-14); }
+
+  /* 逐节点:只读信息 + 结论输入 */
+  .arow { margin: 10px 22px 0; padding: 14px; border: 1px solid var(--hair); border-radius: 12px; background: rgba(255, 255, 255, 0.55); }
+  .arow + .arow { margin-top: 10px; }
+  .arow-name { display: flex; align-items: center; gap: 6px; font-size: var(--fs-15); font-weight: 600; flex-wrap: wrap; }
+  .arow-line { margin-top: 5px; color: var(--ink-2); font-size: var(--fs-13); line-height: 1.6; }
+  .arow-line .k { display: inline-block; min-width: 72px; color: var(--ink-3); font-size: var(--fs-12); }
+  .arow-verdict { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--hair-strong); }
+  .arow-verdict .fl { margin-bottom: 6px; }
+
+  /* 总体意见 */
+  .overall { margin: 10px 22px 0; }
+  .assess-note { margin: 12px 22px 0; color: var(--ink-3); font-size: var(--fs-12); line-height: 1.6; }
+
+  /* PM 等待卡 */
+  .wait-head { display: flex; align-items: center; gap: 12px; margin: 16px 22px 0; padding: 14px; border-radius: 12px; background: rgba(255, 255, 255, 0.55); box-shadow: inset 0 0 0 1px var(--hair); }
+  .wait-head .big-ic { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; background: var(--accent-soft); color: var(--accent-deep); flex-shrink: 0; }
+  .wait-head .big-ic svg { width: 22px; height: 22px; }
+  .wait-head b { display: block; font-size: var(--fs-15); font-weight: 600; }
+  .wait-head small { display: block; margin-top: 2px; color: var(--ink-2); font-size: var(--fs-13); }
+  .kline { display: flex; gap: 10px; margin: 10px 22px 0; padding: 10px 14px; border-radius: 12px; background: rgba(255, 255, 255, 0.55); box-shadow: inset 0 0 0 1px var(--hair); color: var(--ink-2); font-size: var(--fs-13); line-height: 1.65; }
+  .kline .ic { flex-shrink: 0; margin-top: 2px; }
+  .kline b { color: var(--ink); font-weight: 500; }
+  .kline.acc .ic { color: var(--accent); }
+  .kline.warn .ic { color: var(--amber); }
+
+  /* 底部固定操作栏 */
+  .submit-bar { position: sticky; bottom: 16px; z-index: 30; display: flex; align-items: center; gap: 14px; margin: 14px 22px 20px; padding: 12px 12px 12px 20px; border-radius: var(--r-card); background: var(--glass-strong); -webkit-backdrop-filter: blur(var(--blur)) saturate(150%); backdrop-filter: blur(var(--blur)) saturate(150%); box-shadow: inset 0 1px 0 var(--glass-line), 0 0 0 1px var(--hair), 0 12px 32px -12px rgba(20, 30, 55, 0.28); }
+  .submit-bar .miss b { font-size: var(--fs-14); font-weight: 600; color: var(--ink); }
+  .submit-bar .miss span { display: block; margin-top: 1px; color: var(--ink-2); font-size: var(--fs-12); }
+  .submit-bar .spacer { flex: 1; }
+  .btn[disabled] { cursor: not-allowed; }
+  .btn-primary[disabled] { background: var(--fill-2); color: var(--ink-3); box-shadow: none; }
+  .pick-note { color: var(--red-deep); }
+
+  /* ?role 显隐 */
+  [data-role="pm"] .st-cto, [data-role="cto"] .st-pm { display: none !important; }
+
+  /* 折叠区 */
+  details.fold { border-radius: var(--r-card); }
+  details.fold summary { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 8px 20px; cursor: pointer; font-size: var(--fs-14); font-weight: 500; list-style: none; }
+  details.fold summary::-webkit-details-marker { display: none; }
+  details.fold summary .n { color: var(--ink-3); font-weight: 400; }
+  details.fold summary .chev { margin-left: auto; color: var(--ink-3); transition: transform var(--t-fast) var(--ease); }
+  details.fold[open] summary .chev { transform: rotate(180deg); }
+  details.fold summary:hover { background: rgba(255, 255, 255, 0.4); }
+
+  .feed-item { display: flex; gap: 10px; padding: 10px 20px; border-top: 1px solid var(--hair); color: var(--ink-2); font-size: var(--fs-13); line-height: 1.55; }
+  .feed-item:first-of-type { border-top: 0; }
+  .feed-item b { color: var(--ink); font-weight: 500; }
+  .feed-item .when { margin-left: auto; flex-shrink: 0; padding-left: 12px; color: var(--ink-3); font-size: var(--fs-12); }
+  .fdot { flex-shrink: 0; width: 7px; height: 7px; margin-top: 7px; border-radius: 50%; background: var(--hair-strong); }
+  .fdot.ok { background: var(--green); }
+  .fdot.acc { background: var(--accent); }
+
+  .diag { display: flex; align-items: center; gap: 28px; padding: 14px 20px; border-top: 1px solid var(--hair); flex-wrap: wrap; }
+  .diag .d { display: flex; align-items: baseline; gap: 8px; }
+  .diag .d b { font-size: var(--fs-20); font-weight: 600; }
+  .diag .d span { color: var(--ink-2); font-size: var(--fs-13); }
+  .diag .d .pri { color: var(--ink-3); font-size: var(--fs-12); }
+  .diag .src { margin-left: auto; color: var(--ink-3); font-size: var(--fs-12); }
+
+  .howto { padding: 4px 20px 16px; border-top: 1px solid var(--hair); color: var(--ink-2); font-size: var(--fs-13); line-height: 1.7; }
+  .howto ol { margin: 6px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
+  .howto b { color: var(--ink); font-weight: 500; }
+</style>
+</head>
+<body class="app" data-role="cto" data-state="assess" data-role-view="科技经办（?role=cto）／项目经理（?role=pm）">
+<div id="shell" data-active="projects" data-count-work="2" data-count-inbox="11" data-cta="1" data-user="魏峰" data-role="科技经办"></div>
+
+<main class="page">
+  <div class="wrap">
+
+    <!-- 页头:名称 / 状态 / 一个主按钮;PM 视角换成「修改流程图」 -->
+    <header class="pg-head">
+      <div>
+        <a class="pg-back" href="#"><i data-icon="arrow-left:16"></i>流程项目</a>
+        <div class="flex aic g-12">
+          <h1>对公开户预约流程</h1>
+          <span class="tag tag-warn st-cto"><span class="dot"></span>等你评估</span>
+          <span class="tag tag-warn st-pm"><span class="dot"></span>等科技评估</span>
+        </div>
+        <div class="pg-meta">
+          <span class="tag tag-outline st-cto">由你评估</span>
+          <span class="tag tag-outline st-pm">由你代管</span>
+          <span class="muted fs13">提交人 沈悦 · 目标 <span class="num">2027-03-31</span> · 第 4 步 / 共 6 步</span>
+        </div>
+      </div>
+      <div class="pg-actions">
+        <a class="btn btn-ghost btn-sm" href="#">导出</a>
+        <button class="btn btn-primary st-cto">去评估</button>
+        <a class="btn btn-ghost st-pm" href="dialog-edit-chart.html?case=analyze"><i data-icon="square-pen:14"></i>修改流程图</a>
+      </div>
+    </header>
+
+    <div class="mrow glass">
+      <span class="mp"><span class="av">韩</span>韩清<span class="lbl">项目经理 · 主负责</span></span>
+      <span class="mp st-pm"><span class="av accent">苏</span>苏岚<span class="lbl">项目经理 · 你在代管</span></span>
+      <span class="mp st-cto"><span class="av accent">魏</span>魏峰<span class="lbl">科技经办 · 你</span></span>
+      <span class="mp st-pm"><span class="av">魏</span>魏峰<span class="lbl">科技经办</span></span>
+      <span class="mp"><span class="av">程</span>程越<span class="lbl">业务经办</span></span>
+      <span class="mp"><span class="av">陆</span>陆一鸣<span class="lbl">科技经办</span></span>
+      <span class="mp"><span class="av">孟</span>孟晓宇</span>
+      <span class="aside">成员 6 人 · 由项目管理办公室指派</span>
+    </div>
+
+    <!-- 状态轨 -->
+    <section class="track-card glass card" aria-label="项目进度">
+      <div class="track">
+        <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:15"></i></span><b>初析</b><small>项目管理办公室 · 12/15</small></div>
+        <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:15"></i></span><b>指派项目经理</b><small>韩清 · 12/15</small></div>
+        <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:15"></i></span><b>核实</b><small>含分行自定义节点 · 12/22</small></div>
+        <div class="tstep cur"><span class="tdot">4</span><b>评估 / 流程优化</b><small class="st-cto">科技评估中 · 你</small><small class="st-pm">已提交，等科技评估</small></div>
+        <div class="tstep"><span class="tdot">5</span><b>推进</b><small>节点台账</small></div>
+        <div class="tstep"><span class="tdot">6</span><b>最终确认</b><small>项目管理办公室</small></div>
+      </div>
+    </section>
+
+    <!-- ============ ?role=cto:评估这份初步分析 ============ -->
+    <section class="task card glass st-cto">
+      <div class="task-head">
+        <span class="ic s24" style="color:var(--accent)"><i data-icon="list-checks:22"></i></span>
+        <h2>评估这份初步分析</h2>
+        <span class="spacer"></span>
+        <button class="icon-btn" title="逐个节点写一句可行性结论；都写了才能通过。首位表决人决定：通过即过，退回即退回。"><i data-icon="circle-help:16"></i></button>
+      </div>
+      <p class="task-lede">项目经理已把原因、怎么线上化和结束日写齐。你逐个节点写一句<b>可行性结论</b>，都写了才能<b>通过</b>；走不通的点用<b>退回修改</b>打回重写。</p>
+
+      <!-- 顶部摘要:谁提交、什么时候、几个节点、是否含分行自定义节点及原因 -->
+      <div class="sumbox">
+        <div><span class="k">提交人</span><b>苏岚（项目经理）</b> · <span class="num">12/26</span> 提交 · <b>2 个节点</b> · <span class="k">含分行自定义节点</span><b>1 个</b></div>
+        <div><span class="k">分行自定义及原因</span>线下开户材料核验——网点要当面核验材料原件，总行系统覆盖不到（只做标记，不进台账）</div>
+      </div>
+
+      <div class="blk-h"><b>逐个节点：结论</b><span class="tag tag-warn">0 / 2 已写</span><span class="hint" style="color:var(--ink-3)">原因与方案是项目经理写的，只读；你只补一句结论</span></div>
+
+      <!-- 节点 1 -->
+      <div class="arow">
+        <div class="arow-name">1 线下开户材料核验 <span class="tag">线下</span><span class="tag tag-outline">分行自定义</span></div>
+        <div class="arow-line"><span class="k">原因</span>网点要当面核验材料原件，总行系统覆盖不到</div>
+        <div class="arow-line"><span class="k">怎么线上化</span>网点高拍仪采集影像，电子件回传总行系统核验</div>
+        <div class="arow-line"><span class="k">结束日</span><span class="num">2027-03-15</span></div>
+        <div class="arow-verdict">
+          <label class="fl">可行性结论<span class="req">*</span></label>
+          <input class="field" type="text" placeholder="这个节点的方案可行性如何？一句话结论">
+        </div>
+      </div>
+
+      <!-- 节点 2 -->
+      <div class="arow">
+        <div class="arow-name">2 纸质回单扫描上传 <span class="tag">移动端</span></div>
+        <div class="arow-line"><span class="k">原因</span>回单靠网点人工传递，无法在手机上办</div>
+        <div class="arow-line"><span class="k">怎么线上化</span>柜面扫描仪直接扫描上传，电子件入影像系统</div>
+        <div class="arow-line"><span class="k">结束日</span><span class="num">2027-04-15</span></div>
+        <div class="arow-verdict">
+          <label class="fl">可行性结论<span class="req">*</span></label>
+          <input class="field" type="text" placeholder="这个节点的方案可行性如何？一句话结论">
+        </div>
+      </div>
+
+      <div class="blk-h"><b>总体意见</b><span class="tag">选填</span></div>
+      <div class="overall">
+        <textarea class="field" placeholder="补充整体判断；通过或退回时都可以写" style="min-height:64px"></textarea>
+      </div>
+      <p class="assess-note"><i data-icon="users:13" style="display:inline-block;vertical-align:-2px"></i> 评估人：魏峰 · 陆一鸣 · 孟晓宇 · 首位表决人决定：通过即过，退回即退回。</p>
+
+      <!-- 底部固定操作栏 -->
+      <div class="submit-bar">
+        <span class="ic" style="color:var(--amber)"><i data-icon="triangle-alert:18"></i></span>
+        <span class="miss">
+          <b>还差 2 个节点的可行性结论</b>
+          <span>每个节点写一句结论，都写了才能通过；走不通就退回修改</span>
+        </span>
+        <span class="spacer"></span>
+        <button class="btn btn-danger">退回修改</button>
+        <button class="btn btn-primary btn-lg" disabled>通过，进入推进</button>
+      </div>
+    </section>
+
+    <!-- ============ ?role=pm:已提交,等科技经办评估 ============ -->
+    <section class="task card glass st-pm">
+      <div class="task-head">
+        <span class="ic s24" style="color:var(--accent)"><i data-icon="scan-search:22"></i></span>
+        <h2>初步分析已提交，等科技经办评估</h2>
+        <span class="spacer"></span>
+        <button class="icon-btn" title="科技经办逐节点写可行性结论；通过即进入推进，有问题的节点退回重写。"><i data-icon="circle-help:16"></i></button>
+      </div>
+
+      <div class="wait-head">
+        <span class="big-ic"><i data-icon="hourglass:22"></i></span>
+        <span>
+          <b>评估中 · 科技经办正在逐节点写可行性结论</b>
+          <small>通过后项目进入推进（节点台账）；有问题的节点会被退回，回来重写那句「怎么线上化」就行。</small>
+        </span>
+      </div>
+
+      <div class="kline acc">
+        <i data-icon="package-check:16"></i>
+        <span>你提交了：<b>初步分析 · 12/26</b> · 2 个节点的原因、怎么线上化与结束日都写齐（线下开户材料核验、纸质回单扫描上传）。</span>
+      </div>
+      <div class="kline">
+        <i data-icon="users:16"></i>
+        <span>评估人：<b>魏峰 · 陆一鸣 · 孟晓宇</b> · 首位表决人决定：通过即过，退回即退回。</span>
+      </div>
+      <div class="kline warn">
+        <i data-icon="square-pen:16"></i>
+        <span>流程图你随时可以修改；<b>修改后这次评估会撤回</b>，项目回到初步分析，改完再重新提交。</span>
+      </div>
+    </section>
+
+    <!-- 次要内容:折叠 -->
+    <details class="fold glass card">
+      <summary>动态 <span class="n">7 条</span><span class="chev"><i data-icon="chevron-down:16"></i></span></summary>
+      <div class="feed-item st-cto"><span class="fdot acc"></span><span>提交科技可行性评估（第 1 轮）· 评估人 魏峰、陆一鸣、孟晓宇</span><span class="when">12/28 09:30</span></div>
+      <div class="feed-item st-pm"><span class="fdot acc"></span><span>你的初步分析已提交，等科技评估</span><span class="when">12/26 17:40</span></div>
+      <div class="feed-item"><span class="fdot acc"></span><span>更新初步分析：2 个节点的原因、怎么线上化与结束日</span><span class="when">12/26 17:40</span></div>
+      <div class="feed-item"><span class="fdot acc"></span><span>核实流程定线：<b>转科技经办</b>（整条按分行实施）</span><span class="when">12/22 11:02</span></div>
+      <div class="feed-item"><span class="fdot"></span><span><b>韩清</b> 把项目交给 <b>苏岚</b> 代管</span><span class="when">12/22 16:12</span></div>
+      <div class="feed-item"><span class="fdot ok"></span><span>正式立项：项目管理办公室指派 <b>韩清</b> 担任项目经理（主负责）</span><span class="when">12/15 09:20</span></div>
+      <div class="feed-item"><span class="fdot ok"></span><span>提交流程，等待项目管理办公室指派项目经理后立项</span><span class="when">12/09 16:13</span></div>
+    </details>
+
+    <details class="fold glass card">
+      <summary>背景 · 自动诊断<span class="chev"><i data-icon="chevron-down:16"></i></span></summary>
+      <div class="diag">
+        <span class="d"><span class="pri">第一优先</span><b class="num">1</b><span>线下节点</span></span>
+        <span class="d"><span class="pri">第二优先</span><b class="num">0</b><span>系统不互通节点</span></span>
+        <span class="d"><span class="pri">第三优先</span><b class="num">1</b><span>无法实现移动端节点</span></span>
+        <span class="src">按提交时的数据自动统计；改动流程定义后按当前计算</span>
+      </div>
+    </details>
+
+    <details class="fold glass card">
+      <summary>这一段怎么走<span class="chev"><i data-icon="chevron-down:16"></i></span></summary>
+      <div class="howto">
+        <ol>
+          <li>项目管理办公室看自动诊断、做初析，再指派项目经理。</li>
+          <li>项目经理核实：先核对流程图，再标出分行自定义的节点，每个写一句原因；流程图随时可以改，改图权限只给项目经理。</li>
+          <li><b>二选一定线</b>：有 → 转给科技经办；没有 → 去另一个系统提交流程优化动议。</li>
+          <li><b>科技经办线</b>：写初步分析（原因 → 怎么线上化 + 结束日），提交后走科技评估，再进节点台账。</li>
+          <li>流程优化线：持续上报动议进度，报「已完成」后等最终确认。</li>
+          <li>两条线最后都由项目管理办公室最终确认收尾。</li>
+        </ol>
+      </div>
+    </details>
+
+  </div>
+</main>
+
+<script src="tools/icons.js"></script>
+<script src="tools/shell.js"></script>
+<script>
+  // ?role=cto(默认,科技经办评估) / ?role=pm(项目经理,已提交等待)
+  (function () {
+    var r = new URLSearchParams(location.search).get("role");
+    if (r === "cto" || r === "pm") {
+      document.body.dataset.role = r;
+      var shell = document.getElementById("shell");
+      // shell.js 在 DOMContentLoaded 时渲染,这里先把用户换成当前视角
+      shell.dataset.user = r === "cto" ? "魏峰" : "苏岚";
+      shell.dataset.role = r === "cto" ? "科技经办" : "项目经理";
+    }
+  })();
+</script>
+</body>
+</html>

@@ -1,0 +1,248 @@
+/* ============================================================
+   工作台(重设计,design/flow-v4/work-doer.html · work-pmo.html · work-mobile.html):
+   一张按动作分组的清单,没有右栏;底部一条「我参与的项目」入口。
+   只写本页私有的布局与行样式;玻璃卡、按钮族沿用 app/globals.css 的
+   .glass-card / .btn / .btn-primary / .btn-glass / .btn-tint。
+   ============================================================ */
+
+.wb {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 880px;
+}
+
+/* 组:组头 + 若干行;第二组起用一条细线隔开 */
+.wb-grp.divider {
+  border-top: 0.5px solid var(--sep);
+}
+
+/* 组头:动作名 + 数量 + 一句大白话(一行收完) */
+.wb-grp-h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 20px 8px;
+  color: var(--ink-3);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.wb-grp-h > b {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.wb-grp-h .cnt {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 7px;
+  background: var(--fill);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 清单行:状态圆点 · 标题+副行 · 期限文字+一颗按钮 */
+.wb-rows {
+  display: flex;
+  flex-direction: column;
+}
+.wb-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 56px;
+  padding: 8px 20px;
+  border-top: 0.5px solid var(--sep);
+  transition: background 0.12s ease;
+}
+.wb-rows > .wb-row:first-child {
+  border-top: 0;
+}
+a.wb-row:hover,
+.wb-row:has(> a.wb-main:hover) {
+  background: rgba(255, 255, 255, 0.5);
+}
+
+/* 状态圆点:红 = 逾期 / 拖久了,琥珀 = 临期 / 等久了,灰 = 不用动手 */
+.wb-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: rgba(60, 60, 67, 0.3);
+}
+.wb-dot.red {
+  background: var(--red);
+}
+.wb-dot.amber {
+  background: var(--amber);
+}
+
+/* 主栏:流程名 + 一句大白话 */
+.wb-main {
+  display: block;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+a.wb-main:hover .wb-title {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.wb-title {
+  display: block;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.wb-sub {
+  display: block;
+  overflow: hidden;
+  margin-top: 2px;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.wb-sub b {
+  color: var(--ink);
+  font-weight: 500;
+}
+.wb-sub .warn {
+  color: var(--amber-deep);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.wb-sub .miss {
+  color: var(--red-deep);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* 行尾:期限文字(红 = 逾期,琥珀 = 临期,灰 = 不着急)+ 一颗按钮 */
+.wb-act {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+}
+.wb-due {
+  flex-shrink: 0;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.wb-due.danger {
+  color: var(--red-deep);
+}
+.wb-due.warn {
+  color: var(--amber-deep);
+}
+
+/* 可折叠的摘要行:「在等别人」收成一行 / 组的「显示全部」 */
+.wb-fold {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 44px;
+  border: none;
+  border-top: 0.5px solid var(--sep);
+  background: transparent;
+  color: var(--tint-deep);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.wb-fold:hover {
+  background: rgba(255, 255, 255, 0.45);
+}
+/* 「在等别人」的折叠条顶在组的分线上,不再画第二条线 */
+.wb-grp > .wb-fold:first-child {
+  border-top: 0;
+}
+.wb-fold svg {
+  width: 15px;
+  height: 15px;
+  transition: transform 0.15s ease;
+}
+.wb-fold[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.wb-fold[aria-expanded="true"] {
+  border-bottom: 0.5px solid var(--sep);
+}
+
+/* 底部入口:整张清单之外唯一的出口(我参与的项目 / 流程项目) */
+.wb-foot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 44px;
+  color: var(--tint-deep);
+  font-size: 13px;
+  font-weight: 500;
+}
+.wb-foot:hover {
+  background: rgba(255, 255, 255, 0.45);
+}
+.wb-foot svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* ---------- 手机(< 768):同一张清单,行里各占一行 ---------- */
+@media (max-width: 767px) {
+  .wb-grp-h {
+    padding: 12px 16px 8px;
+  }
+  .wb-row {
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    padding: 12px 16px;
+  }
+  /* 圆点单独占一行,压在标题上方(设计稿 work-mobile 同款) */
+  .wb-dot {
+    display: block;
+    margin: 2px 0 6px;
+  }
+  .wb-main {
+    flex-basis: 100%;
+    flex: 1 1 100%;
+  }
+  .wb-sub {
+    display: block;
+    overflow: hidden;
+    white-space: normal;
+    line-height: 1.55;
+  }
+  .wb-act {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .wb-act .btn,
+  .wb-act .btn-tint {
+    min-width: 96px;
+  }
+  .wb-fold {
+    padding: 0 16px;
+  }
+}

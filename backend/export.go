@@ -47,10 +47,12 @@ var (
 		"intake_assessed": "评估技术点", "intake_final_passed": "PMO 终审通过", "intake_final_returned": "PMO 终审退回",
 		"completion_requested": "申请标记完成", "completion_approved": "PMO 核准完成", "completion_rejected": "PMO 退回完成申请",
 		"project_migrated_to_ledger": "迁到节点台账", "chart_confirmed": "确认流程图",
-		"branch_decided":   "提交流程线判断",
+		"branch_decided":    "提交流程线判断",
 		"motion_registered": "登记流程优化动议",
 		"motion_progress":   "动议进度上报",
-		"ledger_running": "进入推进中", "ledger_confirm_pending": "全部节点处理完,待 PMO 确认",
+		"motion_voided":     "流程优化动议作废（改了流程图）",
+		"chart_checked":     "核对流程图",
+		"ledger_running":    "进入推进中", "ledger_confirm_pending": "全部节点处理完,待 PMO 确认",
 		"node_ledger_created": "节点建档", "node_state_changed": "节点状态变更", "node_due_changed": "节点结束日变更",
 		"node_owner_changed":    "节点负责人变更",
 		"cto_support_requested": "申请 CTO 协助", "cto_support_withdrawn": "撤回 CTO 协助申请",
@@ -257,8 +259,8 @@ type projectExport struct {
 	// 节点台账(2026-12-16):台账模式项目的逐节点状态、负责人、结束日与分级;存量项目为 null
 	Ledger *LedgerView `json:"ledger,omitempty"`
 	// 分支判断与流程优化动议(2026-12-25):新流程项目带出 branch 与 motion;老流程项目为 null
-	Branch *branchExport  `json:"branch,omitempty"`
-	Motion *motionExport  `json:"motion,omitempty"`
+	Branch *branchExport `json:"branch,omitempty"`
+	Motion *motionExport `json:"motion,omitempty"`
 }
 
 // branchExport JSON 导出里的分支判断:是否新流程、已判断的分支与分行自定义节点标记

@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ReForge 设计稿 · 方案A 一步一步走 · 流程优化动议(手机)</title>
+<!--
+  ReForge 项目详情 · 方案 A「一步一步走」· 手机版 · m-motion.html
+  对应实时截图:before/project-motion-pm-intake.png(手机化)。
+  这一屏只做动议一件事:动议信息 + 三步状态链(已提交 → 优化中 → 已完成)
+  + 上报记录 + 上报表单。成员收成折叠条。项目、人名、编号均为虚构。
+-->
+<link rel="stylesheet" href="assets/font/font.css">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="base.css">
+<style>
+  .m-top { margin: 12px 12px 0; border-radius: var(--r-card); padding: 0 8px 0 12px; }
+  .m-top .brand-mark { width: 28px; height: 28px; border-radius: 8px; color: #fff; background: var(--accent); }
+  .m-top .brand-mark .ic, .m-top .brand-mark .ic svg { width: 17px; height: 17px; color: #fff; }
+  .m-top .brand-name { font-size: var(--fs-17); font-weight: 700; }
+
+  .pg-head { margin: 8px 0 14px; }
+  .pg-head h1 { font-size: 22px; line-height: 1.35; letter-spacing: -0.01em; }
+  .pg-head .tag { vertical-align: 3px; margin-left: 8px; }
+  .pg-sub { margin-top: 4px; color: var(--ink-3); font-size: var(--fs-13); }
+
+  /* 六步状态轨:流程优化线不走「推进」,第 5 步画一横 */
+  .track-card { border-radius: var(--r-card); padding: 16px 14px 10px; }
+  .track { display: flex; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
+  .track::-webkit-scrollbar { display: none; }
+  .tstep { position: relative; flex: 0 0 auto; width: 104px; text-align: center; }
+  .tstep::before { content: ""; position: absolute; top: 14px; left: calc(-50% + 22px); right: calc(50% + 22px); height: 2px; background: var(--hair-strong); }
+  .tstep:first-child::before { display: none; }
+  .tstep.ln-ok::before { background: var(--green); }
+  .tdot { position: relative; z-index: 1; display: grid; place-items: center; width: 28px; height: 28px; margin: 0 auto; border-radius: 50%; background: var(--fill); color: var(--ink-3); font-size: var(--fs-13); font-weight: 600; }
+  .tstep.done .tdot { background: var(--green-soft); color: var(--green-deep); }
+  .tstep.cur .tdot { background: var(--accent); color: #fff; box-shadow: 0 0 0 4px var(--accent-soft); }
+  .tstep.skip .tdot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--hair-strong); }
+  .tstep b { display: block; margin-top: 7px; font-size: var(--fs-13); font-weight: 500; line-height: 1.3; }
+  .tstep small { display: block; margin-top: 1px; color: var(--ink-3); font-size: 11px; line-height: 1.4; }
+  .tstep.cur b { color: var(--accent-deep); }
+  .track-hint { padding: 6px 0 2px; text-align: center; color: var(--ink-3); font-size: 11px; }
+
+  /* 说明条:一次说清动议在哪办 */
+  .note { display: flex; gap: 10px; padding: 12px 16px; border-left: 3px solid var(--amber); font-size: var(--fs-13); line-height: 1.6; color: var(--ink-2); }
+  .note .ic { margin-top: 2px; color: var(--amber-deep); }
+  .note b { color: var(--ink); font-weight: 500; }
+
+  /* 动议信息 */
+  .mo-head { padding: 14px 16px 12px; }
+  .mo-head h2 { font-size: 16px; font-weight: 600; line-height: 1.45; }
+  .mo-head .meta { margin-top: 3px; color: var(--ink-3); font-size: var(--fs-12); }
+
+  /* 三步状态链 */
+  .chain { display: flex; align-items: center; gap: 6px; padding: 2px 16px 16px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: var(--r-ctl); font-size: var(--fs-13); font-weight: 500; white-space: nowrap; background: var(--fill); color: var(--ink-3); }
+  .chip.done { background: var(--green-soft); color: var(--green-deep); }
+  .chip.cur { background: var(--accent); color: #fff; }
+  .chip .ic svg { width: 13px; height: 13px; }
+  .cline { flex: 1; height: 2px; min-width: 10px; background: var(--hair-strong); border-radius: 1px; }
+  .cline.ok { background: var(--green); }
+
+  /* 上报记录 */
+  .feed-item { display: flex; gap: 10px; padding: 11px 16px; border-top: 1px solid var(--hair); color: var(--ink-2); font-size: var(--fs-13); line-height: 1.55; }
+  .feed-item:first-of-type { border-top: 0; }
+  .feed-item b { color: var(--ink); font-weight: 500; }
+  .feed-item .when { margin-left: auto; flex-shrink: 0; padding-left: 10px; color: var(--ink-3); font-size: 11px; white-space: nowrap; }
+  .fdot { flex-shrink: 0; width: 7px; height: 7px; margin-top: 7px; border-radius: 50%; background: var(--hair-strong); }
+  .fdot.ok { background: var(--green); }
+  .fdot.acc { background: var(--accent); }
+
+  /* 上报表单 */
+  .form { padding: 4px 16px 16px; }
+  .form .fl { margin-top: 10px; }
+  .form .fl:first-child { margin-top: 0; }
+  .form .field { height: 44px; }
+  .form textarea.field { min-height: 84px; font-size: 16px; }
+  .form .btn { width: 100%; height: 46px; margin-top: 14px; }
+
+  /* 折叠条 */
+  details.fold { border-radius: var(--r-card); }
+  details.fold summary {
+    display: flex; align-items: center; gap: 8px; min-height: 48px;
+    padding: 8px 16px; cursor: pointer; list-style: none;
+    font-size: var(--fs-14); font-weight: 500;
+  }
+  details.fold summary::-webkit-details-marker { display: none; }
+  details.fold summary .n { color: var(--ink-3); font-weight: 400; }
+  details.fold summary .chev { margin-left: auto; color: var(--ink-3); transition: transform var(--t-fast) var(--ease); }
+  details.fold[open] summary .chev { transform: rotate(180deg); }
+  .mem { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 16px 14px; }
+  .mem .mp { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px 5px 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.6); box-shadow: inset 0 0 0 1px var(--hair); font-size: var(--fs-13); }
+  .mem .mp small { color: var(--ink-3); }
+
+  .stack > * + * { margin-top: 12px; }
+</style>
+</head>
+<body class="app">
+<header class="m-top glass">
+  <span class="brand-mark"><span data-icon="share-2"></span></span>
+  <span class="brand-name">ReForge</span>
+  <span class="spacer"></span>
+  <a href="#" aria-label="我的"><span class="av lg">林</span></a>
+</header>
+
+<main class="page">
+  <a class="pg-back" href="#"><i data-icon="arrow-left:16"></i>流程项目</a>
+  <header class="pg-head">
+    <h1>小微信贷审批流程<span class="tag tag-accent"><span class="dot"></span>流程优化</span></h1>
+    <p class="pg-sub">提交人 周岚 · 目标 <span class="num">2027-03-31</span></p>
+  </header>
+
+  <!-- 六步状态轨:这条线不走「推进」 -->
+  <section class="track-card glass card" aria-label="项目进度">
+    <div class="track">
+      <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:14"></i></span><b>初析</b><small>项目管理办公室 · 12/10</small></div>
+      <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:14"></i></span><b>指派项目经理</b><small>林晚 · 12/10</small></div>
+      <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:14"></i></span><b>核实</b><small>定线走流程优化 · 12/16</small></div>
+      <div class="tstep cur"><span class="tdot">4</span><b>评估 / 流程优化</b><small>动议优化中</small></div>
+      <div class="tstep skip"><span class="tdot">—</span><b>推进</b><small>本线不涉及</small></div>
+      <div class="tstep"><span class="tdot">6</span><b>最终确认</b><small>动议完成后</small></div>
+    </div>
+    <div class="track-hint">左右滑动看全部 6 步</div>
+  </section>
+
+  <div class="stack" style="margin-top:12px">
+
+    <!-- 动议在哪办,一次说清 -->
+    <div class="note glass card">
+      <i data-icon="info:16"></i>
+      <span>动议要去<b>另一个系统「流程优化动议」</b>提交;这里只登记和上报进度,<b>超过 7 天没上报会提醒</b>。</span>
+    </div>
+
+    <!-- 动议信息 -->
+    <section class="card glass">
+      <div class="mo-head">
+        <h2>小微信贷审批流程优化动议</h2>
+        <p class="meta">提交人 林晚 · 提交 <span class="num">12/18</span> · 最近上报 <span class="num">12/26</span></p>
+      </div>
+      <div class="chain">
+        <span class="chip done"><i data-icon="check:13"></i>已提交</span>
+        <span class="cline ok"></span>
+        <span class="chip cur">优化中</span>
+        <span class="cline"></span>
+        <span class="chip">已完成</span>
+      </div>
+    </section>
+
+    <!-- 上报记录 -->
+    <section class="card glass">
+      <div class="card-head">
+        <h2>上报记录</h2>
+        <span class="count">2 条</span>
+      </div>
+      <div class="feed-item"><span class="fdot acc"></span><span><b>优化中</b> · 已提交给流程归口部门，等评审排期</span><span class="when">12/26 09:12</span></div>
+      <div class="feed-item"><span class="fdot ok"></span><span><b>已提交</b> · 动议编号 GP-2026-117,在优化系统登记完成</span><span class="when">12/18 15:40</span></div>
+    </section>
+
+    <!-- 上报表单 -->
+    <section class="card glass">
+      <div class="card-head">
+        <h2>上报进度</h2>
+        <span class="count">状态变了就报一句</span>
+      </div>
+      <div class="form">
+        <label class="fl">状态</label>
+        <div class="field-wrap">
+          <select class="field">
+            <option>已提交</option>
+            <option selected>优化中</option>
+            <option>已完成</option>
+          </select>
+          <i data-icon="chevron-down:16"></i>
+        </div>
+        <label class="fl">说明<span class="req">*</span><small>一句话:这步做了什么 / 有什么结论</small></label>
+        <textarea class="field" placeholder="例如:评审会已排到 1 月第 2 周"></textarea>
+        <button class="btn btn-primary btn-lg"><i data-icon="send:16"></i>上报</button>
+      </div>
+    </section>
+
+    <!-- 参考信息:收成折叠条 -->
+    <details class="fold glass card">
+      <summary>成员<span class="n">5 人</span><span class="chev"><i data-icon="chevron-down:16"></i></span></summary>
+      <div class="mem">
+        <span class="mp"><span class="av">林</span>林晚<small>项目经理 · 主负责</small></span>
+        <span class="mp"><span class="av">周</span>周岚<small>提交人</small></span>
+        <span class="mp"><span class="av">魏</span>魏峰<small>科技经办</small></span>
+        <span class="mp"><span class="av">陆</span>陆一鸣<small>科技经办</small></span>
+        <span class="mp"><span class="av">苏</span>苏岚<small>业务经办</small></span>
+      </div>
+    </details>
+
+  </div>
+</main>
+
+<div id="mtabs" data-active="projects" data-count-inbox="6"></div>
+<script src="tools/icons.js"></script>
+<script src="tools/shell.js"></script>
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    document.querySelectorAll(".m-tab > span").forEach((s) => {
+      if (s.textContent === "流程项目") s.textContent = "项目";
+    });
+  });
+</script>
+</body>
+</html>

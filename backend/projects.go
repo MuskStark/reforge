@@ -31,6 +31,8 @@ func registerProjectRoutes(mux *http.ServeMux, st *postgresStore) {
 	mux.HandleFunc("POST /api/projects/{id}/reviews", st.handleSubmitReview)
 	// PM 确认流程图没问题(确认前写不了原因与方案,确认后流程图锁定;见 chart_confirm.go)
 	mux.HandleFunc("POST /api/projects/{id}/chart/confirm", st.handleConfirmChart)
+	// PM 核对流程图(2026-12-28 新流程核实三小步的第①步;定线前必须已核对且核对后图没改过)
+	mux.HandleFunc("POST /api/projects/{id}/chart/check", st.handleCheckChart)
 	mux.HandleFunc("POST /api/reviews/{id}/decide", st.handleDecideReview)
 	mux.HandleFunc("POST /api/reviews/{id}/withdraw", st.handleWithdrawReview)
 	mux.HandleFunc("GET /api/reviews/pending", st.handlePendingReviews)

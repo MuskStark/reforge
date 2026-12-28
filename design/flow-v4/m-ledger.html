@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ReForge 设计稿 · 方案A 一步一步走 · 推进中节点台账(手机)</title>
+<!--
+  ReForge 项目详情 · 方案 A「一步一步走」· 手机版 · m-ledger.html
+  对应实时截图:before/mobile-project-running-pm-ledger.png(结构参照 a-ledger.html 外壳)。
+  这一屏只做「推进」一件事:汇总一行 + 每个节点一行(节点名 / 状态 / 负责人 / 结束日 / 一个按钮),
+  结束日分级颜色保留。成员与动态收成折叠条。项目、人名、节点均为虚构。
+-->
+<link rel="stylesheet" href="assets/font/font.css">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="base.css">
+<style>
+  .m-top { margin: 12px 12px 0; border-radius: var(--r-card); padding: 0 8px 0 12px; }
+  .m-top .brand-mark { width: 28px; height: 28px; border-radius: 8px; color: #fff; background: var(--accent); }
+  .m-top .brand-mark .ic, .m-top .brand-mark .ic svg { width: 17px; height: 17px; color: #fff; }
+  .m-top .brand-name { font-size: var(--fs-17); font-weight: 700; }
+
+  .pg-head { margin: 8px 0 14px; }
+  .pg-head h1 { font-size: 22px; line-height: 1.35; letter-spacing: -0.01em; }
+  .pg-head .tag { vertical-align: 3px; margin-left: 8px; }
+  .pg-sub { margin-top: 4px; color: var(--ink-3); font-size: var(--fs-13); }
+
+  /* 六步状态轨 */
+  .track-card { border-radius: var(--r-card); padding: 16px 14px 10px; }
+  .track { display: flex; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
+  .track::-webkit-scrollbar { display: none; }
+  .tstep { position: relative; flex: 0 0 auto; width: 104px; text-align: center; }
+  .tstep::before { content: ""; position: absolute; top: 14px; left: calc(-50% + 22px); right: calc(50% + 22px); height: 2px; background: var(--hair-strong); }
+  .tstep:first-child::before { display: none; }
+  .tstep.ln-ok::before { background: var(--green); }
+  .tdot { position: relative; z-index: 1; display: grid; place-items: center; width: 28px; height: 28px; margin: 0 auto; border-radius: 50%; background: var(--fill); color: var(--ink-3); font-size: var(--fs-13); font-weight: 600; }
+  .tstep.done .tdot { background: var(--green-soft); color: var(--green-deep); }
+  .tstep.cur .tdot { background: var(--accent); color: #fff; box-shadow: 0 0 0 4px var(--accent-soft); }
+  .tstep b { display: block; margin-top: 7px; font-size: var(--fs-13); font-weight: 500; line-height: 1.3; }
+  .tstep small { display: block; margin-top: 1px; color: var(--ink-3); font-size: 11px; line-height: 1.4; }
+  .tstep.cur b { color: var(--accent-deep); }
+  .track-hint { padding: 6px 0 2px; text-align: center; color: var(--ink-3); font-size: 11px; }
+
+  /* 汇总一行 */
+  .sum { padding: 14px 16px 14px; }
+  .sum .big { font-size: 30px; font-weight: 600; line-height: 1.2; }
+  .sum .big small { margin-left: 6px; color: var(--ink-3); font-size: var(--fs-13); font-weight: 400; }
+  .prog { height: 6px; margin-top: 10px; border-radius: 3px; background: var(--fill); overflow: hidden; }
+  .prog > i { display: block; height: 100%; width: 0%; background: var(--accent); }
+  .sum .cats { display: flex; gap: 14px; margin-top: 10px; color: var(--ink-2); font-size: var(--fs-13); flex-wrap: wrap; }
+  .sum .cats b { color: var(--ink); font-weight: 600; }
+  .sum .src { margin-top: 6px; color: var(--ink-3); font-size: 11px; }
+
+  /* 节点台账 */
+  .legend { display: flex; align-items: center; gap: 4px; padding: 0 16px 10px; color: var(--ink-3); font-size: 11px; flex-wrap: wrap; }
+  .legend .tag { height: 18px; padding: 0 6px; gap: 4px; font-size: 10px; }
+  .legend .tag .dot { width: 5px; height: 5px; }
+  .legend .note2 { margin-left: auto; }
+  .lrow { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-top: 1px solid var(--hair); }
+  .lrow .no { flex-shrink: 0; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; background: var(--fill); color: var(--ink-2); font-size: var(--fs-12); font-weight: 600; }
+  .lrow .mid { flex: 1; min-width: 0; }
+  .lrow .nm { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .lrow .nm b { overflow: hidden; font-size: var(--fs-14); font-weight: 500; line-height: 1.4; white-space: nowrap; text-overflow: ellipsis; }
+  .lrow .sub { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: var(--ink-2); font-size: var(--fs-12); line-height: 1.5; flex-wrap: wrap; }
+  .lrow .sub .who { color: var(--ink-2); }
+  .lrow .sub .due { font-weight: 500; }
+  .lrow .due.danger { color: var(--red-deep); }
+  .lrow .due.warn { color: var(--amber-deep); }
+  .lrow .due.ok { color: var(--ink-3); }
+  .lrow > .btn { flex-shrink: 0; height: 40px; min-width: 84px; padding: 0 12px; }
+
+  /* 折叠条 */
+  details.fold { border-radius: var(--r-card); }
+  details.fold summary {
+    display: flex; align-items: center; gap: 8px; min-height: 48px;
+    padding: 8px 16px; cursor: pointer; list-style: none;
+    font-size: var(--fs-14); font-weight: 500;
+  }
+  details.fold summary::-webkit-details-marker { display: none; }
+  details.fold summary .n { color: var(--ink-3); font-weight: 400; }
+  details.fold summary .chev { margin-left: auto; color: var(--ink-3); transition: transform var(--t-fast) var(--ease); }
+  details.fold[open] summary .chev { transform: rotate(180deg); }
+  .mem { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 16px 14px; }
+  .mem .mp { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px 5px 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.6); box-shadow: inset 0 0 0 1px var(--hair); font-size: var(--fs-13); }
+  .mem .mp small { color: var(--ink-3); }
+  .feed-item { display: flex; gap: 10px; padding: 10px 16px; border-top: 1px solid var(--hair); color: var(--ink-2); font-size: var(--fs-13); line-height: 1.55; }
+  .feed-item b { color: var(--ink); font-weight: 500; }
+  .feed-item .when { margin-left: auto; flex-shrink: 0; padding-left: 10px; color: var(--ink-3); font-size: 11px; }
+  .fdot { flex-shrink: 0; width: 7px; height: 7px; margin-top: 7px; border-radius: 50%; background: var(--hair-strong); }
+  .fdot.ok { background: var(--green); }
+  .fdot.acc { background: var(--accent); }
+
+  .stack > * + * { margin-top: 12px; }
+</style>
+</head>
+<body class="app">
+<header class="m-top glass">
+  <span class="brand-mark"><span data-icon="share-2"></span></span>
+  <span class="brand-name">ReForge</span>
+  <span class="spacer"></span>
+  <a href="#" aria-label="我的"><span class="av lg">林</span></a>
+</header>
+
+<main class="page">
+  <a class="pg-back" href="#"><i data-icon="arrow-left:16"></i>流程项目</a>
+  <header class="pg-head">
+    <h1>授信审批表嵌入信贷系统<span class="tag tag-accent"><span class="dot"></span>推进中</span></h1>
+    <p class="pg-sub">提交人 沈悦 · 目标 <span class="num">2027-03-31</span></p>
+  </header>
+
+  <!-- 六步状态轨 -->
+  <section class="track-card glass card" aria-label="项目进度">
+    <div class="track">
+      <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:14"></i></span><b>初析</b><small>项目管理办公室 · 12/10</small></div>
+      <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:14"></i></span><b>指派项目经理</b><small>林晚 · 12/10</small></div>
+      <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:14"></i></span><b>核实</b><small>含分行自定义节点 · 12/22</small></div>
+      <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:14"></i></span><b>评估 / 流程优化</b><small>科技经办通过 · 12/28</small></div>
+      <div class="tstep cur"><span class="tdot">5</span><b>推进</b><small>节点台账 · 刚开始</small></div>
+      <div class="tstep"><span class="tdot">6</span><b>最终确认</b><small>等全部节点完成</small></div>
+    </div>
+    <div class="track-hint">左右滑动看全部 6 步</div>
+  </section>
+
+  <div class="stack" style="margin-top:12px">
+
+    <!-- 汇总一行:系统自动生成,不用人填 -->
+    <section class="card glass">
+      <div class="sum">
+        <div class="big num">0<small>/ 3 个节点已关闭或上线</small></div>
+        <div class="prog"><i></i></div>
+        <div class="cats"><span>线下剩 <b>1</b></span><span>系统不互通剩 <b>0</b></span><span>无法移动端剩 <b>1</b></span></div>
+        <p class="src">系统按节点状态自动生成 · 12/28 更新</p>
+      </div>
+    </section>
+
+    <!-- 节点台账:每个节点一行 -->
+    <section class="card glass">
+      <div class="card-head">
+        <h2>节点台账</h2>
+        <span class="count">3 个节点 · 按要素排</span>
+      </div>
+      <div class="legend">
+        <span>结束日分级</span>
+        <span class="tag"><span class="dot"></span>正常</span>
+        <span class="tag tag-warn"><span class="dot"></span>临期</span>
+        <span class="tag tag-danger"><span class="dot"></span>逾期一级</span>
+        <span class="tag tag-danger"><span class="dot"></span>二级</span>
+        <span class="tag tag-solid">三级</span>
+        <span class="note2">只对在办的节点计时</span>
+      </div>
+
+      <div class="lrow">
+        <span class="no">1</span>
+        <span class="mid">
+          <span class="nm"><b>审批表影像批量导入</b><span class="tag tag-danger">逾期一级</span></span>
+          <span class="sub"><span class="tag tag-outline">待开发</span><span class="who">魏峰 · 科技经办</span>·<span class="due danger num">12/23 超 5 天</span></span>
+        </span>
+        <button class="btn btn-soft">提醒一下</button>
+      </div>
+      <div class="lrow">
+        <span class="no">2</span>
+        <span class="mid">
+          <span class="nm"><b>批复意见线上留痕</b><span class="tag tag-warn">临期</span></span>
+          <span class="sub"><span class="tag tag-outline">开发中</span><span class="who">魏峰 · 科技经办</span>·<span class="due warn num">01/12 还剩 15 天</span></span>
+        </span>
+        <button class="btn btn-ghost">看详情</button>
+      </div>
+      <div class="lrow">
+        <span class="no">3</span>
+        <span class="mid">
+          <span class="nm"><b>纸面审批表停用归档</b></span>
+          <span class="sub"><span class="tag tag-outline">等项目经理确认</span><span class="who">程越 · 业务经办</span>·<span class="due ok num">01/20</span></span>
+        </span>
+        <button class="btn btn-primary">去确认</button>
+      </div>
+    </section>
+
+    <!-- 参考信息:收成折叠条 -->
+    <details class="fold glass card">
+      <summary>成员<span class="n">5 人</span><span class="chev"><i data-icon="chevron-down:16"></i></span></summary>
+      <div class="mem">
+        <span class="mp"><span class="av">林</span>林晚<small>项目经理 · 主负责</small></span>
+        <span class="mp"><span class="av">沈</span>沈悦<small>提交人</small></span>
+        <span class="mp"><span class="av">魏</span>魏峰<small>科技经办</small></span>
+        <span class="mp"><span class="av">陆</span>陆一鸣<small>科技经办</small></span>
+        <span class="mp"><span class="av">程</span>程越<small>业务经办</small></span>
+      </div>
+    </details>
+
+    <details class="fold glass card">
+      <summary>动态<span class="n">4 条</span><span class="chev"><i data-icon="chevron-down:16"></i></span></summary>
+      <div class="feed-item"><span class="fdot acc"></span><span>科技经办评估通过,项目进入<b>推进</b>(节点台账)</span><span class="when">12/28 09:20</span></div>
+      <div class="feed-item"><span class="fdot ok"></span><span>核实定线:<b>转科技经办</b>,2 个分行自定义节点排开发</span><span class="when">12/22 16:14</span></div>
+      <div class="feed-item"><span class="fdot ok"></span><span>标注分行自定义节点:<b>审批表影像批量导入</b>、<b>批复意见线上留痕</b></span><span class="when">12/19 11:02</span></div>
+      <div class="feed-item"><span class="fdot ok"></span><span>正式立项:项目管理办公室指派 <b>林晚</b> 担任项目经理</span><span class="when">12/10 14:10</span></div>
+    </details>
+
+  </div>
+</main>
+
+<div id="mtabs" data-active="projects" data-count-inbox="6"></div>
+<script src="tools/icons.js"></script>
+<script src="tools/shell.js"></script>
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    document.querySelectorAll(".m-tab > span").forEach((s) => {
+      if (s.textContent === "流程项目") s.textContent = "项目";
+    });
+  });
+</script>
+</body>
+</html>

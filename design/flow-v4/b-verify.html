@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ReForge 设计稿 · 方案B 一页看全 · 核实</title>
+<!--
+  ReForge 项目详情页重设计 · 方案 B「一页看全、按需展开」· b-verify.html
+  视角:项目经理(由业务经办 苏岚 代管)· 阶段:核实(待你核实)
+  对应实时截图:before/project-verify-pm-intake.png · ?state=verify&role=pm-managed-by-bh
+  任务卡 = 三小步:① 核对流程图 → ② 标分行自定义节点 → ③ 定线(二选一);
+  流程图固定在第 ① 步不挪,② 直接在这张图上标;流程图 PM 随时可以改,改完自动保存,
+  走了流程优化线后再改图,已登记的动议作废、要重新提交(见 a-motion.html 与 dialog-edit-chart.html)。
+  ?step=1 停在①,②③锁定;?step=2(默认)① 已核对,② 可操作,③ 按条件启用。
+  减法:状态轨只留一条;自动诊断收成页头下一行三个小数字;右栏取消,成员与动态并到页面底部。
+  项目、人名、节点均为虚构,仅示意与实时截图相同的信息量与结构。
+-->
+<link rel="stylesheet" href="assets/font/font.css">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="base.css">
+<style>
+  .wrap { max-width: 1080px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+
+  /* 页头下一行:元信息 + 自动诊断三个小数字 */
+  .slim { display: flex; align-items: center; gap: 8px 18px; flex-wrap: wrap; padding: 9px 16px; border-radius: 14px; color: var(--ink-2); font-size: var(--fs-13); }
+  .slim .d { display: inline-flex; align-items: baseline; gap: 6px; }
+  .slim .d b { color: var(--ink); font-weight: 600; }
+  .slim .d .pri { color: var(--ink-3); font-size: var(--fs-12); }
+  .slim .diag-g { display: inline-flex; align-items: baseline; gap: 18px; margin-left: auto; }
+  .slim .diag-lbl { color: var(--ink-3); font-size: var(--fs-12); }
+
+  /* 状态轨(唯一一条) */
+  .track-card { padding: 18px 26px 12px; }
+  .track { display: flex; }
+  .tstep { position: relative; flex: 1; min-width: 0; text-align: center; }
+  .tstep::before { content: ""; position: absolute; top: 15px; left: calc(-50% + 24px); right: calc(50% + 24px); height: 2px; background: var(--hair-strong); }
+  .tstep:first-child::before { display: none; }
+  .tstep.ln-ok::before { background: var(--green); }
+  .tdot { position: relative; z-index: 1; display: grid; place-items: center; width: 30px; height: 30px; margin: 0 auto; border-radius: 50%; background: var(--fill); color: var(--ink-3); font-size: var(--fs-13); font-weight: 600; }
+  .tstep.done .tdot { background: var(--green-soft); color: var(--green-deep); }
+  .tstep.cur .tdot { background: var(--accent); color: #fff; box-shadow: 0 0 0 4px var(--accent-soft); }
+  .tstep b { display: block; margin-top: 8px; font-size: var(--fs-13); font-weight: 500; line-height: 1.3; }
+  .tstep small { display: block; margin-top: 2px; color: var(--ink-3); font-size: var(--fs-12); line-height: 1.4; }
+  .tstep.cur b { color: var(--accent-deep); }
+  .tdot .ic, .tdot .ic svg { width: 15px; height: 15px; }
+  .track-hint { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 0 4px; color: var(--ink-3); font-size: var(--fs-12); }
+
+  /* ---- 任务卡:三小步 ① 核对 → ② 标节点 → ③ 定线 ---- */
+  .task-head { display: flex; align-items: center; gap: 10px; padding: 16px 22px 0; }
+  .task-head h2 { font-size: var(--fs-20); font-weight: 700; }
+  .task-lede { padding: 6px 22px 0; color: var(--ink-2); font-size: var(--fs-14); line-height: 1.65; }
+  .task-lede b { color: var(--ink); font-weight: 500; }
+
+  .stepchip { display: flex; align-items: center; gap: 10px; margin: 12px 22px 0; padding: 10px 14px; border-radius: 12px; background: rgba(255, 255, 255, 0.55); box-shadow: inset 0 0 0 1px var(--hair); font-size: var(--fs-13); flex-wrap: wrap; }
+  .stepchip .s { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; color: var(--ink-3); }
+  .stepchip .s .ic, .stepchip .s .ic svg { width: 15px; height: 15px; }
+  .stepchip .s.ok { color: var(--green-deep); }
+  .stepchip .s.cur { color: var(--accent-deep); }
+  .stepchip .ln { width: 24px; height: 1.5px; background: var(--hair-strong); flex-shrink: 0; }
+
+  .vsec { padding: 14px 22px 0; border-top: 1px solid var(--hair); }
+  .vsec.first { border-top: 0; }
+  .vsec.last { padding-bottom: 20px; }
+  .vsec-h { display: flex; align-items: center; gap: 10px; min-height: 28px; flex-wrap: wrap; }
+  .vsec-h b { font-size: var(--fs-15); font-weight: 600; }
+  .vsec-h .q { color: var(--ink-2); font-size: var(--fs-13); }
+  .vsec-h .spacer { flex: 1; }
+  .vno { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; background: var(--fill); color: var(--ink-2); font-size: var(--fs-13); font-weight: 600; flex-shrink: 0; }
+  .vno.cur { background: var(--accent-soft); color: var(--accent-deep); }
+  .vno.ok { background: var(--green-soft); color: var(--green-deep); }
+  .vno .ic, .vno .ic svg { width: 13px; height: 13px; }
+  .lock-note { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: var(--r-tag); background: var(--amber-soft); color: var(--amber-deep); font-size: var(--fs-12); font-weight: 500; }
+  .lock-note .ic, .lock-note .ic svg { width: 13px; height: 13px; }
+  .autosave { color: var(--ink-3); font-size: var(--fs-12); }
+  .vsec-tip { margin-top: 8px; color: var(--ink-2); font-size: var(--fs-13); line-height: 1.6; }
+  .locked { opacity: 0.45; pointer-events: none; }
+  .vact { display: flex; align-items: center; gap: 14px; margin-top: 12px; flex-wrap: wrap; }
+  .vact .btn { height: 40px; }
+  .vact-note { color: var(--ink-3); font-size: var(--fs-12); line-height: 1.55; }
+  .why-empty { margin-top: 10px; padding: 12px 14px; border: 1px dashed var(--hair-strong); border-radius: 12px; color: var(--ink-3); font-size: var(--fs-13); }
+
+  .chart-w { margin: 12px 0 0; padding: 14px 12px 6px; border-radius: 12px; background: rgba(255, 255, 255, 0.5); box-shadow: inset 0 0 0 1px var(--hair); }
+  .chart-w svg { width: 100%; max-width: 700px; height: auto; display: block; margin: 0 auto; }
+  svg .n-rect, svg .n-mark { fill: #fff; stroke: var(--hair-strong); }
+  [data-step="2"] svg .n-mark { stroke: var(--accent); stroke-width: 1.6; }
+  svg .n-dark { fill: #232a38; }
+  svg .d-shape { fill: #fff; stroke: var(--hair-strong); }
+  svg text { font-family: var(--font); fill: var(--ink); }
+  svg .t-name { font-size: 13px; font-weight: 600; }
+  svg .t-mut { font-size: 11px; fill: var(--ink-3); }
+  svg .t-inv { font-size: 12px; fill: #fff; font-weight: 500; }
+  svg .t-tag { font-size: 11px; fill: var(--ink-2); }
+  svg .t-mark { font-size: 11px; fill: var(--amber-deep); font-weight: 500; }
+  svg .ln { stroke: var(--hair-strong); fill: none; stroke-width: 1.4; }
+  svg .arr { fill: var(--hair-strong); }
+  svg .badge { fill: var(--amber); }
+  svg .badge-t { font-size: 11px; fill: #fff; font-weight: 600; }
+  svg .mark-t { fill: var(--amber-soft); }
+
+  .why-strip { display: flex; align-items: center; gap: 10px; margin: 10px 0 0; padding: 10px 14px; border-radius: 12px; background: var(--amber-soft); }
+  .why-strip .t { flex-shrink: 0; color: var(--amber-deep); font-size: var(--fs-13); font-weight: 500; }
+  .why-strip .v { color: var(--ink); font-size: var(--fs-13); }
+  .why-strip .req { margin-left: auto; flex-shrink: 0; color: var(--ink-3); font-size: var(--fs-12); }
+
+  .sub-h { display: flex; align-items: center; gap: 8px; padding: 14px 0 0; font-size: var(--fs-13); }
+  .sub-h b { font-weight: 500; }
+  .sub-h .hint { color: var(--ink-3); font-weight: 400; }
+  .sub-rows { margin: 8px 0 0; border: 1px solid var(--hair); border-radius: 12px; overflow: hidden; background: rgba(255, 255, 255, 0.55); }
+  .sub-row { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 6px 14px; font-size: var(--fs-14); }
+  .sub-row + .sub-row { border-top: 1px solid var(--hair); }
+  .sub-row .nm { font-weight: 500; }
+  .sub-row .stp { color: var(--ink-3); font-size: var(--fs-12); }
+  .sub-row.done { background: var(--green-soft); }
+  .sub-row.done .nm { color: var(--green-deep); }
+
+  .pick { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 12px 0 0; }
+  .pick .opt { display: flex; flex-direction: column; gap: 6px; }
+  .pick .note { padding: 0 4px; color: var(--ink-3); font-size: var(--fs-12); line-height: 1.55; }
+  .pick .note.danger { color: var(--red-deep); }
+  .pick .btn { height: 44px; font-size: var(--fs-15); }
+  .btn[disabled] { cursor: not-allowed; }
+  .btn-primary[disabled] { background: var(--fill-2); color: var(--ink-3); box-shadow: none; }
+  .btn-ghost[disabled] { color: var(--ink-3); background: rgba(255, 255, 255, 0.4); box-shadow: inset 0 0 0 1px var(--hair); }
+
+  [data-step="1"] .only-2, [data-step="2"] .only-1 { display: none !important; }
+
+  /* 页面底部:成员 + 动态并排 */
+  .foot { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+  .m-line { display: flex; align-items: center; gap: 8px; padding: 10px 20px; border-top: 1px solid var(--hair); font-size: var(--fs-13); color: var(--ink-2); flex-wrap: wrap; }
+  .m-line:first-of-type { border-top: 0; }
+  .m-line .lbl { flex-shrink: 0; width: 64px; color: var(--ink-3); font-size: var(--fs-12); }
+  .mp { display: inline-flex; align-items: center; gap: 5px; color: var(--ink); font-weight: 500; }
+  .mp .r { color: var(--ink-3); font-weight: 400; font-size: var(--fs-12); }
+  .m-note { padding: 10px 20px 14px; border-top: 1px solid var(--hair); color: var(--ink-3); font-size: var(--fs-12); }
+
+  .feed-item { display: flex; gap: 10px; padding: 10px 20px; border-top: 1px solid var(--hair); color: var(--ink-2); font-size: var(--fs-13); line-height: 1.55; }
+  .feed-item:first-of-type { border-top: 0; }
+  .feed-item b { color: var(--ink); font-weight: 500; }
+  .feed-item .when { margin-left: auto; flex-shrink: 0; padding-left: 12px; color: var(--ink-3); font-size: var(--fs-12); }
+  .fdot { flex-shrink: 0; width: 7px; height: 7px; margin-top: 7px; border-radius: 50%; background: var(--hair-strong); }
+  .fdot.ok { background: var(--green); }
+  .fdot.acc { background: var(--accent); }
+  .card-head .tag { flex-shrink: 0; }
+</style>
+</head>
+<body class="app" data-step="2" data-state="verify" data-role-view="项目经理（业务经办代管）">
+<div id="shell" data-active="projects" data-count-work="2" data-count-inbox="11" data-cta="1" data-user="苏岚" data-role="业务经办 · 代管项目经理"></div>
+
+<main class="page">
+  <div class="wrap">
+
+    <header class="pg-head">
+      <div>
+        <a class="pg-back" href="#"><i data-icon="arrow-left:16"></i>流程项目</a>
+        <div class="flex aic g-12">
+          <h1>对公开户预约流程</h1>
+          <span class="tag tag-warn"><span class="dot"></span>待你核实</span>
+        </div>
+        <p class="pg-lede">对公开户预约目前要跑网点、交纸质材料，计划整体线上化。</p>
+      </div>
+      <div class="pg-actions">
+        <button class="btn btn-ghost">流程图</button>
+        <button class="btn btn-ghost">导出</button>
+      </div>
+    </header>
+
+    <!-- 页头下一行:元信息 + 自动诊断三个小数字 -->
+    <div class="slim glass">
+      <span class="tag tag-accent"><span class="dot"></span>进行中</span>
+      <span class="tag tag-outline">由你代管</span>
+      <span>提交人 沈悦</span>
+      <span>目标 <span class="num">2027-03-31</span></span>
+      <span class="diag-g">
+        <span class="diag-lbl">自动诊断</span>
+        <span class="d"><span class="pri">线下节点</span><b class="num">1</b></span>
+        <span class="d"><span class="pri">系统不互通</span><b class="num">0</b></span>
+        <span class="d"><span class="pri">无法实现移动端</span><b class="num">1</b></span>
+      </span>
+    </div>
+
+    <!-- 状态轨:只留一条 -->
+    <section class="track-card glass card" aria-label="项目进度">
+      <div class="track">
+        <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:15"></i></span><b>初析</b><small>项目管理办公室 · 12/15</small></div>
+        <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:15"></i></span><b>指派项目经理</b><small>韩清 · 12/15</small></div>
+        <div class="tstep cur"><span class="tdot">3</span><b>核实</b><small>先核对流程图，再标分行自定义节点</small></div>
+        <div class="tstep"><span class="tdot">4</span><b>评估 / 流程优化</b><small>科技经办</small></div>
+        <div class="tstep"><span class="tdot">5</span><b>推进</b><small>节点台账</small></div>
+        <div class="tstep"><span class="tdot">6</span><b>最终确认</b><small>项目管理办公室</small></div>
+      </div>
+      <p class="track-hint"><span>第 3 步 / 共 6 步 · 这步做完，后面交给科技经办，或走流程优化</span><button class="icon-btn" style="width:22px;height:22px" title="先核对流程图是否和实际办业务的步骤一致，再标分行自定义的节点，最后定线；流程图随时可以改，改完自动保存。"><i data-icon="circle-help:14"></i></button></p>
+    </section>
+
+    <!-- 任务卡:三小步 ① 核对 → ② 标节点 → ③ 定线 -->
+    <section class="task card glass">
+      <div class="task-head">
+        <span class="ic s24" style="color:var(--accent)"><i data-icon="scan-search:22"></i></span>
+        <h2>核实流程</h2>
+        <span class="spacer"></span>
+        <button class="icon-btn" title="先核对流程图是否和实际办业务的步骤一致，再标分行自定义的节点，最后二选一定线。流程图你随时可以改，改完自动保存；改图权限只给项目经理。"><i data-icon="circle-help:16"></i></button>
+      </div>
+      <p class="task-lede">接到任务，先<b>核对流程图</b>：图和实际办业务的步骤一致，再标节点、定线。三小步按顺序来。流程图你随时可以改。</p>
+
+      <div class="stepchip">
+        <span class="s cur only-1"><i data-icon="circle-dot:15"></i>① 核对流程图 · 进行中</span>
+        <span class="s ok only-2"><i data-icon="circle-check:15"></i>① 核对流程图 · 已核对</span>
+        <span class="ln"></span>
+        <span class="s only-1"><i data-icon="lock:13"></i>② 标出分行自定义的节点</span>
+        <span class="s cur only-2"><i data-icon="circle-dot:15"></i>② 标出分行自定义的节点 · 进行中</span>
+        <span class="ln"></span>
+        <span class="s only-1"><i data-icon="lock:13"></i>③ 定线</span>
+        <span class="s only-2">③ 定线</span>
+      </div>
+
+      <!-- ① 核对流程图:流程图固定在这一步,② 直接在这张图上标 -->
+      <div class="vsec first">
+        <div class="vsec-h">
+          <span class="vno cur only-1">1</span>
+          <span class="vno ok only-2"><i data-icon="check:13"></i></span>
+          <b>核对流程图</b>
+          <span class="q only-1">这张流程图和实际办业务的步骤一致吗？</span>
+          <span class="tag tag-ok only-2">已核对</span>
+          <span class="spacer"></span>
+          <a class="btn btn-ghost btn-sm" href="dialog-edit-chart.html?case=first"><i data-icon="square-pen:14"></i>修改流程图</a>
+        </div>
+        <div class="chart-w">
+          <svg viewBox="0 0 720 372" role="img" aria-label="对公开户预约流程图；核对之后在这一步的图上标分行自定义节点">
+            <marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="arr" d="M0,0 L8,4 L0,8 Z"></path></marker>
+            <rect class="n-dark" x="266" y="4" width="188" height="28" rx="14"></rect>
+            <text class="t-inv" x="360" y="23" text-anchor="middle">对公开户预约流程 · 开始</text>
+            <line class="ln" x1="360" y1="32" x2="360" y2="49" marker-end="url(#ar)"></line>
+            <rect class="n-rect" x="250" y="52" width="220" height="66" rx="10"></rect>
+            <text class="t-name" x="266" y="78">客户提交开户预约</text>
+            <rect x="266" y="88" width="38" height="18" rx="5" fill="var(--fill)"></rect>
+            <text class="t-tag" x="285" y="101" text-anchor="middle">线下</text>
+            <text class="t-mut" x="316" y="101">主责 · 苏岚</text>
+            <line class="ln" x1="360" y1="118" x2="360" y2="147" marker-end="url(#ar)"></line>
+            <polygon class="d-shape" points="360,150 458,186 360,222 262,186"></polygon>
+            <text class="t-tag" x="360" y="190" text-anchor="middle" style="font-size:12px;fill:var(--ink)">预约是否需要网点面签？</text>
+            <path class="ln" d="M262,186 H170 V249" marker-end="url(#ar)"></path>
+            <rect class="n-rect" x="60" y="252" width="220" height="60" rx="10"></rect>
+            <text class="t-name" x="76" y="278">线上预约信息审核</text>
+            <text class="t-mut" x="76" y="298">第 2 步 · 是</text>
+            <path class="ln" d="M458,186 H550 V249" marker-end="url(#ar)"></path>
+            <rect class="n-mark" x="440" y="252" width="220" height="66" rx="10"></rect>
+            <circle class="badge only-2" cx="648" cy="252" r="11"></circle>
+            <text class="badge-t only-2" x="648" y="256" text-anchor="middle">1</text>
+            <text class="t-name" x="456" y="280">线下开户材料核验</text>
+            <rect class="mark-t only-2" x="456" y="290" width="66" height="18" rx="5"></rect>
+            <text class="t-mark only-2" x="489" y="303" text-anchor="middle">分行自定义</text>
+            <text class="t-mut" x="644" y="303" text-anchor="end">第 2 步 · 否</text>
+            <path class="ln" d="M170,312 V349 H313" marker-end="url(#ar)"></path>
+            <path class="ln" d="M550,318 V349 H407" marker-end="url(#ar)"></path>
+            <rect class="n-dark" x="318" y="336" width="84" height="26" rx="13"></rect>
+            <text class="t-inv" x="360" y="353" text-anchor="middle">结束</text>
+          </svg>
+        </div>
+        <div class="vact only-1">
+          <button class="btn btn-primary">流程图没问题，下一步</button>
+          <span class="vact-note">改完自动保存，改多少次都行。定了线之后再改，已提交的动议要重新提交。</span>
+        </div>
+        <p class="vact-note only-2" style="margin-top:10px">改完自动保存，改多少次都行。定了线之后再改，已提交的动议要重新提交。</p>
+      </div>
+
+      <!-- ② 标出分行自定义的节点:直接在上面这张图上标 -->
+      <div class="vsec">
+        <div class="vsec-h">
+          <span class="vno cur only-2">2</span>
+          <span class="vno only-1">2</span>
+          <b>标出分行自定义的节点</b>
+          <span class="tag tag-warn only-2">1 / 2 已标</span>
+          <span class="lock-note only-1"><i data-icon="lock:13"></i>先核对流程图</span>
+        </div>
+        <p class="vsec-tip">分行自己定做法、总行系统覆盖不到的节点，就是分行自定义节点；在上面第 ① 步的图上点一下标出来，每个写一句「为什么会有这个自定义节点」（必填），标错了再点一下取消。</p>
+
+        <div class="only-2">
+          <div class="why-strip">
+            <span class="t">已标 1 个</span>
+            <span class="v"><b>线下开户材料核验</b> · 原因：网点要当面核验材料原件，总行系统覆盖不到</span>
+            <span class="req">一句就行，必填</span>
+          </div>
+          <div class="sub-h"><b>会签与分支里的步骤</b><span class="tag tag-warn">1 / 2 已标</span><span class="hint">按有名字的子步骤逐个算；判断各情况里的步骤也各算一个</span></div>
+          <div class="sub-rows">
+            <div class="sub-row"><span class="ck"></span><span class="nm">线上预约信息审核</span><span class="stp">第 2 步 · 是</span></div>
+            <div class="sub-row done"><span class="ck on"><i data-icon="check:12"></i></span><span class="nm">线下开户材料核验</span><span class="stp">第 2 步 · 否</span><span class="spacer"></span><span class="tag tag-warn">分行自定义</span></div>
+          </div>
+        </div>
+
+        <div class="locked only-1">
+          <div class="why-empty">还没标。核对完流程图，在图上点一下要标的节点，这里就会出现原因输入框。</div>
+          <div class="sub-h"><b>会签与分支里的步骤</b><span class="tag">0 / 2 已标</span><span class="hint">按有名字的子步骤逐个算；判断各情况里的步骤也各算一个</span></div>
+          <div class="sub-rows">
+            <div class="sub-row"><span class="ck"></span><span class="nm">线上预约信息审核</span><span class="stp">第 2 步 · 是</span></div>
+            <div class="sub-row"><span class="ck"></span><span class="nm">线下开户材料核验</span><span class="stp">第 2 步 · 否</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ③ 定线:二选一;step=2 按条件启用,step=1 锁定 -->
+      <div class="vsec last">
+        <div class="vsec-h">
+          <span class="vno cur only-2">3</span>
+          <span class="vno only-1">3</span>
+          <b>定线</b>
+          <span class="lock-note only-1"><i data-icon="lock:13"></i>先核对流程图</span>
+          <span class="spacer"></span>
+          <span class="autosave">二选一；定线后流程图仍可随时修改</span>
+        </div>
+
+        <div class="only-2">
+          <div class="pick">
+            <div class="opt">
+              <button class="btn btn-primary btn-block">有分行自定义节点，转给科技经办</button>
+              <p class="note">提交后由科技经办接着写初步分析，之后走科技评估。</p>
+            </div>
+            <div class="opt">
+              <button class="btn btn-ghost btn-block" disabled>没有分行自定义节点，去提交流程优化</button>
+              <p class="note">已标了 1 个分行自定义节点；要走流程优化，先在图上取消全部标记。</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="locked only-1">
+          <div class="pick">
+            <div class="opt">
+              <button class="btn btn-primary btn-block" disabled>有分行自定义节点，转给科技经办</button>
+              <p class="note danger">先在图上点选要标的节点，并给每个节点写一句原因。</p>
+            </div>
+            <div class="opt">
+              <button class="btn btn-ghost btn-block">没有分行自定义节点，去提交流程优化</button>
+              <p class="note">到另一个系统提交流程优化动议，回来登记并持续上报进度。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 底部:成员 + 动态并排,替代右栏 -->
+    <div class="foot">
+      <section class="card glass">
+        <div class="card-head">
+          <h2>成员</h2><span class="count">6 人 · 项目管理办公室指派</span>
+          <span class="spacer"></span><a class="btn btn-text btn-sm" href="#">管理</a>
+        </div>
+        <div class="m-line"><span class="lbl">项目经理</span><span class="mp"><span class="av">韩</span>韩清<span class="r">主负责</span></span></div>
+        <div class="m-line"><span class="lbl">业务经办</span><span class="mp"><span class="av accent">苏</span>苏岚<span class="r">你在代管</span></span><span class="mp"><span class="av">程</span>程越</span></div>
+        <div class="m-line"><span class="lbl">科技经办</span><span class="mp"><span class="av">魏</span>魏峰</span><span class="mp"><span class="av">陆</span>陆一鸣</span><span class="mp"><span class="av">孟</span>孟晓宇</span></div>
+        <div class="m-note">初步分析阶段的节点可以交一位业务经办代写。</div>
+      </section>
+
+      <section class="card glass">
+        <div class="card-head"><h2>动态</h2><span class="count">7</span><span class="spacer"></span><a class="btn btn-text btn-sm" href="#">全部</a></div>
+        <div class="feed-item only-2"><span class="fdot acc"></span><span>已标记 <b>1</b> 个分行自定义节点：线下开户材料核验</span><span class="when">12/28 08:53</span></div>
+        <div class="feed-item"><span class="fdot"></span><span>存量项目切换到新流程：待核实验流程图并更新判断</span><span class="when">系统 · 12/28</span></div>
+        <div class="feed-item"><span class="fdot"></span><span><b>韩清</b> 把项目交给 <b>苏岚</b> 代管</span><span class="when">12/22 16:12</span></div>
+        <div class="feed-item"><span class="fdot ok"></span><span><b>程越</b> 加入项目，担任业务经办</span><span class="when">12/22 16:05</span></div>
+        <div class="feed-item"><span class="fdot ok"></span><span>正式立项：项目管理办公室指派 <b>韩清</b> 担任项目经理（主负责）</span><span class="when">12/10 14:10</span></div>
+      </section>
+    </div>
+
+  </div>
+</main>
+
+<script src="tools/icons.js"></script>
+<script src="tools/shell.js"></script>
+<script>
+  // ?step=1 停在「核对流程图」(②③锁定);?step=2(默认)① 已核对、② 可操作、③ 按条件启用
+  (function () {
+    var s = new URLSearchParams(location.search).get("step");
+    if (s === "1" || s === "2") document.body.dataset.step = s;
+  })();
+</script>
+</body>
+</html>

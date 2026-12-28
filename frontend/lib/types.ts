@@ -815,6 +815,13 @@ export interface IntakeView {
   newFlow?: boolean;
   /** PM 核实的结论与已标节点(还没判断时 decided = false,chartConfirmed 也是 false) */
   branch?: IntakeBranch;
+  /** ---- 新流程 · 后端补充字段(2026-12 底实现中;取不到时前端按未核对 / 本地推算兜底) ---- */
+  /** 核实环节:PM 是否已确认「流程图和实际办业务的步骤一致」。PM 改了流程图后端会把它翻回 false */
+  chartChecked?: boolean;
+  /** 还没写「怎么线上化」的问题节点数(按节点数;取不到时用 missing 里的「怎么线上化」条数推算) */
+  nodesLeft?: number;
+  /** 还没写原因的问题节点数(按节点数;取不到时用本地算法推算) */
+  reasonNodesLeft?: number;
 }
 
 /* ---- 新流程:PM 核实 → 分线 →(custom)科技经办线 / (motion)流程优化线 ---- */
@@ -830,6 +837,8 @@ export interface IntakeBranch {
   value: IntakeBranchValue | null;
   /** 还能不能(改)线:分析提交之前 PM 与 PMO 都可以 */
   canDecide: boolean;
+  /** 现在能不能改流程图(后端按阶段给:核实的定线之前、初步分析与评估中、动议上报完成之前;取不到时前端按阶段与身份兜底) */
+  canEditChart?: boolean;
   /** 已标的分行自定义节点与原因(custom);改走 motion 时必须为空。
    *  库里只存键;name 是后端读取时按流程图填的(键在当前图上找不到就为空,前端显示兜底) */
   customNodes: { key: string; reason: string; name?: string; byName?: string; at?: string }[];
@@ -868,6 +877,16 @@ export interface MotionView {
   };
   /** 登记 / 上报的权限(PM 一方;PMO 与其他角色只读) */
   can: { edit: boolean; report: boolean };
+  /** 已作废的动议(改了流程图之后原动议作废;后端 2026-12 底起返回,取不到按没有处理) */
+  voided?: {
+    name: string;
+    submitter?: string;
+    submittedAt?: string;
+    /** 作废时间 */
+    voidedAt?: string;
+    /** 作废原因(如「因修改流程图」) */
+    voidedReason?: string;
+  }[];
 }
 
 /* ============================================================

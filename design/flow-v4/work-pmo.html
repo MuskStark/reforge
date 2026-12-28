@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ReForge · 工作台(重设计)— 项目管理办公室</title>
+<link rel="stylesheet" href="assets/font/font.css">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="base.css">
+<style>
+  /* ==== 页面私有：一张按动作分组的清单，没有右栏 ==== */
+  .wb { display: flex; flex-direction: column; gap: 16px; max-width: 880px; }
+
+  /* 组头：动作 + 数量 + 一句大白话(一行收完) */
+  .grp-h { flex-wrap: wrap; row-gap: 2px; }
+  .grp-h .cnt {
+    display: inline-grid; place-items: center;
+    min-width: 18px; height: 18px; padding: 0 5px;
+    border-radius: var(--r-tag); background: var(--fill-2);
+    color: var(--ink-2); font-size: 11px; font-weight: 500; line-height: 1;
+  }
+  .grp-h .hint { color: var(--ink-3); }
+  .grp-h.divider, .fold.divider > summary { border-top: 1px solid var(--hair); margin-top: 8px; }
+  .grp-h.divider { padding-top: 16px; }
+
+  /* 行尾的期限文字：红 = 逾期，灰 = 不着急 */
+  .due { flex-shrink: 0; color: var(--ink-3); font-size: var(--fs-13); font-weight: 500; white-space: nowrap; }
+  .due.danger { color: var(--red-deep); }
+
+  /* 状态圆点：红 = 逾期，琥珀 = 等久了，灰 = 不用动手 */
+  .st-dot { width: 8px; height: 8px; flex-shrink: 0; border-radius: 50%; background: var(--hair-strong); }
+  .st-dot.red { background: var(--red); }
+  .st-dot.amber { background: var(--amber); }
+
+  /* 副行里的强调 */
+  .row-sub b { color: var(--ink); font-weight: 500; }
+  .row-sub .warn { color: var(--amber-deep); font-weight: 500; white-space: nowrap; }
+
+  /* 可折叠的摘要行：显示全部 / 在等别人 */
+  .fold > summary {
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    min-height: 44px; padding: 0 20px;
+    color: var(--accent-deep); font-size: var(--fs-13); font-weight: 500;
+    cursor: pointer; list-style: none;
+    transition: background var(--t-fast) var(--ease);
+  }
+  .fold > summary::-webkit-details-marker { display: none; }
+  .fold > summary:hover { background: rgba(255, 255, 255, 0.4); }
+  .fold > summary .ic { transition: transform var(--t-fast) var(--ease); }
+  .fold[open] > summary .ic { transform: rotate(180deg); }
+  .fold[open] > summary { border-bottom: 1px solid var(--hair); }
+  .fold[open] .rows .row:first-child { border-top: 0; }
+  .fold .when-open { display: none; }
+  .fold[open] .when-closed { display: none; }
+  .fold[open] .when-open { display: inline; }
+
+  /* 在等别人的行：矮一点、轻一点 */
+  .fold .row { min-height: 52px; }
+  .fold .row-title { font-size: var(--fs-14); }
+
+  /* 底部去项目列表的入口 */
+  .wb-foot { justify-content: center; gap: 4px; border-top: 0; }
+  .wb-foot:hover { background: rgba(255, 255, 255, 0.4); }
+</style>
+</head>
+<body class="app">
+<div id="shell" data-active="work" data-count-work="6" data-count-inbox="18" data-cta="1" data-user="韩雪松" data-role="项目管理办公室" data-monitor="1"></div>
+
+<main class="page">
+  <header class="pg-head">
+    <div>
+      <h1>工作台</h1>
+      <p class="pg-lede">今天你有 <b>6 件事</b>，<b class="danger">5 件已经拖了</b> —— 最久的等了 19 天。</p>
+    </div>
+  </header>
+
+  <div class="wb">
+    <section class="card glass">
+      <!-- 等你初析与指派 -->
+      <div class="grp-h"><b>等你初析与指派</b><span class="cnt">5</span><span class="hint">新报上来的流程先过你这一关：分析完指派项目经理去跟</span></div>
+      <div class="rows">
+        <a class="row" href="#">
+          <span class="st-dot red"></span>
+          <span class="row-main">
+            <span class="row-title ellip">七天通知存款自动计息</span>
+            <span class="row-sub">宋雨桐 提交 · 12-09 · <b>5 个节点</b>只能柜台办</span>
+          </span>
+          <span class="row-act"><span class="due danger">已等 19 天</span><button class="btn btn-soft">去初析</button></span>
+        </a>
+        <a class="row" href="#">
+          <span class="st-dot red"></span>
+          <span class="row-main">
+            <span class="row-title ellip">对公授信申报线上化</span>
+            <span class="row-sub">许致远 提交 · 12-09 · <b>8 个节点</b>要重复录入</span>
+          </span>
+          <span class="row-act"><span class="due danger">已等 19 天</span><button class="btn btn-soft">去初析</button></span>
+        </a>
+        <a class="row" href="#">
+          <span class="st-dot red"></span>
+          <span class="row-main">
+            <span class="row-title ellip">新客户授信分级审批</span>
+            <span class="row-sub">宋雨桐 提交 · 12-09 · <b>9 个节点</b>要盖公章</span>
+          </span>
+          <span class="row-act"><span class="due danger">已等 19 天</span><button class="btn btn-soft">去初析</button></span>
+        </a>
+      </div>
+      <details class="fold">
+        <summary><span class="when-closed">显示全部 5 项</span><span class="when-open">收起</span><span data-icon="chevron-down:14"></span></summary>
+        <div class="rows">
+          <a class="row" href="#">
+            <span class="st-dot red"></span>
+            <span class="row-main">
+              <span class="row-title ellip">网点预约开户</span>
+              <span class="row-sub">周岚 提交 · 12-16 · <b>3 个节点</b>只能柜台办</span>
+            </span>
+            <span class="row-act"><span class="due danger">已等 12 天</span><button class="btn btn-soft">去初析</button></span>
+          </a>
+          <a class="row" href="#">
+            <span class="st-dot red"></span>
+            <span class="row-main">
+              <span class="row-title ellip">开户资料预填</span>
+              <span class="row-sub">赵一鸣 提交 · 12-19 · <b>2 个节点</b>要手抄信息</span>
+            </span>
+            <span class="row-act"><span class="due danger">已等 9 天</span><button class="btn btn-soft">去初析</button></span>
+          </a>
+        </div>
+      </details>
+
+      <!-- 等你最终确认 -->
+      <div class="grp-h divider"><b>等你最终确认</b><span class="cnt">1</span><span class="hint">项目经理报了「已完成」，你点头这条流程就收尾</span></div>
+      <div class="rows">
+        <a class="row" href="#">
+          <span class="st-dot"></span>
+          <span class="row-main">
+            <span class="row-title ellip">抵押对公批复线上化</span>
+            <span class="row-sub">项目经理上报已完成 · 通过就收尾，不通过退回去改</span>
+          </span>
+          <span class="row-act"><button class="btn btn-primary">去确认</button></span>
+        </a>
+      </div>
+
+      <!-- 在等别人：收成一行摘要，不需要动手 -->
+      <details class="fold divider">
+        <summary><span>另有 5 个项目在等科技经办评审，不需要你动手</span><span data-icon="chevron-down:14"></span></summary>
+        <div class="rows">
+          <a class="row" href="#">
+            <span class="st-dot amber"></span>
+            <span class="row-main">
+              <span class="row-title ellip">对公合同用印线上审批</span>
+              <span class="row-sub">在等科技经办评审 · <span class="warn">已经 11 天</span></span>
+            </span>
+            <span class="row-act"><button class="btn btn-ghost btn-sm">提醒一下</button></span>
+          </a>
+          <a class="row" href="#">
+            <span class="st-dot amber"></span>
+            <span class="row-main">
+              <span class="row-title ellip">外币存款利率定价备案</span>
+              <span class="row-sub">在等科技经办评审 · <span class="warn">已经 10 天</span></span>
+            </span>
+            <span class="row-act"><button class="btn btn-ghost btn-sm">提醒一下</button></span>
+          </a>
+          <a class="row" href="#">
+            <span class="st-dot amber"></span>
+            <span class="row-main">
+              <span class="row-title ellip">征信异议处理线上化</span>
+              <span class="row-sub">在等科技经办评审 · <span class="warn">已经 10 天</span></span>
+            </span>
+            <span class="row-act"><button class="btn btn-ghost btn-sm">提醒一下</button></span>
+          </a>
+          <a class="row" href="#">
+            <span class="st-dot amber"></span>
+            <span class="row-main">
+              <span class="row-title ellip">涉外账户性质审查线上化</span>
+              <span class="row-sub">在等科技经办评审 · <span class="warn">已经 9 天</span></span>
+            </span>
+            <span class="row-act"><button class="btn btn-ghost btn-sm">提醒一下</button></span>
+          </a>
+          <a class="row" href="#">
+            <span class="st-dot"></span>
+            <span class="row-main">
+              <span class="row-title ellip">跨行汇款路径审查</span>
+              <span class="row-sub">在等科技经办评审 · 第 6 天</span>
+            </span>
+            <span class="row-act"><button class="btn btn-ghost btn-sm">提醒一下</button></span>
+          </a>
+        </div>
+      </details>
+    </section>
+
+    <a class="card glass card-foot wb-foot" href="#">流程项目 · 全部 30 个 · 看进度<span data-icon="chevron-right:14"></span></a>
+  </div>
+</main>
+
+<script src="tools/icons.js"></script>
+<script src="tools/shell.js"></script>
+</body>
+</html>

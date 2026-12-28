@@ -83,7 +83,8 @@ export function eventLine(e: ProjectEvent): { title: string; body?: string; tone
     case "review_rejected":
       return { title: intake ? "技术可行性评估被退回，PM 修改后重新提交" : `${s(d.gate)} 被驳回，退回修改`, tone: "warn" };
     case "review_withdrawn":
-      return { title: intake ? `撤回技术可行性评估（第 ${n(d.round)} 轮）` : `撤回 ${s(d.gate)} 第 ${n(d.round)} 轮评审` };
+      // 改图或存量迁移撤回评估时带 note,说明为什么撤、接下来谁做
+      return { title: intake ? `撤回技术可行性评估（第 ${n(d.round)} 轮）` : `撤回 ${s(d.gate)} 第 ${n(d.round)} 轮评审`, body: s(d.note) || undefined };
     case "review_admin_decided":
       return { title: `管理员裁决：${d.decision === "approve" ? "通过" : "驳回"}`, body: s(d.comment), tone: "amber" };
     // 需求承接
@@ -122,27 +123,32 @@ export function eventLine(e: ProjectEvent): { title: string; body?: string; tone
         body: "没有阶段和关卡了:先做原因分析,再录实施方案,之后在「节点台账」里逐个节点推进",
         tone: "info",
       };
-    // PM 看过流程图没问题、确认并锁定;存量项目由系统按「已写过原因」补记;
-    // 新流程里它是提交判断时顺带补的(detail 带 viaBranch):定线那条已经说过了,这里只说图已锁定
+    // 老流程:PM 看过流程图没问题、确认并锁定;存量项目由系统按「已写过原因」补记。
+    // 新流程(2026-12-28 起)定线之后 PM 仍可改图,所以带 viaBranch / migrated 的不说「锁定」
     case "chart_confirmed":
-      return d.viaBranch === true
-        ? { title: "流程图自此锁定", tone: "ok" }
+      return d.viaBranch === true || d.migrated === true
+        ? { title: "流程图视为已核对", tone: "ok" }
         : d.backfill === true
         ? { title: "存量项目：已写过原因，视为已确认流程图", body: "流程图自此锁定，不能再改", tone: "ok" }
         : { title: "确认流程图没问题", body: "流程图自此锁定，可以开始写原因了", tone: "ok" };
+    // 核实第①步(2026-12-28):PM 核对流程图没问题(detail 只有指纹等技术字段,不展示)
+    case "chart_checked":
+      return { title: "项目经理核对了流程图：和实际办业务的步骤一致", body: "接下来标出分行自定义的节点，再定线", tone: "ok" };
     // 新流程(2026-12-25 起):核实后的定线 / 改线(detail 带 branch / changed / note / nodes[{key,reason}])。
     // 启动补齐给存量项目也写一条 branch_decided:branch 为空串、带 backfill——那是切换标记,不是判断
     case "branch_decided": {
       const b = s(d.branch);
       if (b !== "custom" && b !== "motion") {
-        return { title: "存量项目切换到新流程：待项目经理核实流程图并提交判断", tone: "info" };
+        return d.migrated === true
+          ? { title: "存量评估中的项目已迁到新流程：原评估已撤回", body: s(d.note) || "请项目经理重新核实流程图并提交判断", tone: "info" }
+          : { title: "存量项目切换到新流程：待项目经理核实流程图并提交判断", tone: "info" };
       }
       const toCustom = b === "custom";
       const dir = toCustom ? "转科技经办线（整条按分行实施）" : "转流程优化线（去另一个系统提动议）";
       const nodes = Array.isArray(d.nodes) ? (d.nodes as { reason?: unknown }[]) : [];
       const reasons = nodes.map((x) => s(x?.reason)).filter(Boolean);
       return {
-        title: d.changed === true ? `改线：${dir}` : `核实流程定线：${dir}`,
+        title: d.migrated === true ? `存量评估中的项目已迁到新流程：${dir}，评估接着评` : d.changed === true ? `改线：${dir}` : `核实流程定线：${dir}`,
         body: [s(d.note), nodes.length > 0 ? `已标 ${nodes.length} 个分行自定义节点` : "", ...reasons.slice(0, 3), reasons.length > 3 ? `……共 ${reasons.length} 条原因` : ""].filter(Boolean).join("\n") || undefined,
         tone: "info",
       };

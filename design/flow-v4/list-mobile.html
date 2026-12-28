@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ReForge 设计稿 · 方案A 一步一步走 · 流程项目列表(手机)</title>
+<!--
+  ReForge 流程项目列表页 · 方案 A「一步一步走」· 手机版 · list-mobile.html
+  对应 list.html(桌面稿)与实时截图 before/projects-pmo-list.png;390 宽。
+  与桌面的差别:筛选收成一个「只看」按钮(点开全宽菜单)+ 搜索图标;
+  每行三段式:标题行 / 状态行 / 期限与按钮行;其余与桌面同一张按要紧程度排的清单。
+  项目、人名均为虚构。
+-->
+<link rel="stylesheet" href="assets/font/font.css">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="base.css">
+<style>
+  /* 顶部栏与真手机一致:左右留边的浮动玻璃条 */
+  .m-top { margin: 12px 12px 0; border-radius: var(--r-card); padding: 0 8px 0 12px; }
+  .m-top .brand-mark { width: 28px; height: 28px; border-radius: 8px; color: #fff; background: var(--accent); }
+  .m-top .brand-mark .ic, .m-top .brand-mark .ic svg { width: 17px; height: 17px; color: #fff; }
+  .m-top .brand-name { font-size: var(--fs-17); font-weight: 700; }
+
+  /* 页头:一句总览 + 一个主入口 */
+  .pg-head h1 { font-size: 22px; }
+  .pg-lede { font-size: var(--fs-14); }
+  .pg-actions { width: 100%; margin-top: 2px; }
+  .pg-actions .btn { width: 100%; height: 44px; }
+
+  /* 全池诊断:一行小数字 */
+  .diag { border-radius: var(--r-card); }
+  .diag > summary {
+    display: flex; align-items: center; gap: 10px;
+    min-height: 48px; padding: 5px 16px;
+    cursor: pointer; list-style: none; font-size: var(--fs-14);
+  }
+  .diag > summary::-webkit-details-marker { display: none; }
+  .diag > summary .t { color: var(--ink-2); font-weight: 500; }
+  .dn { display: inline-flex; align-items: baseline; gap: 4px; }
+  .dn b { font-size: var(--fs-15); font-weight: 600; }
+  .dn span { color: var(--ink-3); font-size: var(--fs-12); }
+  .diag > summary .chev { margin-left: auto; color: var(--ink-3); transition: transform var(--t-fast) var(--ease); }
+  .diag[open] > summary .chev { transform: rotate(180deg); }
+  .diag-body { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 2px 16px 14px; }
+  .diag-body .cell { border: 1px solid var(--hair); border-radius: 12px; padding: 8px 10px; background: rgba(255, 255, 255, 0.5); }
+  .diag-body .p { color: var(--ink-3); font-size: var(--fs-12); }
+  .diag-body .n { font-size: var(--fs-17); font-weight: 600; margin-top: 1px; }
+  .diag-body .who { margin-top: 1px; color: var(--ink-2); font-size: 11px; }
+  .diag-note { grid-column: 1 / -1; margin: 0; color: var(--ink-3); font-size: var(--fs-12); line-height: 1.6; }
+
+  /* 筛选:一个「只看」按钮 + 搜索图标 */
+  .m-tools { position: relative; display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .pick { flex: 1; position: static; }
+  .pick > summary {
+    display: flex; align-items: center; gap: 8px;
+    height: 44px; padding: 0 14px;
+    border-radius: var(--r-ctl); cursor: pointer; list-style: none;
+    background: rgba(255, 255, 255, 0.78);
+    box-shadow: inset 0 0 0 1px var(--hair-strong);
+    font-size: var(--fs-14); font-weight: 500;
+  }
+  .pick > summary::-webkit-details-marker { display: none; }
+  .pick > summary .num { color: var(--ink-3); font-weight: 400; margin-left: 2px; }
+  .pick > summary .chev { margin-left: auto; color: var(--ink-3); transition: transform var(--t-fast) var(--ease); }
+  .pick[open] > summary .chev { transform: rotate(180deg); }
+  .pick .menu {
+    position: absolute; z-index: 20; left: 0; right: 0; top: 52px;
+    display: grid; gap: 2px; padding: 6px;
+    border-radius: 14px;
+  }
+  .pick .menu a {
+    display: flex; align-items: center; gap: 8px;
+    height: 44px; padding: 0 12px;
+    border-radius: 10px; font-size: var(--fs-14);
+  }
+  .pick .menu a .n { margin-left: auto; color: var(--ink-3); font-size: var(--fs-13); }
+  .pick .menu a.on { background: var(--accent-soft); color: var(--accent-deep); font-weight: 500; }
+  .pick .menu a.on .n { color: var(--accent-deep); }
+  .m-search {
+    display: grid; place-items: center;
+    width: 44px; height: 44px; flex-shrink: 0;
+    border-radius: var(--r-ctl); color: var(--ink-2);
+    background: rgba(255, 255, 255, 0.78);
+    box-shadow: inset 0 0 0 1px var(--hair-strong);
+  }
+  .m-search svg { width: 18px; height: 18px; }
+
+  /* 清单行:三段式(标题 / 状态 / 期限与按钮) */
+  .mrow { display: flex; flex-direction: column; gap: 2px; padding: 13px 16px 12px; border-top: 1px solid var(--hair); }
+  .mrow:first-child { border-top: 0; }
+  .mrow .h { display: flex; align-items: center; gap: 8px; min-height: 24px; }
+  .mrow .h b { overflow: hidden; font-size: 15px; font-weight: 500; line-height: 1.4; white-space: nowrap; text-overflow: ellipsis; }
+  .mrow .sub { color: var(--ink-2); font-size: var(--fs-13); line-height: 1.55; }
+  .mrow .sub .step { color: var(--ink-3); }
+  .mrow .sub .sep2 { color: var(--hair-strong); }
+  .mrow .sub .miss { color: var(--amber-deep); font-weight: 500; }
+  .mrow .act { display: flex; align-items: center; gap: 10px; margin-top: 7px; }
+  .mrow .act .btn { margin-left: auto; min-width: 96px; height: 40px; }
+  .due { color: var(--ink-3); font-size: var(--fs-13); font-weight: 500; white-space: nowrap; }
+  .due.danger { color: var(--red-deep); }
+  .due.warn { color: var(--amber-deep); }
+  .st-dot { width: 8px; height: 8px; flex-shrink: 0; border-radius: 50%; background: var(--hair-strong); }
+  .st-dot.red { background: var(--red); }
+  .st-dot.amber { background: var(--amber); }
+
+  /* 折叠「其余」:轻量行 */
+  .fold > summary {
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    min-height: 46px; padding: 0 16px;
+    color: var(--accent-deep); font-size: var(--fs-13); font-weight: 500;
+    cursor: pointer; list-style: none;
+    transition: background var(--t-fast) var(--ease);
+  }
+  .fold > summary::-webkit-details-marker { display: none; }
+  .fold > summary:hover { background: rgba(255, 255, 255, 0.4); }
+  .fold > summary .ic { transition: transform var(--t-fast) var(--ease); }
+  .fold[open] > summary .ic { transform: rotate(180deg); }
+  .fold[open] > summary { border-bottom: 1px solid var(--hair); }
+  .fold .mrow { padding: 11px 16px 10px; }
+  .fold .mrow .h b { font-size: var(--fs-14); }
+  .fold .mrow .act { margin-top: 4px; }
+  .fold .mrow .act .btn { height: 36px; min-width: 84px; }
+</style>
+</head>
+<body class="app">
+<header class="m-top glass">
+  <span class="brand-mark"><span data-icon="share-2"></span></span>
+  <span class="brand-name">ReForge</span>
+  <span class="spacer"></span>
+  <a href="#" aria-label="我的"><span class="av lg">韩</span></a>
+</header>
+
+<main class="page">
+  <header class="pg-head">
+    <div>
+      <h1>流程项目</h1>
+      <p class="pg-lede">全行 <b class="num">30</b> 个流程：<b>5 个</b>等你处理、<b class="danger">7 个</b>有逾期。</p>
+      <div class="pg-actions">
+        <a class="btn btn-primary" href="#"><i data-icon="arrow-up-right:16"></i>先处理等你的 5 个</a>
+      </div>
+    </div>
+  </header>
+
+  <details class="diag glass card">
+    <summary>
+      <span class="t">全池诊断</span>
+      <span class="dn"><b class="num">34</b><span>线下</span></span>
+      <span class="dn"><b class="num">4</b><span>不互通</span></span>
+      <span class="dn"><b class="num">38</b><span>难移动</span></span>
+      <span class="chev"><i data-icon="chevron-down:16"></i></span>
+    </summary>
+    <div class="diag-body">
+      <div class="cell"><div class="p">第一优先</div><div class="n num">34</div><div class="who">涉及 17 条流程</div></div>
+      <div class="cell"><div class="p">第二优先</div><div class="n num">4</div><div class="who">涉及 3 条流程</div></div>
+      <div class="cell"><div class="p">第三优先</div><div class="n num">38</div><div class="who">涉及 27 条流程</div></div>
+      <p class="diag-note">按收集时的快照合计，同一节点可能计入两类；先解决线下，再打通系统，最后上移动端。</p>
+    </div>
+  </details>
+
+  <!-- 筛选收成一个按钮 -->
+  <div class="m-tools">
+    <details class="pick">
+      <summary><i data-icon="list-filter:16"></i>只看：全部<span class="num">30</span><span class="chev"><i data-icon="chevron-down:14"></i></span></summary>
+      <div class="menu glass">
+        <a class="on" href="#">全部<span class="n num">30</span></a>
+        <a href="#">等我处理<span class="n num">5</span></a>
+        <a href="#">有逾期<span class="n num">7</span></a>
+        <a href="#">我提交的<span class="n num">3</span></a>
+      </div>
+    </details>
+    <a class="m-search" href="#" aria-label="搜索"><i data-icon="search"></i></a>
+  </div>
+
+  <section class="card glass">
+    <div class="grp-h"><b>按要紧程度排</b><span class="hint" style="color:var(--ink-3)">要你动手的在最上面</span></div>
+
+    <!-- 等你处理 5 -->
+    <div class="mrow">
+      <div class="h"><span class="st-dot amber"></span><b>对公开户预约上门核实</b></div>
+      <div class="sub"><span class="step">第 1 步 · 初析</span> · 宋雨桐 提交的，还没做初步分析</div>
+      <div class="act"><span class="due warn">已等 8 天</span><button class="btn btn-soft">去初析</button></div>
+    </div>
+    <div class="mrow">
+      <div class="h"><span class="st-dot"></span><b>供应链应收账款线上确权</b></div>
+      <div class="sub"><span class="step">第 1 步 · 初析</span> · 许致远 提交的，还没做初步分析</div>
+      <div class="act"><span class="due">已等 3 天</span><button class="btn btn-soft">去初析</button></div>
+    </div>
+    <div class="mrow">
+      <div class="h"><span class="st-dot"></span><b>单位定期存款提前支取审批</b></div>
+      <div class="sub"><span class="step">第 2 步 · 指派项目经理</span> · 初析完成，还没指派项目经理</div>
+      <div class="act"><button class="btn btn-soft">去指派</button></div>
+    </div>
+    <div class="mrow">
+      <div class="h"><span class="st-dot"></span><b>抵押对公批复线上化</b></div>
+      <div class="sub"><span class="step">第 6 步 · 最终确认</span> · 项目经理上报全部完成，等你点头收尾</div>
+      <div class="act"><button class="btn btn-primary">去确认</button></div>
+    </div>
+    <div class="mrow">
+      <div class="h"><span class="st-dot"></span><b>涉外账户性质审查表电子化</b></div>
+      <div class="sub"><span class="step">第 6 步 · 最终确认</span> · 分行的节点都上线了，等你最终确认</div>
+      <div class="act"><button class="btn btn-soft">去确认</button></div>
+    </div>
+
+    <!-- 有逾期 7 -->
+    <div class="mrow">
+      <div class="h"><span class="st-dot red"></span><b>惠农贷利率优惠备案</b></div>
+      <div class="sub"><span class="step">第 5 步 · 推进</span> · 「备案表录入」逾期三级，等科技经办上线</div>
+      <div class="act"><span class="due danger">超 12 天</span><button class="btn btn-soft">看台账</button></div>
+    </div>
+    <div class="mrow">
+      <div class="h"><span class="st-dot red"></span><b>跨行代发工资对账</b></div>
+      <div class="sub"><span class="step">第 4 步 · 评估 / 流程优化</span> · 动议提交后一直没排评审，在等科技经办</div>
+      <div class="act"><span class="due danger">超 9 天</span><button class="btn btn-ghost">提醒一下</button></div>
+    </div>
+    <div class="mrow">
+      <div class="h"><span class="st-dot red"></span><b>对公账户年检批量提醒</b></div>
+      <div class="sub"><span class="step">第 5 步 · 推进</span> · 「年检名单导出」逾期二级，分行开发滞后</div>
+      <div class="act"><span class="due danger">超 6 天</span><button class="btn btn-soft">看台账</button></div>
+    </div>
+    <div class="mrow">
+      <div class="h"><span class="st-dot red"></span><b>网银交易流水自助打印</b></div>
+      <div class="sub"><span class="step">第 5 步 · 推进</span> · 「回单批量打印」逾期一级，还没进开发</div>
+      <div class="act"><span class="due danger">超 4 天</span><button class="btn btn-soft">看台账</button></div>
+    </div>
+    <div class="mrow">
+      <div class="h"><span class="st-dot red"></span><b>单位结算卡损坏换卡</b></div>
+      <div class="sub"><span class="step">第 5 步 · 推进</span> · 「旧卡停用接口」逾期一级，联调卡住</div>
+      <div class="act"><span class="due danger">超 3 天</span><button class="btn btn-soft">看台账</button></div>
+    </div>
+    <div class="mrow">
+      <div class="h"><span class="st-dot red"></span><b>个人存款证明电子签章</b></div>
+      <div class="sub"><span class="step">第 3 步 · 核实</span> · 分行自定义节点的<span class="miss">原因还差 1 条</span>，项目经理停在那</div>
+      <div class="act"><span class="due danger">停了 5 天</span><button class="btn btn-ghost">提醒一下</button></div>
+    </div>
+    <div class="mrow">
+      <div class="h"><span class="st-dot red"></span><b>涉诉账户司法冻结协查</b></div>
+      <div class="sub"><span class="step">第 4 步 · 评估 / 流程优化</span> · 科技经办超过约定 2 天没给评估结论</div>
+      <div class="act"><span class="due danger">超 2 天</span><button class="btn btn-ghost">提醒一下</button></div>
+    </div>
+
+    <!-- 临期 3 -->
+    <div class="mrow">
+      <div class="h"><span class="st-dot amber"></span><b>信用报告授权线上化</b></div>
+      <div class="sub"><span class="step">第 4 步 · 评估 / 流程优化</span> · 科技经办还在评估，还没出结论</div>
+      <div class="act"><span class="due warn">还剩 2 天</span><button class="btn btn-ghost">看一看</button></div>
+    </div>
+    <div class="mrow">
+      <div class="h"><span class="st-dot amber"></span><b>微信预约排队叫号</b></div>
+      <div class="sub"><span class="step">第 5 步 · 推进</span> · 「叫号接口联调」快到结束日了</div>
+      <div class="act"><span class="due warn">还剩 4 天</span><button class="btn btn-soft">看台账</button></div>
+    </div>
+    <div class="mrow">
+      <div class="h"><span class="st-dot amber"></span><b>对公留印鉴电子化管理</b></div>
+      <div class="sub"><span class="step">第 5 步 · 推进</span> · 「印鉴卡扫描入库」快到结束日了</div>
+      <div class="act"><span class="due warn">还剩 5 天</span><button class="btn btn-soft">看台账</button></div>
+    </div>
+
+    <!-- 其余 15:收成一行 -->
+    <details class="fold">
+      <summary><span>其余 15 个不用你动手，都在正常往前走</span><i data-icon="chevron-down:14"></i></summary>
+      <div class="mrow">
+        <div class="h"><b>公司合同用印线上审批</b></div>
+        <div class="sub"><span class="step">第 5 步 · 推进</span> · 2 个节点开发中，都正常</div>
+        <div class="act"><button class="btn btn-ghost btn-sm">看一看</button></div>
+      </div>
+      <div class="mrow">
+        <div class="h"><b>票据贴现内控审查</b></div>
+        <div class="sub"><span class="step">第 4 步 · 评估 / 流程优化</span> · 科技经办评审中，第 6 天</div>
+        <div class="act"><button class="btn btn-ghost btn-sm">看一看</button></div>
+      </div>
+      <div class="mrow">
+        <div class="h"><b>外币存款利率定价备案</b></div>
+        <div class="sub"><span class="step">第 5 步 · 推进</span> · 1 个节点等开发排期</div>
+        <div class="act"><button class="btn btn-ghost btn-sm">看一看</button></div>
+      </div>
+      <div class="mrow">
+        <div class="h"><b>受益人识别穿透核查</b></div>
+        <div class="sub"><span class="step">第 5 步 · 推进</span> · 节点开发中，都正常</div>
+        <div class="act"><button class="btn btn-ghost btn-sm">看一看</button></div>
+      </div>
+      <div class="mrow">
+        <div class="h"><b>协定存款签约线上化</b></div>
+        <div class="sub"><span class="step">第 5 步 · 推进</span> · 接口联调中</div>
+        <div class="act"><button class="btn btn-ghost btn-sm">看一看</button></div>
+      </div>
+      <div class="mrow">
+        <div class="h"><b>评级申请移动端提交</b></div>
+        <div class="sub"><span class="step">第 3 步 · 核实</span> · 项目经理在核对流程图</div>
+        <div class="act"><button class="btn btn-ghost btn-sm">看一看</button></div>
+      </div>
+      <div class="mrow">
+        <div class="h"><b>征信查询授权留痕</b></div>
+        <div class="sub"><span class="step">第 5 步 · 推进</span> · 1 个节点等上线</div>
+        <div class="act"><button class="btn btn-ghost btn-sm">看一看</button></div>
+      </div>
+      <div class="mrow">
+        <div class="h"><b>单位账户信息变更</b></div>
+        <div class="sub"><span class="step">第 5 步 · 推进</span> · 节点开发中，都正常</div>
+        <div class="act"><button class="btn btn-ghost btn-sm">看一看</button></div>
+      </div>
+      <div class="mrow">
+        <div class="h"><b>对公销户预约办理</b></div>
+        <div class="sub"><span class="step">第 5 步 · 推进</span> · 节点开发中，都正常</div>
+        <div class="act"><button class="btn btn-ghost btn-sm">看一看</button></div>
+      </div>
+      <div class="mrow">
+        <div class="h"><b>限额调整双线审批</b></div>
+        <div class="sub"><span class="step">第 4 步 · 评估 / 流程优化</span> · 科技经办评估中</div>
+        <div class="act"><button class="btn btn-ghost btn-sm">看一看</button></div>
+      </div>
+      <div class="mrow">
+        <div class="h"><b>授信客户资料年检更新</b></div>
+        <div class="sub"><span class="step">第 5 步 · 推进</span> · 节点开发中，都正常</div>
+        <div class="act"><button class="btn btn-ghost btn-sm">看一看</button></div>
+      </div>
+      <div class="mrow">
+        <div class="h"><b>提前还款预约线上化</b></div>
+        <div class="sub"><span class="step">第 5 步 · 推进</span> · 接口联调中</div>
+        <div class="act"><button class="btn btn-ghost btn-sm">看一看</button></div>
+      </div>
+      <div class="mrow">
+        <div class="h"><b>法审流程电子归档</b></div>
+        <div class="sub"><span class="step">第 5 步 · 推进</span> · 等分行开发排期</div>
+        <div class="act"><button class="btn btn-ghost btn-sm">看一看</button></div>
+      </div>
+      <div class="mrow">
+        <div class="h"><b>授信审批表嵌入信贷系统</b></div>
+        <div class="sub"><span class="step">第 5 步 · 推进</span> · 刚进台账，节点都还没开始</div>
+        <div class="act"><button class="btn btn-ghost btn-sm">看一看</button></div>
+      </div>
+      <div class="mrow">
+        <div class="h"><b>邮箱外发审批移动端</b></div>
+        <div class="sub"><span class="step">已完成</span> · 12/19 收尾</div>
+        <div class="act"><span class="tag tag-ok">已完成</span></div>
+      </div>
+    </details>
+  </section>
+</main>
+
+<div id="mtabs" data-active="projects" data-count-work="6" data-count-inbox="6"></div>
+<script src="tools/icons.js"></script>
+<script src="tools/shell.js"></script>
+<script>
+  // 手机底部 Tab 的第二个叫「项目」(底座 NAV 用的是桌面文案),这里就地改
+  document.addEventListener("DOMContentLoaded", () => {
+    document.querySelectorAll(".m-tab > span").forEach((s) => {
+      if (s.textContent === "流程项目") s.textContent = "项目";
+    });
+  });
+</script>
+</body>
+</html>

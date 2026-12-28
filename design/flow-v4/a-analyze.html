@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ReForge 设计稿 · 方案A 一步一步走 · 初步分析</title>
+<!--
+  ReForge 项目详情页重设计 · 方案 A「一步一步走」· a-analyze.html
+  视角:项目经理(由业务经办 苏岚 代管)· 阶段:初步分析(原因已写齐,正在写实施方案)
+  对应实时截图:before/project-advance-pm-intake.png · ?state=analyze&role=pm-managed-by-bh
+  任务卡 = 两步小进度(① 原因 ✓ → ② 实施方案)+ 每个节点一行;底部固定操作栏说清还差什么。
+  项目、人名、节点均为虚构,仅示意与实时截图相同的信息量与结构。
+-->
+<link rel="stylesheet" href="assets/font/font.css">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="base.css">
+<style>
+  .wrap { max-width: 1080px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+
+  .pg-meta { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+
+  .mrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 9px 16px; border-radius: 14px; }
+  .mgrp { display: inline-flex; align-items: center; gap: 7px; font-size: var(--fs-13); color: var(--ink-2); }
+  .mgrp .lbl { color: var(--ink-3); font-size: var(--fs-12); }
+  .mp { display: inline-flex; align-items: center; gap: 5px; color: var(--ink); font-weight: 500; font-size: var(--fs-13); }
+  .mrow .aside { margin-left: auto; color: var(--ink-3); font-size: var(--fs-12); }
+
+  /* 状态轨 */
+  .track-card { padding: 18px 26px 14px; }
+  .track { display: flex; }
+  .tstep { position: relative; flex: 1; min-width: 0; text-align: center; }
+  .tstep::before { content: ""; position: absolute; top: 15px; left: calc(-50% + 24px); right: calc(50% + 24px); height: 2px; background: var(--hair-strong); }
+  .tstep:first-child::before { display: none; }
+  .tstep.ln-ok::before { background: var(--green); }
+  .tdot { position: relative; z-index: 1; display: grid; place-items: center; width: 30px; height: 30px; margin: 0 auto; border-radius: 50%; background: var(--fill); color: var(--ink-3); font-size: var(--fs-13); font-weight: 600; }
+  .tstep.done .tdot { background: var(--green-soft); color: var(--green-deep); }
+  .tstep.cur .tdot { background: var(--accent); color: #fff; box-shadow: 0 0 0 4px var(--accent-soft); }
+  .tstep b { display: block; margin-top: 8px; font-size: var(--fs-13); font-weight: 500; line-height: 1.3; }
+  .tstep small { display: block; margin-top: 2px; color: var(--ink-3); font-size: var(--fs-12); line-height: 1.4; }
+  .tstep.cur b { color: var(--accent-deep); }
+  .tdot .ic, .tdot .ic svg { width: 15px; height: 15px; }
+
+  /* 任务卡:两步小进度 + 节点行 */
+  .task-head { display: flex; align-items: center; gap: 10px; padding: 16px 22px 0; }
+  .task-head h2 { font-size: var(--fs-20); font-weight: 700; }
+  .task-lede { padding: 6px 22px 0; color: var(--ink-2); font-size: var(--fs-14); line-height: 1.65; }
+  .task-lede b { color: var(--ink); font-weight: 500; }
+
+  .stepchip { display: flex; align-items: center; gap: 10px; margin: 12px 22px 0; padding: 10px 14px; border-radius: 12px; background: rgba(255, 255, 255, 0.55); box-shadow: inset 0 0 0 1px var(--hair); font-size: var(--fs-13); }
+  .stepchip .s { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
+  .stepchip .s .ic, .stepchip .s .ic svg { width: 15px; height: 15px; }
+  .stepchip .s.ok { color: var(--green-deep); }
+  .stepchip .s.cur { color: var(--accent-deep); }
+  .stepchip .ln { width: 28px; height: 1.5px; background: var(--hair-strong); }
+  .stepchip .tail { margin-left: auto; color: var(--ink-3); font-size: var(--fs-12); }
+
+  .nrow { display: flex; align-items: flex-start; gap: 14px; margin: 12px 22px 0; padding: 14px; border: 1px solid var(--hair); border-radius: 12px; background: rgba(255, 255, 255, 0.55); }
+  .nrow + .nrow { margin-top: 10px; }
+  .nrow-id { flex-shrink: 0; display: grid; place-items: center; width: 24px; height: 24px; margin-top: 2px; border-radius: 8px; background: var(--fill); color: var(--ink-2); font-size: var(--fs-13); font-weight: 600; }
+  .nrow-main { flex-shrink: 0; width: 236px; }
+  .nrow-name { display: flex; align-items: center; gap: 6px; font-size: var(--fs-15); font-weight: 600; flex-wrap: wrap; }
+  .nrow-why { margin-top: 5px; color: var(--ink-2); font-size: var(--fs-12); line-height: 1.55; }
+  .nrow-why b { color: var(--ink-3); font-weight: 400; }
+  .nrow-ctl { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 8px; }
+  .nrow-ctl .f-in { flex: 1; min-width: 180px; }
+  .nrow-ctl .f-date { width: 132px; flex-shrink: 0; }
+  .nrow-ctl .f-date .ferr { margin-top: 4px; }
+  .nrow-ctl .f-take { flex-shrink: 0; }
+  .nrow-ctl .btn { flex-shrink: 0; margin-top: 1px; }
+  .f-date input { width: 100%; }
+  .takeover { display: inline-flex; align-items: center; gap: 5px; height: 40px; padding: 0 10px; border-radius: var(--r-ctl); background: rgba(255, 255, 255, 0.7); box-shadow: inset 0 0 0 1px var(--hair-strong); font-size: var(--fs-13); color: var(--ink-2); white-space: nowrap; }
+  .takeover small { color: var(--ink-3); font-size: var(--fs-12); }
+  .takeover .ic svg { width: 14px; height: 14px; }
+
+  .task-foot { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; padding: 12px 22px 16px; border-top: 1px solid var(--hair); color: var(--ink-3); font-size: var(--fs-12); line-height: 1.6; }
+  .task-foot .ic { margin-top: 1px; }
+
+  /* 底部固定操作栏 */
+  .submit-bar { position: sticky; bottom: 16px; z-index: 30; display: flex; align-items: center; gap: 14px; padding: 12px 12px 12px 20px; border-radius: var(--r-card); background: var(--glass-strong); -webkit-backdrop-filter: blur(var(--blur)) saturate(150%); backdrop-filter: blur(var(--blur)) saturate(150%); box-shadow: inset 0 1px 0 var(--glass-line), 0 0 0 1px var(--hair), 0 12px 32px -12px rgba(20, 30, 55, 0.28); }
+  .submit-bar .miss b { font-size: var(--fs-14); font-weight: 600; color: var(--ink); }
+  .submit-bar .miss span { display: block; margin-top: 1px; color: var(--ink-2); font-size: var(--fs-12); }
+  .submit-bar .spacer { flex: 1; }
+
+  /* 折叠区 */
+  details.fold { border-radius: var(--r-card); }
+  details.fold summary { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 8px 20px; cursor: pointer; font-size: var(--fs-14); font-weight: 500; list-style: none; }
+  details.fold summary::-webkit-details-marker { display: none; }
+  details.fold summary .n { color: var(--ink-3); font-weight: 400; }
+  details.fold summary .chev { margin-left: auto; color: var(--ink-3); transition: transform var(--t-fast) var(--ease); }
+  details.fold[open] summary .chev { transform: rotate(180deg); }
+  details.fold summary:hover { background: rgba(255, 255, 255, 0.4); }
+
+  .feed-item { display: flex; gap: 10px; padding: 10px 20px; border-top: 1px solid var(--hair); color: var(--ink-2); font-size: var(--fs-13); line-height: 1.55; }
+  .feed-item:first-of-type { border-top: 0; }
+  .feed-item b { color: var(--ink); font-weight: 500; }
+  .feed-item .when { margin-left: auto; flex-shrink: 0; padding-left: 12px; color: var(--ink-3); font-size: var(--fs-12); }
+  .fdot { flex-shrink: 0; width: 7px; height: 7px; margin-top: 7px; border-radius: 50%; background: var(--hair-strong); }
+  .fdot.ok { background: var(--green); }
+  .fdot.acc { background: var(--accent); }
+
+  .diag { display: flex; align-items: center; gap: 28px; padding: 14px 20px; border-top: 1px solid var(--hair); flex-wrap: wrap; }
+  .diag .d { display: flex; align-items: baseline; gap: 8px; }
+  .diag .d b { font-size: var(--fs-20); font-weight: 600; }
+  .diag .d span { color: var(--ink-2); font-size: var(--fs-13); }
+  .diag .d .pri { color: var(--ink-3); font-size: var(--fs-12); }
+  .diag .src { margin-left: auto; color: var(--ink-3); font-size: var(--fs-12); }
+
+  .howto { padding: 4px 20px 16px; border-top: 1px solid var(--hair); color: var(--ink-2); font-size: var(--fs-13); line-height: 1.7; }
+  .howto ol { margin: 6px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
+  .howto b { color: var(--ink); font-weight: 500; }
+</style>
+</head>
+<body class="app" data-state="analyze" data-role-view="项目经理（业务经办代管）">
+<div id="shell" data-active="projects" data-count-work="2" data-count-inbox="11" data-cta="1" data-user="苏岚" data-role="业务经办 · 代管项目经理"></div>
+
+<main class="page">
+  <div class="wrap">
+
+    <header class="pg-head">
+      <div>
+        <a class="pg-back" href="#"><i data-icon="arrow-left:16"></i>流程项目</a>
+        <div class="flex aic g-12">
+          <h1>对公开户预约流程</h1>
+          <span class="tag tag-warn"><span class="dot"></span>等你写实施方案</span>
+        </div>
+        <div class="pg-meta">
+          <span class="tag tag-outline">由你代管</span>
+          <span class="muted fs13">提交人 沈悦 · 目标 <span class="num">2027-03-31</span> · 第 4 步 / 共 6 步</span>
+        </div>
+      </div>
+      <div class="pg-actions">
+        <a class="btn btn-ghost" href="dialog-edit-chart.html?case=analyze"><i data-icon="square-pen:14"></i>修改流程图</a>
+        <a class="btn btn-ghost btn-sm" href="#">导出</a>
+      </div>
+    </header>
+
+    <div class="mrow glass">
+      <span class="mp"><span class="av">韩</span>韩清<span class="lbl">项目经理 · 主负责</span></span>
+      <span class="mp"><span class="av accent">苏</span>苏岚<span class="lbl">业务经办 · 你在代管</span></span>
+      <span class="mp"><span class="av">程</span>程越<span class="lbl">业务经办</span></span>
+      <span class="mp"><span class="av">魏</span>魏峰<span class="lbl">科技经办</span></span>
+      <span class="mp"><span class="av">陆</span>陆一鸣</span>
+      <span class="mp"><span class="av">孟</span>孟晓宇</span>
+      <span class="aside">成员 6 人 · 由项目管理办公室指派</span>
+    </div>
+
+    <section class="track-card glass card" aria-label="项目进度">
+      <div class="track">
+        <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:15"></i></span><b>初析</b><small>项目管理办公室 · 12/15</small></div>
+        <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:15"></i></span><b>指派项目经理</b><small>韩清 · 12/15</small></div>
+        <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:15"></i></span><b>核实</b><small>含分行自定义节点 · 12/22</small></div>
+        <div class="tstep cur"><span class="tdot">4</span><b>评估 / 流程优化</b><small>写完实施方案交科技经办</small></div>
+        <div class="tstep"><span class="tdot">5</span><b>推进</b><small>节点台账</small></div>
+        <div class="tstep"><span class="tdot">6</span><b>最终确认</b><small>项目管理办公室</small></div>
+      </div>
+    </section>
+
+    <!-- 当前这一步:初步分析,原因已写齐、正在写实施方案 -->
+    <section class="task card glass">
+      <div class="task-head">
+        <span class="ic s24" style="color:var(--accent)"><i data-icon="pen-line:22"></i></span>
+        <h2>初步分析：写实施方案</h2>
+        <span class="spacer"></span>
+        <button class="icon-btn" title="每个标出的节点写一句它怎么线上化，并定好结束日"><i data-icon="circle-help:16"></i></button>
+      </div>
+      <p class="task-lede">给标出的 <b>2 个节点</b>各写一句「怎么线上化」，并定好<b>结束日</b>。整条流程由分行实施，不用再选总行 / 分行；写完提交给科技经办。</p>
+
+      <div class="stepchip">
+        <span class="s ok"><i data-icon="circle-check:15"></i>① 原因分析 · 已写齐</span>
+        <span class="ln"></span>
+        <span class="s cur"><i data-icon="circle-dot:15"></i>② 实施方案 · 进行中</span>
+        <span class="tail">整条流程由分行实施；提交后移交科技经办评估</span>
+      </div>
+
+      <!-- 节点 1 -->
+      <div class="nrow">
+        <span class="nrow-id">1</span>
+        <div class="nrow-main">
+          <div class="nrow-name">线下开户材料核验 <span class="tag">线下</span><span class="tag tag-outline">分行自定义</span></div>
+          <p class="nrow-why"><b>原因 · </b>网点要当面核验材料原件，总行系统覆盖不到</p>
+        </div>
+        <div class="nrow-ctl">
+          <div class="f-in"><input class="field" type="text" placeholder="这个节点怎么线上化？"></div>
+          <div class="f-date"><input class="field invalid" type="text" placeholder="yyyy/mm/dd"><div class="ferr">还没定结束日</div></div>
+          <span class="takeover"><small>接管</small>项目经理自己接管<i data-icon="chevron-down:14"></i></span>
+          <button class="btn btn-soft">填好</button>
+        </div>
+      </div>
+
+      <!-- 节点 2 -->
+      <div class="nrow">
+        <span class="nrow-id">2</span>
+        <div class="nrow-main">
+          <div class="nrow-name">纸质回单扫描上传 <span class="tag">移动端</span></div>
+          <p class="nrow-why"><b>原因 · </b>回单靠网点人工传递，无法在手机上办</p>
+        </div>
+        <div class="nrow-ctl">
+          <div class="f-in"><input class="field" type="text" placeholder="这个节点怎么线上化？"></div>
+          <div class="f-date"><input class="field invalid" type="text" placeholder="yyyy/mm/dd"><div class="ferr">还没定结束日</div></div>
+          <span class="takeover"><small>接管</small>项目经理自己接管<i data-icon="chevron-down:14"></i></span>
+          <button class="btn btn-soft">填好</button>
+        </div>
+      </div>
+
+      <div class="task-foot">
+        <i data-icon="info:14"></i>
+        <span>提交后必走科技评估，通过即进入节点台账；核实时标的「分行自定义」节点只做标记、不进台账。结束日先估一个，科技评估时再排期。</span>
+      </div>
+    </section>
+
+    <!-- 底部固定操作栏:还差什么 + 主按钮 -->
+    <div class="submit-bar">
+      <span class="ic" style="color:var(--amber)"><i data-icon="triangle-alert:18"></i></span>
+      <span class="miss">
+        <b>还差 2 项实施方案</b>
+        <span>「线下开户材料核验」「纸质回单扫描上传」还没写怎么线上化、没定结束日</span>
+      </span>
+      <span class="spacer"></span>
+      <button class="btn btn-primary btn-lg">提交给科技经办</button>
+    </div>
+
+    <details class="fold glass card">
+      <summary>动态 <span class="n">7 条</span><span class="chev"><i data-icon="chevron-down:16"></i></span></summary>
+      <div class="feed-item"><span class="fdot acc"></span><span>核实流程定线：<b>转科技经办</b>（整条按分行实施）</span><span class="when">12/28 08:53</span></div>
+      <div class="feed-item"><span class="fdot acc"></span><span>更新初步分析：节点原因 ×2</span><span class="when">12/26 08:53</span></div>
+      <div class="feed-item"><span class="fdot"></span><span>存量项目切换到新流程：待核实验流程图并更新判断</span><span class="when">系统 · 12/28 08:51</span></div>
+      <div class="feed-item"><span class="fdot"></span><span><b>韩清</b> 把项目交给 <b>苏岚</b> 代管</span><span class="when">12/22 16:12</span></div>
+      <div class="feed-item"><span class="fdot ok"></span><span><b>程越</b> 加入项目，担任业务经办</span><span class="when">12/22 16:05</span></div>
+      <div class="feed-item"><span class="fdot ok"></span><span>正式立项：项目管理办公室指派 <b>韩清</b> 担任项目经理（主负责）</span><span class="when">12/10 14:10</span></div>
+      <div class="feed-item"><span class="fdot ok"></span><span>提交流程，等待项目管理办公室指派项目经理后立项</span><span class="when">12/09 16:13</span></div>
+    </details>
+
+    <details class="fold glass card">
+      <summary>背景 · 自动诊断<span class="chev"><i data-icon="chevron-down:16"></i></span></summary>
+      <div class="diag">
+        <span class="d"><span class="pri">第一优先</span><b class="num">1</b><span>线下节点</span></span>
+        <span class="d"><span class="pri">第二优先</span><b class="num">0</b><span>系统不互通节点</span></span>
+        <span class="d"><span class="pri">第三优先</span><b class="num">1</b><span>无法实现移动端节点</span></span>
+        <span class="src">按提交时的数据自动统计；改动流程定义后按当前计算</span>
+      </div>
+    </details>
+
+    <details class="fold glass card">
+      <summary>这一段怎么走<span class="chev"><i data-icon="chevron-down:16"></i></span></summary>
+      <div class="howto">
+        <ol>
+          <li>项目管理办公室看自动诊断、做初析，再指派项目经理。</li>
+          <li>项目经理核实：标出分行自定义节点，各写一句原因。</li>
+          <li>二选一定线：有 → 转给科技经办；没有 → 提流程优化动议。</li>
+          <li><b>科技经办线</b>：写初步分析（原因 → 怎么线上化 + 结束日），提交后走科技评估，再进节点台账。</li>
+          <li>流程优化线：持续上报动议进度，报「已完成」后等最终确认。</li>
+          <li>两条线最后都由项目管理办公室最终确认收尾。</li>
+        </ol>
+      </div>
+    </details>
+
+  </div>
+</main>
+
+<script src="tools/icons.js"></script>
+<script src="tools/shell.js"></script>
+</body>
+</html>

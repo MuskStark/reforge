@@ -1,0 +1,449 @@
+/* ============================================================
+   项目详情页 · 方案 A「一步一步走」外壳的少量结构样式。
+   只放 Tailwind 不好表达的状态轨 / 任务卡分段 / 底部操作栏这类骨架;
+   颜色、圆角、字号一律用 globals.css 的同一套 token,不另起炉灶。
+   ============================================================ */
+
+/* ---- 六步状态轨(全页唯一一条) ---- */
+.nf-track-card {
+  padding: 16px 24px 12px;
+  overflow-x: auto;
+}
+.nf-track {
+  display: flex;
+  min-width: 620px;
+}
+.nf-tstep {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+}
+.nf-tstep::before {
+  content: "";
+  position: absolute;
+  top: 15px;
+  left: calc(-50% + 24px);
+  right: calc(50% + 24px);
+  height: 2px;
+  background: rgba(120, 120, 128, 0.2);
+}
+.nf-tstep:first-child::before {
+  display: none;
+}
+.nf-tstep.done::before,
+.nf-tstep.cur::before {
+  background: rgba(52, 199, 89, 0.5);
+}
+.nf-tdot {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin: 0 auto;
+  border-radius: 50%;
+  background: rgba(120, 120, 128, 0.14);
+  color: var(--ink-3);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.nf-tstep.done .nf-tdot {
+  background: var(--green-soft);
+  color: var(--green-deep);
+}
+.nf-tstep.cur .nf-tdot {
+  background: linear-gradient(180deg, var(--tint-hi), var(--tint));
+  color: #fff;
+  box-shadow: 0 0 0 4px rgba(0, 113, 227, 0.16), 0 4px 12px -4px rgba(0, 113, 227, 0.55);
+}
+.nf-tstep.skip .nf-tdot {
+  color: var(--ink-2);
+}
+.nf-tstep b {
+  display: block;
+  margin-top: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+.nf-tstep small {
+  display: block;
+  margin-top: 2px;
+  min-height: 16px;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.nf-tstep.cur b {
+  color: var(--tint-deep);
+}
+.nf-tdot svg {
+  width: 15px;
+  height: 15px;
+}
+.nf-track-hint {
+  display: none;
+  margin-top: 6px;
+  color: var(--ink-3);
+  font-size: 12px;
+  text-align: center;
+}
+
+/* ---- 成员行(页头下方一行头像) ---- */
+.nf-mrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 16px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0.4));
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.6),
+    inset 0 0 0 0.5px rgba(0, 0, 0, 0.03),
+    0 6px 18px -12px rgba(23, 42, 80, 0.18);
+}
+.nf-mp {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink);
+  font-weight: 500;
+  font-size: 13px;
+}
+.nf-mp .lbl {
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+.nf-mrow .aside {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+/* 成员超过 5 人时的「+N」：和成员标签同高同圆角，单独一项 */
+.nf-mrow .nf-mmore {
+  flex: none;
+}
+
+/* ---- 任务卡 ---- */
+.nf-task-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 20px 0;
+}
+.nf-task-head h2 {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.nf-task-lede {
+  padding: 6px 20px 0;
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.65;
+}
+.nf-task-lede b {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* 三小步进度条(① … —— ② … —— ③ …) */
+.nf-stepchip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 20px 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.55);
+  box-shadow: inset 0 0 0 1px var(--sep);
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.nf-stepchip .s {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  color: var(--ink-3);
+}
+.nf-stepchip .s svg {
+  width: 15px;
+  height: 15px;
+}
+.nf-stepchip .s.ok {
+  color: var(--green-deep);
+}
+.nf-stepchip .s.cur {
+  color: var(--tint-deep);
+}
+.nf-ln {
+  width: 24px;
+  height: 1.5px;
+  background: rgba(120, 120, 128, 0.28);
+  flex-shrink: 0;
+}
+.nf-tail {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+/* 分步区:纵向排,一眼看到顺序 */
+.nf-vsec {
+  padding: 16px 20px 0;
+  border-top: 1px solid var(--sep);
+}
+.nf-vsec.first {
+  border-top: 0;
+}
+.nf-vsec.last {
+  padding-bottom: 20px;
+}
+.nf-vsec-h {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+  flex-wrap: wrap;
+}
+.nf-vsec-h > b {
+  font-size: 14px;
+  font-weight: 600;
+}
+.nf-vsec-h .hint {
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+.nf-vno {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: rgba(120, 120, 128, 0.12);
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.nf-vno svg {
+  width: 13px;
+  height: 13px;
+}
+.nf-vno.cur {
+  background: var(--tint-soft);
+  color: var(--tint-deep);
+}
+.nf-vno.ok {
+  background: var(--green-soft);
+  color: var(--green-deep);
+}
+/* 锁定段:降透明度、不可点,配一句「先核对流程图」。两个类可分开用也可连用 */
+.nf-locked {
+  opacity: 0.45;
+}
+.nf-lockables {
+  pointer-events: none;
+  user-select: none;
+}
+.nf-lock-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: var(--amber-soft);
+  color: var(--amber-deep);
+  font-size: 12px;
+  font-weight: 500;
+}
+.nf-lock-note svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* ---- 任务卡内容的左右内边距(与 .nf-task-head 等对齐;手机上由媒体查询收窄) ---- */
+.nf-inset {
+  padding-left: 20px;
+  padding-right: 20px;
+}
+/* 自带内边距的提示条 / 小卡:只吃左右外边距,上下交给 mt-* 工具类 */
+.nf-notice {
+  margin-left: 20px;
+  margin-right: 20px;
+  padding: 12px 16px;
+  border-radius: 12px;
+}
+
+/* ---- 底部固定操作栏:左边一句「还差什么」、右边主按钮 ---- */
+.nf-submit-bar {
+  position: sticky;
+  bottom: 16px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 20px 16px;
+  padding: 12px 12px 12px 20px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.82);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+  backdrop-filter: blur(24px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 0 0 0.5px var(--sep),
+    0 12px 32px -12px rgba(20, 30, 55, 0.28);
+}
+.nf-submit-bar > svg {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+}
+.nf-submit-bar .miss {
+  min-width: 0;
+}
+.nf-submit-bar .miss b {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.nf-submit-bar .miss span {
+  display: block;
+  margin-top: 1px;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.nf-submit-bar .fld {
+  flex: 1;
+  min-width: 0;
+}
+.nf-submit-bar .spacer {
+  flex: 1;
+}
+
+/* ---- 折叠条(动态 / 计划 / 流程图 / 概览 / 背景 / 成员 / 这一段怎么走) ---- */
+details.nf-fold {
+  border-radius: var(--r-card);
+}
+/* 相邻折叠条之间再收紧到 8px(容器 gap 是 12px) */
+details.nf-fold + details.nf-fold {
+  margin-top: -4px;
+}
+details.nf-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 20px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+  list-style: none;
+  color: var(--ink);
+}
+details.nf-fold > summary::-webkit-details-marker {
+  display: none;
+}
+details.nf-fold > summary .n {
+  color: var(--ink-3);
+  font-weight: 400;
+}
+details.nf-fold > summary .chev {
+  margin-left: auto;
+  color: var(--ink-3);
+  transition: transform 0.15s ease;
+}
+details.nf-fold[open] > summary .chev {
+  transform: rotate(180deg);
+}
+/* 键盘聚焦时的焦点圈统一成主题蓝(不留给浏览器默认的橙色圈),只在键盘操作时出现 */
+details.nf-fold > summary:focus-visible {
+  outline: 2px solid var(--tint, #0071e3);
+  outline-offset: -2px;
+}
+details.nf-fold > summary:hover {
+  background: rgba(255, 255, 255, 0.4);
+  border-radius: var(--r-card);
+}
+.nf-fold-body {
+  padding: 4px 20px 20px;
+  border-top: 1px solid var(--sep);
+}
+.nf-fold-body.nf-flush {
+  padding: 12px 20px 20px;
+}
+
+/* ---- 手机(390 宽):状态轨可横滑、操作栏通栏、按钮上下叠放 ----
+   断点与外壳一致(<768);底部固定操作栏要避开手机底部 Tab 栏(66px + 16px 下边距) */
+@media (max-width: 767px) {
+  .nf-track-card {
+    padding: 16px 14px 10px;
+  }
+  .nf-track-hint {
+    display: block;
+  }
+  .nf-task-head,
+  .nf-stepchip,
+  .nf-vsec,
+  .nf-inset,
+  .nf-submit-bar {
+    margin-left: 14px;
+    margin-right: 14px;
+    padding-left: 0;
+    padding-right: 0;
+  }
+  .nf-notice {
+    margin-left: 14px;
+    margin-right: 14px;
+    padding: 12px 14px;
+  }
+  .nf-task-head {
+    padding-top: 14px;
+  }
+  .nf-vsec {
+    padding: 16px 2px 0;
+  }
+  .nf-vsec.last {
+    padding-bottom: 16px;
+  }
+  .nf-submit-bar {
+    position: sticky;
+    bottom: calc(92px + env(safe-area-inset-bottom));
+    margin-top: 14px;
+    margin-bottom: 16px;
+    padding: 12px 14px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .nf-submit-bar .miss {
+    text-align: center;
+  }
+  .nf-submit-bar .actions,
+  .nf-submit-bar .actions .btn {
+    width: 100%;
+  }
+  .nf-submit-bar .actions {
+    display: grid;
+    gap: 8px;
+  }
+  .nf-mrow {
+    padding: 8px 14px;
+  }
+  .nf-fold-body {
+    padding: 4px 14px 16px;
+  }
+}

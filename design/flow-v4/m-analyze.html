@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ReForge 设计稿 · 方案A 一步一步走 · 初步分析(手机)</title>
+<!--
+  ReForge 项目详情 · 方案 A「一步一步走」· 手机版 · m-analyze.html
+  对应实时截图:before/project-advance-pm-intake.png 的原因分析 + 实施方案(手机化)。
+  原因已写完 → 收成折叠条;正在写实施方案 → 每个节点一张小卡,缺什么标什么;
+  底部固定操作栏:还差 2 项 · 提交给科技经办。项目、人名、节点均为虚构。
+-->
+<link rel="stylesheet" href="assets/font/font.css">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="base.css">
+<style>
+  .m-top { margin: 12px 12px 0; border-radius: var(--r-card); padding: 0 8px 0 12px; }
+  .m-top .brand-mark { width: 28px; height: 28px; border-radius: 8px; color: #fff; background: var(--accent); }
+  .m-top .brand-mark .ic, .m-top .brand-mark .ic svg { width: 17px; height: 17px; color: #fff; }
+  .m-top .brand-name { font-size: var(--fs-17); font-weight: 700; }
+
+  .pg-head { margin: 8px 0 14px; }
+  .pg-head h1 { font-size: 22px; line-height: 1.35; letter-spacing: -0.01em; }
+  .pg-head .tag { vertical-align: 3px; margin-left: 8px; }
+  .pg-sub { margin-top: 4px; color: var(--ink-3); font-size: var(--fs-13); }
+
+  /* 六步状态轨 */
+  .track-card { border-radius: var(--r-card); padding: 16px 14px 10px; }
+  .track { display: flex; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
+  .track::-webkit-scrollbar { display: none; }
+  .tstep { position: relative; flex: 0 0 auto; width: 104px; text-align: center; }
+  .tstep::before { content: ""; position: absolute; top: 14px; left: calc(-50% + 22px); right: calc(50% + 22px); height: 2px; background: var(--hair-strong); }
+  .tstep:first-child::before { display: none; }
+  .tstep.ln-ok::before { background: var(--green); }
+  .tdot { position: relative; z-index: 1; display: grid; place-items: center; width: 28px; height: 28px; margin: 0 auto; border-radius: 50%; background: var(--fill); color: var(--ink-3); font-size: var(--fs-13); font-weight: 600; }
+  .tstep.done .tdot { background: var(--green-soft); color: var(--green-deep); }
+  .tstep.cur .tdot { background: var(--accent); color: #fff; box-shadow: 0 0 0 4px var(--accent-soft); }
+  .tstep b { display: block; margin-top: 7px; font-size: var(--fs-13); font-weight: 500; line-height: 1.3; }
+  .tstep small { display: block; margin-top: 1px; color: var(--ink-3); font-size: 11px; line-height: 1.4; }
+  .tstep.cur b { color: var(--accent-deep); }
+  .track-hint { padding: 6px 0 2px; text-align: center; color: var(--ink-3); font-size: 11px; }
+
+  /* 两个小步 */
+  .substeps { display: flex; align-items: center; gap: 6px; padding: 12px 16px; }
+  .schip { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: var(--r-ctl); font-size: var(--fs-13); font-weight: 500; white-space: nowrap; background: var(--fill); color: var(--ink-3); }
+  .schip.done { background: var(--green-soft); color: var(--green-deep); }
+  .schip.cur { background: var(--accent); color: #fff; }
+  .schip .ic svg { width: 13px; height: 13px; }
+  .sline { flex: 1; height: 2px; min-width: 10px; background: var(--hair-strong); border-radius: 1px; }
+  .sline.ok { background: var(--green); }
+  .step-note { padding: 0 16px 14px; color: var(--ink-2); font-size: var(--fs-14); line-height: 1.6; }
+  .step-note b { color: var(--ink); font-weight: 500; }
+
+  /* 原因折叠条(已写完) */
+  details.fold { border-radius: var(--r-card); }
+  details.fold > summary {
+    display: flex; align-items: center; gap: 8px; min-height: 48px;
+    padding: 8px 16px; cursor: pointer; list-style: none;
+    font-size: var(--fs-14); font-weight: 500;
+  }
+  details.fold > summary::-webkit-details-marker { display: none; }
+  details.fold > summary .n { color: var(--ink-3); font-weight: 400; }
+  details.fold > summary .okchip { display: inline-flex; align-items: center; gap: 4px; color: var(--green-deep); font-size: var(--fs-12); font-weight: 500; }
+  details.fold > summary .okchip svg { width: 14px; height: 14px; }
+  details.fold > summary .chev { margin-left: auto; color: var(--ink-3); transition: transform var(--t-fast) var(--ease); }
+  details.fold[open] > summary .chev { transform: rotate(180deg); }
+  .why-row { padding: 10px 16px; border-top: 1px solid var(--hair); }
+  .why-row .h { display: flex; align-items: center; gap: 8px; }
+  .why-row .h b { font-size: var(--fs-14); font-weight: 500; }
+  .why-row p { margin-top: 3px; color: var(--ink-2); font-size: var(--fs-13); line-height: 1.6; }
+
+  /* 实施方案:每个节点一张小卡 */
+  .p-card { border-top: 1px solid var(--hair); padding: 12px 16px 14px; }
+  .p-card:first-of-type { border-top: 0; }
+  .p-card .h { display: flex; align-items: center; gap: 8px; }
+  .p-card .no { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 8px; background: var(--fill); color: var(--ink-2); font-size: var(--fs-12); font-weight: 600; flex-shrink: 0; }
+  .p-card .h b { font-size: var(--fs-14); font-weight: 500; }
+  .p-card .h .miss { margin-left: auto; color: var(--red-deep); font-size: var(--fs-12); font-weight: 500; }
+  .f-row { margin-top: 8px; }
+  .f-row .fl { margin-bottom: 3px; font-size: var(--fs-12); color: var(--ink-3); }
+  .f-row .val { padding: 8px 12px; border-radius: 10px; background: rgba(255, 255, 255, 0.6); box-shadow: inset 0 0 0 1px var(--hair); color: var(--ink); font-size: var(--fs-13); line-height: 1.6; }
+  .f-row .val.num { display: inline-block; }
+  .f-row .empty { padding: 8px 12px; border-radius: 10px; background: var(--red-soft); color: var(--red-deep); font-size: var(--fs-13); }
+  .f-row .field { margin-top: 0; }
+
+  /* 底部固定操作栏 */
+  .m-action {
+    position: fixed; z-index: 45;
+    left: 12px; right: 12px;
+    bottom: calc(76px + env(safe-area-inset-bottom));
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 10px 10px 16px;
+    border-radius: 18px;
+  }
+  .m-action .txt { color: var(--ink-2); font-size: var(--fs-13); line-height: 1.45; }
+  .m-action .txt b { color: var(--red-deep); font-weight: 500; }
+  .m-action .btn { margin-left: auto; flex-shrink: 0; height: 40px; padding: 0 16px; }
+  main.page { padding-bottom: calc(172px + env(safe-area-inset-bottom)); }
+
+  .stack > * + * { margin-top: 12px; }
+</style>
+</head>
+<body class="app">
+<header class="m-top glass">
+  <span class="brand-mark"><span data-icon="share-2"></span></span>
+  <span class="brand-name">ReForge</span>
+  <span class="spacer"></span>
+  <a href="#" aria-label="我的"><span class="av lg">林</span></a>
+</header>
+
+<main class="page">
+  <a class="pg-back" href="#"><i data-icon="arrow-left:16"></i>流程项目</a>
+  <header class="pg-head">
+    <h1>个人存款证明开具流程<span class="tag tag-accent"><span class="dot"></span>初步分析</span></h1>
+    <p class="pg-sub">提交人 程越 · 目标 <span class="num">2027-02-28</span></p>
+  </header>
+
+  <!-- 六步状态轨 -->
+  <section class="track-card glass card" aria-label="项目进度">
+    <div class="track">
+      <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:14"></i></span><b>初析</b><small>项目管理办公室 · 12/08</small></div>
+      <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:14"></i></span><b>指派项目经理</b><small>林晚 · 12/08</small></div>
+      <div class="tstep done ln-ok"><span class="tdot"><i data-icon="check:14"></i></span><b>核实</b><small>定线转科技经办 · 12/18</small></div>
+      <div class="tstep cur"><span class="tdot">4</span><b>评估 / 流程优化</b><small>先写原因与实施方案</small></div>
+      <div class="tstep"><span class="tdot">5</span><b>推进</b><small>等节点排期</small></div>
+      <div class="tstep"><span class="tdot">6</span><b>最终确认</b><small>项目管理办公室</small></div>
+    </div>
+    <div class="track-hint">左右滑动看全部 6 步</div>
+  </section>
+
+  <div class="stack" style="margin-top:12px">
+
+    <!-- 这一步分两个小步 -->
+    <section class="card glass">
+      <div class="substeps">
+        <span class="schip done"><i data-icon="check:13"></i>原因 · 写完了</span>
+        <span class="sline ok"></span>
+        <span class="schip cur">实施方案 · 差 2 项</span>
+      </div>
+      <p class="step-note">每个问题节点写清<b>怎么线上化</b>、<b>什么时候完成</b>；写完提交给科技经办评估。</p>
+    </section>
+
+    <!-- 原因:已写完,收成折叠条 -->
+    <details class="fold glass card">
+      <summary>原因<span class="n">3 个节点都写完了</span><span class="okchip"><i data-icon="circle-check:14"></i>已完成</span><span class="chev"><i data-icon="chevron-down:16"></i></span></summary>
+      <div class="why-row">
+        <div class="h"><b>申请材料扫描上传</b><span class="tag tag-outline">线下</span></div>
+        <p>柜台收原件是监管要求，系统一直没有扫描入口。</p>
+      </div>
+      <div class="why-row">
+        <div class="h"><b>支行行长签批</b><span class="tag tag-outline">线下</span></div>
+        <p>行长只在纸质件上签字，系统里留不下这条轨迹。</p>
+      </div>
+      <div class="why-row">
+        <div class="h"><b>证明书邮寄交付</b><span class="tag tag-outline">无法移动端</span></div>
+        <p>邮寄要线下交接，客户在手机上看不到进度。</p>
+      </div>
+    </details>
+
+    <!-- 实施方案:每个节点一张小卡 -->
+    <section class="card glass">
+      <div class="card-head">
+        <h2>实施方案</h2>
+        <span class="count">3 个节点 · 差 2 项</span>
+      </div>
+
+      <div class="p-card">
+        <div class="h"><span class="no">1</span><b>申请材料扫描上传</b><span class="tag tag-outline">线下</span></div>
+        <div class="f-row">
+          <div class="fl">怎么线上化</div>
+          <div class="val">高拍仪扫描直接进影像平台，柜面只负责核对原件。</div>
+        </div>
+        <div class="f-row">
+          <div class="fl">结束日</div>
+          <div class="val num">2027-01-15</div>
+        </div>
+      </div>
+
+      <div class="p-card">
+        <div class="h"><span class="no">2</span><b>支行行长签批</b><span class="tag tag-outline">线下</span><span class="miss">缺 1 项</span></div>
+        <div class="f-row">
+          <div class="fl">怎么线上化</div>
+          <div class="empty">还没写:行长签字怎么搬到系统里?</div>
+        </div>
+        <div class="f-row">
+          <div class="fl">结束日</div>
+          <div class="val num">2027-01-30</div>
+        </div>
+      </div>
+
+      <div class="p-card">
+        <div class="h"><span class="no">3</span><b>证明书邮寄交付</b><span class="tag tag-outline">无法移动端</span><span class="miss">缺 1 项</span></div>
+        <div class="f-row">
+          <div class="fl">怎么线上化</div>
+          <div class="val">接入 EMS 单号回写，寄出与签收都推微信服务通知。</div>
+        </div>
+        <div class="f-row">
+          <div class="fl">结束日</div>
+          <div class="empty">还没定结束日</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 参考信息:收成折叠条 -->
+    <details class="fold glass card">
+      <summary>成员<span class="n">5 人</span><span class="chev"><i data-icon="chevron-down:16"></i></span></summary>
+      <div class="why-row" style="display:flex;flex-wrap:wrap;gap:8px;border-top:0;padding:2px 16px 14px">
+        <span class="tag"><span class="av">林</span>林晚 · 项目经理 · 主负责</span>
+        <span class="tag"><span class="av">苏</span>苏岚 · 业务经办</span>
+        <span class="tag"><span class="av">魏</span>魏峰 · 科技经办 · 等你提交</span>
+        <span class="tag"><span class="av">程</span>程越 · 提交人</span>
+      </div>
+    </details>
+
+  </div>
+</main>
+
+<!-- 底部固定操作栏:还差 2 项 -->
+<div class="m-action glass">
+  <span class="txt">还差 <b>2 项</b>:② 的线上化方案、③ 的结束日</span>
+  <button class="btn btn-primary"><i data-icon="send:16"></i>提交给科技经办</button>
+</div>
+
+<div id="mtabs" data-active="projects" data-count-inbox="6"></div>
+<script src="tools/icons.js"></script>
+<script src="tools/shell.js"></script>
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    document.querySelectorAll(".m-tab > span").forEach((s) => {
+      if (s.textContent === "流程项目") s.textContent = "项目";
+    });
+  });
+</script>
+</body>
+</html>

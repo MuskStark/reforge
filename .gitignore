@@ -47,3 +47,9 @@ design/liquid-glass/follow-detail.html
 design/liquid-glass/chart-editor.html
 design/liquid-glass/admin.html
 design/liquid-glass/monitor-full.html
+
+# 2026-12-28:第三版玻璃风格设计稿(含真实员工数据的实时截图与页面)、银行内部 Word 模板、
+# 第四版(按新工作流重构)的实时截图——仓库是公开的,一律不入库;脱敏或改私有后再放开。
+design/glass-v3/
+design/flow-v4/before/
+*.docx
